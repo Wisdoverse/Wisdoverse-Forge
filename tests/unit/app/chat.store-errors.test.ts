@@ -11,18 +11,6 @@ vi.mock('@app/shared/api/legacy', () => ({
   getAgentApi: () => agentApiMock,
 }))
 
-function resetChatState() {
-  useChatStore.setState({
-    turns: [],
-    loading: false,
-    error: null,
-    messages: [],
-    streaming: false,
-    streamingMessageId: null,
-    messagesLoading: false,
-  })
-}
-
 describe('chatErrorMessage', () => {
   test('maps load permission errors to agent access guidance', () => {
     expect(chatErrorMessage('load', new Error('HTTP 403'))).toBe(
@@ -167,7 +155,7 @@ describe('chatErrorMessage', () => {
 
 describe('useChatStore beginner errors', () => {
   beforeEach(() => {
-    resetChatState()
+    useChatStore.getState().reset()
     agentApiMock.fetchMessages.mockReset()
     agentApiMock.deleteMessages.mockReset()
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -230,4 +218,61 @@ describe('useChatStore beginner errors', () => {
     expect(useChatStore.getState().error).not.toContain('HTTP 500')
     expect(useChatStore.getState().loading).toBe(false)
   })
+
+  test.each(['fetchEvents', 'loadMessages'] as const)(
+    '%s discards requests from an earlier view even when that agent is selected again',
+    async (load) => {
+      const a = Promise.withResolvers<string>()
+      const b = Promise.withResolvers<string>()
+      const current = Promise.withResolvers<string>()
+      const readResponse = vi
+        .fn()
+        .mockReturnValueOnce(a.promise)
+        .mockReturnValueOnce(b.promise)
+        .mockReturnValueOnce(current.promise)
+      if (load === 'fetchEvents') {
+        vi.stubGlobal('fetch', async () => ({
+          ok: true,
+          json: async () => ({
+            ok: true,
+            events: [
+              {
+                type: 'user_prompt_submit',
+                id: await readResponse(),
+                prompt: 'prompt',
+                timestamp: 1,
+              },
+            ],
+          }),
+        }))
+      } else {
+        agentApiMock.fetchMessages.mockImplementation(async () => ({
+          ok: true,
+          messages: [{ id: await readResponse() }],
+        }))
+      }
+
+      const actions = useChatStore.getState()
+      const earlierA = actions[load]('agent-a')
+      actions.reset()
+      const earlierB = actions[load]('agent-b')
+      actions.reset()
+      const latestA = actions[load]('agent-a')
+      current.resolve('new agent-a history')
+      await latestA
+      b.resolve('agent-b history')
+      await earlierB
+      a.reject(new Error('late failure from agent-a'))
+      await earlierA
+
+      const { agentId, turns, messages, error, loading, messagesLoading } = useChatStore.getState()
+      expect(agentId).toBe('agent-a')
+      expect(load === 'fetchEvents' ? turns[0]?.id : messages[0]?.id).toBe('new agent-a history')
+      expect({ error, loading, messagesLoading }).toEqual({
+        error: null,
+        loading: false,
+        messagesLoading: false,
+      })
+    }
+  )
 })

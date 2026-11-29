@@ -63,6 +63,7 @@ function turn(overrides: Partial<Turn>): Turn {
 
 function seedChatState(overrides: Partial<ReturnType<typeof useChatStore.getState>> = {}) {
   useChatStore.setState({
+    agentId: useAgentsStore.getState().agents[0]?.id ?? null,
     turns: [],
     messages: [],
     loading: false,

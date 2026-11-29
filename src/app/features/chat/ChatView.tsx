@@ -13,7 +13,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@app/shared/lib/utils'
 import { uiStyles } from '@app/shared/lib/uiStyles'
-import { type Turn, useChatStore } from './model/chat.store'
+import { type Turn, useChatStore, useChatTranscript } from './model/chat.store'
 import { agentAiServiceLabel, useAgentsStore } from '@app/entities/agent'
 import type { AgentMessageRow } from '@shared/types'
 import { TurnItem } from './TurnItem'
@@ -151,12 +151,7 @@ function conversationFilterEmptyCopy(
 
 export function ChatView({ agentId }: ChatViewProps) {
   const conversationSearchHelpId = useId()
-  const turns = useChatStore((s) => s.turns)
-  const messages = useChatStore((s) => s.messages)
-  const loading = useChatStore((s) => s.loading)
-  const messagesLoading = useChatStore((s) => s.messagesLoading)
-  const streaming = useChatStore((s) => s.streaming)
-  const error = useChatStore((s) => s.error)
+  const { turns, messages, loading, messagesLoading, streaming, error } = useChatTranscript(agentId)
   const fetchEvents = useChatStore((s) => s.fetchEvents)
   const loadMessages = useChatStore((s) => s.loadMessages)
   const clearMessages = useChatStore((s) => s.clearMessages)
