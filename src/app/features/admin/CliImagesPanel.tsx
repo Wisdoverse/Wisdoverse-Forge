@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useOnRealtimeRecovery } from '@app/shared/model/websocket.context'
 import { cn } from '@app/shared/lib/utils'
 import { uiStyles } from '@app/shared/lib/uiStyles'
 import {
@@ -444,6 +445,7 @@ export function CliImagesPanel() {
   )
   const refreshLabel = statusRefreshLabel(refreshMs)
   const firstLoadRequestedRef = useRef(false)
+  useOnRealtimeRecovery(() => void loadCliImages())
 
   useEffect(() => {
     if (!firstLoadRequestedRef.current) {

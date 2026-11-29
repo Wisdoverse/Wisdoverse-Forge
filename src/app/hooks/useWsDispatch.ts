@@ -4,9 +4,14 @@ import { taskBlockedPreview, taskFailurePreview } from '@app/shared/lib/taskFail
 import { useAdminStore } from '@app/entities/admin'
 import { useBoardStore } from '@app/entities/navigation'
 import { useFeedStore } from '@app/entities/feed'
-import { useWebSocket } from '@app/shared/model/websocket.context'
+import { useOnRealtimeRecovery, useWebSocket } from '@app/shared/model/websocket.context'
+import { invalidateChatTurns } from '@app/features/chat'
 import { handleContextWsMessage } from '@app/features/context'
-import { CLONE_STATUS_WS_TYPE, handleCloneStatusWsMessage } from '@app/features/manage-project'
+import {
+  CLONE_STATUS_WS_TYPE,
+  handleCloneStatusWsMessage,
+  refreshActiveProjectClones,
+} from '@app/features/manage-project'
 import { handleOrchestrationWsMessage } from '@app/features/orchestration'
 import { decodeServerMessage } from './decodeServerMessage'
 
@@ -30,13 +35,7 @@ export type WsDispatchOutcome = 'handled' | 'ignored' | 'unknown'
 export const IGNORED_WS_FRAMES = {
   terminal_output: 'Consumed by the terminal subscriber in features/agents/AgentTerminalTab.tsx.',
   terminal_error: 'Consumed by the terminal subscriber in features/agents/AgentTerminalTab.tsx.',
-  turn_invalidate:
-    'No consumer yet: ChatView loads turns once (chat.store fetchEvents) and has no live refresh.',
 } as const satisfies Partial<Record<InboundServerMessage['type'], string>>
-
-/** Reason the `{ ok: false, error }` gateway control frames are ignored. */
-export const IGNORED_CONTROL_FRAME_REASON =
-  'No consumer yet: realtime_unavailable / realtime_disconnected are not shown to the user.'
 
 type IgnoredFrame = Extract<InboundServerMessage, { type: keyof typeof IGNORED_WS_FRAMES }>
 
@@ -71,13 +70,17 @@ function unhandledFrame(_frame: never, type: string): WsDispatchOutcome {
 
 export function dispatchWsMessage(data: unknown): WsDispatchOutcome {
   const decoded = decodeServerMessage(data)
-  if (decoded.kind === 'control') return 'ignored'
+  if (decoded.kind === 'control') return 'ignored' // Consumed by WebSocketProvider before dispatch.
   if (decoded.kind === 'unrecognized') return reportUnknown(decoded.key, decoded.detail)
   const msg = decoded.message
   if (isIgnoredFrame(msg)) return 'ignored'
   const type = msg.type
 
   switch (msg.type) {
+    case 'turn_invalidate':
+      invalidateChatTurns(msg.payload.agentId)
+      return 'handled'
+
     case 'orchestration:task_update': {
       const task = msg.payload.task
       notifyTaskOwner(task)
@@ -520,6 +523,10 @@ function feedStatus(
 
 export function useWsDispatch() {
   const { subscribe } = useWebSocket()
+  useOnRealtimeRecovery(() => {
+    invalidateChatTurns()
+    void refreshActiveProjectClones()
+  })
 
   useEffect(
     () =>

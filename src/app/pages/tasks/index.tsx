@@ -1,9 +1,11 @@
-import { Suspense } from 'react'
+import { Suspense, useEffect, useRef } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { BoardView } from '@app/features/board'
 import { ListView } from '@app/features/list'
 import { MaintenanceIntake } from '@app/features/maintenance'
 import { useBoardStore } from '@app/entities/navigation'
+import { useRealtimeDelivery } from '@app/shared/model/websocket.context'
+import { orchestrationApi } from '@app/shared/api/orchestration'
 // Lazy components — the widgets/views barrel owns the lazy() wrappers so both
 // stay separate dynamic chunks behind the Suspense boundaries below.
 import { TimelineView, Workshop3DView } from '@app/widgets/views'
@@ -43,7 +45,28 @@ export function TasksPage() {
 
 function TaskViews() {
   const viewMode = useBoardStore((state) => state.viewMode)
+  const selectedGroupId = useBoardStore((state) => state.selectedGroupId)
+  const reconcileGroupTasks = useBoardStore((state) => state.reconcileGroupTasks)
+  const { recoveryVersion } = useRealtimeDelivery()
+  const seenRecovery = useRef(recoveryVersion)
   const navigate = useNavigate()
+
+  useEffect(() => {
+    const recovered = seenRecovery.current !== recoveryVersion
+    seenRecovery.current = recoveryVersion
+    if (!recovered || viewMode !== 'list' || !selectedGroupId) return
+    let cancelled = false
+    const before = useBoardStore.getState().columns
+    void orchestrationApi.getTasks(selectedGroupId).then(
+      (tasks) => {
+        if (!cancelled) reconcileGroupTasks(selectedGroupId, tasks, before)
+      },
+      () => undefined
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [reconcileGroupTasks, recoveryVersion, selectedGroupId, viewMode])
 
   if (viewMode === 'list')
     return (

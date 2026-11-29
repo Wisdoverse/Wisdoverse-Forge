@@ -169,6 +169,10 @@ pub(crate) fn realtime_disconnected_frame() -> String {
     json!({"ok": false, "error": "real-time updates disconnected"}).to_string()
 }
 
+pub(crate) fn realtime_ready_frame() -> String {
+    json!({"ok": true, "realtime": "ready"}).to_string()
+}
+
 pub(crate) fn subscription_subjects(scope: &TenantScope) -> Vec<String> {
     let org_id = scope.org_id().as_uuid();
     let mut subjects =
@@ -294,9 +298,21 @@ mod tests {
     }
 
     #[test]
-    fn realtime_warning_frames_keep_browser_contract() {
-        assert_eq!(realtime_unavailable_frame(), r#"{"error":"real-time updates unavailable","ok":false}"#);
-        assert_eq!(realtime_disconnected_frame(), r#"{"error":"real-time updates disconnected","ok":false}"#);
+    fn realtime_frames_match_browser_fixtures() {
+        for (frame, fixture) in [
+            (
+                realtime_unavailable_frame(),
+                include_str!("../../../../../tests/fixtures/ws-protocol/realtime_unavailable.json"),
+            ),
+            (
+                realtime_disconnected_frame(),
+                include_str!("../../../../../tests/fixtures/ws-protocol/realtime_disconnected.json"),
+            ),
+            (realtime_ready_frame(), include_str!("../../../../../tests/fixtures/ws-protocol/realtime_ready.json")),
+        ] {
+            let expected: Value = serde_json::from_str(fixture).unwrap();
+            assert_eq!(frame, expected.to_string());
+        }
     }
 
     #[test]

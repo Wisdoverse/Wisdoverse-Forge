@@ -17,9 +17,11 @@ There is exactly one browser WS route: `router.rs:121` `/ws` → `gateway/ws.rs:
 
 1. **NATS pass-through (verbatim)** — `ws.rs:243-247` does `String::from_utf8_lossy` of the NATS `broadcast.{org_id}` (and scope/admin subject) payload and forwards it byte-for-byte, no re-wrapping. Every `event`, `turn_invalidate`, `orchestration:*`, `cli_image.updated`, `project_clone:status_update` frame is produced upstream (jobs/api services) as serialized bytes and only *relayed* here.
 2. **Direct-to-socket** — `terminal_output` / `terminal_error` built by `domain/gateway.rs:114/125` and pushed straight to the socket in `run_terminal_attach`, bypassing NATS entirely.
-3. **Handshake warning frames** — `realtime_unavailable_frame` / `realtime_disconnected_frame` (`domain/gateway.rs:72-78`), shape `{"ok":false,"error":string}` — **not** in the TS union at all.
+3. **Realtime control frames** use `RealtimeControlFrame` in TypeScript. The gateway preserves the two `{"ok":false,"error":string}` warnings and sends `{"ok":true,"realtime":"ready"}` at initial readiness and after recovery. The gateway waits for a private NATS inbox round trip after it subscribes to every authorized subject. The round trip uses the configured backend account, which has access to all these subjects. A broker outage can drop updates, so the browser refetches affected data on recovery.
 
-Client→server dispatch is `handle_client_message` (`ws.rs:262-281`): it matches **only** 5 terminal_* tags; every other tag falls through `_ => {}` (`ws.rs:279`) and is silently dropped. Subscription is JWT-scope-driven at connect (`spawn_nats_forwarders` `ws.rs:222-260`, subjects from `subscription_subjects`/`admin_subscription_subjects` `domain/gateway.rs:80-100`), never client-driven.
+The relay can recover on the existing WebSocket if the API connected to NATS at startup. If the API started without a broker connection, restart the API after NATS becomes available.
+
+Client→server dispatch is `handle_client_message` (`ws.rs:262-281`): it matches **only** 5 terminal_* tags; every other tag falls through `_ => {}` (`ws.rs:279`) and is silently dropped. The relay gets its subjects from `subscription_subjects` and `admin_subscription_subjects` with the verified JWT scope. The same subjects apply when the relay recovers. Relay recovery can occur while the WebSocket stays open.
 
 The `BroadcastEnvelope` enum (`jobs/event_consumer.rs:157-162`, `#[serde(untagged)]`) has only `Event` + `TurnInvalidate` — the untagged wrapper means the frame *is* the inner struct's fields, no envelope key.
 

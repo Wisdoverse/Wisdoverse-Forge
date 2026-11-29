@@ -45,11 +45,11 @@ const LIVE_SERVER = [
 ]
 
 // Out-of-band control frames the Rust WS handler emits that are NOT part of the
-// ServerMessage union at all (shape `{ok:false,error}`). Pinned so a change is
-// caught, tracked separately because they have no `type` field.
+// ServerMessage union. These frames have no `type` field.
 const CONTROL_FRAMES = [
   { name: 'realtime_unavailable', fixture: 'realtime_unavailable.json' },
   { name: 'realtime_disconnected', fixture: 'realtime_disconnected.json' },
+  { name: 'realtime_ready', fixture: 'realtime_ready.json' },
 ]
 
 const errors = []
@@ -224,7 +224,7 @@ const RELAYED_SERVER = [
 const RELAYED_NO_PRODUCER = ['context_application.recorded', 'context_feedback.submitted']
 
 const relayedStart = tsSource.indexOf('export type RelayedServerMessage')
-const relayedEnd = tsSource.indexOf('export interface RealtimeControlFrame', relayedStart)
+const relayedEnd = tsSource.search(/export (?:interface|type) RealtimeControlFrame\b/)
 if (relayedStart < 0 || relayedEnd < 0) {
   errors.push(
     'RelayedServerMessage union (or RealtimeControlFrame after it) missing from protocol.ts'

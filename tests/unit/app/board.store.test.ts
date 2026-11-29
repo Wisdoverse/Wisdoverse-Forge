@@ -54,6 +54,40 @@ describe('Board Store', () => {
     expect(Object.values(useBoardStore.getState().columns).flat()).toEqual([])
   })
 
+  test('reconciles deleted tasks while keeping changes that arrived during the group read', () => {
+    const board = useBoardStore.getState()
+    const task = (id: string, rowVersion = 1, groupId = 'group-a') =>
+      ({
+        id,
+        groupId,
+        state: 'queued',
+        rowVersion,
+        updatedAt: '2026-11-29T00:00:00Z',
+      }) as ReturnType<typeof useBoardStore.getState>['columns']['queued'][number]
+
+    board.setSelectedGroupId('group-a')
+    board.setTasks([
+      task('deleted'),
+      task('changed'),
+      task('also-changed'),
+      task('other', 1, 'group-b'),
+    ])
+    const before = useBoardStore.getState().columns
+    board.upsertTask(task('changed', 2))
+    board.upsertTask(task('also-changed', 2))
+    board.upsertTask(task('new'))
+    board.reconcileGroupTasks('group-a', [task('also-changed')], before)
+
+    expect(
+      useBoardStore.getState().columns.queued.map(({ id, rowVersion }) => [id, rowVersion])
+    ).toEqual([
+      ['other', 1],
+      ['changed', 2],
+      ['also-changed', 2],
+      ['new', 1],
+    ])
+  })
+
   test('rejects stale REST and WebSocket task snapshots', () => {
     const task = (state: string, rowVersion: number) =>
       ({

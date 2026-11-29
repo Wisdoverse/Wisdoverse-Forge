@@ -159,13 +159,12 @@ export type RelayedServerMessage =
     }
 
 /**
- * Out-of-band gateway control frame (no `type`): `realtime_unavailable_frame` /
- * `realtime_disconnected_frame` in rust/crates/api/src/domain/gateway.rs.
+ * Out-of-band gateway control frames (no `type`). Readiness reports the
+ * gateway's event delivery, independently of the browser socket transport.
  */
-export interface RealtimeControlFrame {
-  ok: false
-  error: string
-}
+export type RealtimeControlFrame =
+  | { ok: true; realtime: 'ready' }
+  | { ok: false; error: 'real-time updates unavailable' | 'real-time updates disconnected' }
 
 /** Every frame the browser socket can receive and decode by `type`. */
 export type InboundServerMessage = ServerMessage | RelayedServerMessage

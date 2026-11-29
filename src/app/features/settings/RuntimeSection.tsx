@@ -1,4 +1,5 @@
 import { useEffect, useCallback, useState } from 'react'
+import { useOnRealtimeRecovery } from '@app/shared/model/websocket.context'
 import { useTranslation } from 'react-i18next'
 import { Activity, AlertTriangle, ArrowRight, CheckCircle2, RefreshCw } from 'lucide-react'
 import { cn } from '@app/shared/lib/utils'
@@ -124,6 +125,7 @@ export function RuntimeSection({ focus = 'overview' }: { focus?: RuntimeSectionF
   const refreshRuntimeSignals = useCallback(async () => {
     await Promise.allSettled([loadCliAuthStatus(), loadParticipants()])
   }, [loadCliAuthStatus, loadParticipants])
+  useOnRealtimeRecovery(() => void refreshRuntimeSignals())
 
   useEffect(() => {
     void loadRuntimeSettings()

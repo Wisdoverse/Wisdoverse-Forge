@@ -878,6 +878,8 @@ export const zh: TranslationKeys = {
     connectionLost: 'Forge 正在尝试重新连接。请先保持本页打开；如果更新仍未恢复，再刷新页面。',
     reconnecting: '仍在重新连接。请保持本页打开。',
     reconnected: '实时更新已恢复。新的进度会继续出现在这里。',
+    realtimePaused:
+      '实时更新已暂停。部分信息可能已过时。请保持本页打开。如果更新仍未恢复，请让所有者检查 Forge。',
     agentError: '请重试这一步；如果反复出现，请检查智能体状态。智能体没有完成这一步。',
     fileError: '请检查文件后重试。Forge 暂时无法处理这个文件。',
     uploadError: '请检查文件和网络后重新上传。上传没有完成。',

@@ -15,6 +15,7 @@ import { TopBar } from './TopBar'
 import { RightPanel } from './RightPanel'
 import { useBoardStore, useNavigationStore } from '@app/entities/navigation'
 import { useTheme } from '@app/shared/model/theme.context'
+import { useRealtimeDelivery } from '@app/shared/model/websocket.context'
 import { useSettingsStore } from '@app/entities/settings'
 import { CommandPalette } from '@app/features/cmdk'
 import { TaskFormModal, type TaskProjectOption } from '@app/features/board'
@@ -92,6 +93,20 @@ const PAGE_META = [
 function resolvePageMeta(path: string): { titleKey: string; subtitleKey?: string } {
   const match = PAGE_META.find((meta) => path.startsWith(meta.path))
   return match ?? { titleKey: 'appLayout.pages.fallback.title' }
+}
+
+function RealtimeNotice() {
+  const { t } = useTranslation()
+  const { paused } = useRealtimeDelivery()
+  return (
+    <div role="status" aria-live="polite" data-testid="realtime-notice">
+      {paused && (
+        <p className="border-b border-apple-orange/30 bg-apple-orange/10 px-4 py-2 text-ui-body">
+          {t('errors.realtimePaused')}
+        </p>
+      )}
+    </div>
+  )
 }
 
 export function AppLayout({
@@ -402,6 +417,7 @@ export function AppLayout({
           createTaskTitle={createTaskSetup.description}
           onCmdK={() => setCmdkOpen(true)}
         />
+        <RealtimeNotice />
         {taskCreatedMessage && (
           <div
             data-testid="task-created-status"
