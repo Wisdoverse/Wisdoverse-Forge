@@ -1,15 +1,24 @@
 # =============================================================================
-# Wisdoverse Forge Scheduled Security Scan
+# Wisdoverse Forge Dependency Security Scans
 #
-# Weekly cron that catches new CVE intelligence against pinned dependencies
-# without requiring a code change. Source-change-only checks
-# (dangerous-patterns, secret-scan) are intentionally NOT duplicated here —
-# ci.yml already runs them on every push/PR.
+# Scheduled scans catch new advisories without a code change.
+# Rust dependency and audit policy changes also run the Rust scan on pull requests.
 # =============================================================================
 
 name: Security
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'rust/Cargo.lock'
+      - 'rust/**/Cargo.toml'
+      - 'rust/.cargo/**'
+      - 'rust/rust-toolchain.toml'
+      - 'rust/Makefile'
+      - 'scripts/install-prebuilt-rust-tool.sh'
+      - '.github/workflows/security.yml'
+      - 'docs/security/dependency-policy.md'
   schedule:
     - cron: '0 6 * * 1' # Monday 06:00 UTC
   workflow_dispatch:
@@ -24,6 +33,7 @@ env:
 jobs:
   dependency-audit:
     name: Dependency Audit
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,3 +51,17 @@ jobs:
           if [ "$CRITICAL" -gt 0 ] || [ "$HIGH" -gt 0 ]; then
             exit 1
           fi
+
+  rust-dependency-audit:
+    name: Rust Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Audit Rust lockfile
+        working-directory: rust
+        env:
+          CARGO_HOME: ${{ runner.temp }}/rust-audit
+        run: |
+          bash ../scripts/install-prebuilt-rust-tool.sh cargo-audit
+          "$CARGO_HOME/bin/cargo-audit" audit --version
+          "$CARGO_HOME/bin/cargo-audit" audit --db "$CARGO_HOME/advisory-db" --file Cargo.lock
