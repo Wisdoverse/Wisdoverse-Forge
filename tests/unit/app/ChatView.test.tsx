@@ -63,6 +63,7 @@ function turn(overrides: Partial<Turn>): Turn {
 
 function seedChatState(overrides: Partial<ReturnType<typeof useChatStore.getState>> = {}) {
   useChatStore.setState({
+    agentId: useAgentsStore.getState().agents[0]?.id ?? null,
     turns: [],
     messages: [],
     loading: false,
@@ -93,6 +94,39 @@ describe('ChatView', () => {
   const previousFindHelpCopy = new RegExp(['find', 'blockers'].join('\\s+'), 'i')
   const previousHandoffLabel = 'Conversation handoff'
   const previousHandoffTitle = 'Agent updates and help needed'
+
+  test.each([
+    ['Provider', providerAgent, 'loadMessages'],
+    ['Container CLI', cliAgent, 'fetchEvents'],
+  ] as const)(
+    'hides the previous %s history while the selected Agent loads',
+    (_, previous, read) => {
+      const selected = { ...previous, id: 'selected-agent', name: 'Selected Agent' }
+      const previousHistory = 'An update from the previous Agent'
+      const previousError = 'Could not refresh the previous Agent history'
+      const pending = Promise.withResolvers<void>()
+      const load = vi.fn().mockResolvedValueOnce(undefined).mockReturnValueOnce(pending.promise)
+      useAgentsStore.setState({ agents: [previous, selected] })
+      seedChatState({
+        ...(read === 'loadMessages'
+          ? { messages: [message(previousHistory)], error: previousError }
+          : { turns: [turn({ response: previousHistory })] }),
+        [read]: load,
+      })
+
+      const { rerender } = render(<ChatView agentId={previous.id} />)
+      expect(screen.getByText(previousHistory)).toBeVisible()
+      if (read === 'loadMessages')
+        expect(screen.getByRole('alert')).toHaveTextContent(previousError)
+
+      rerender(<ChatView agentId={selected.id} />)
+
+      expect(load).toHaveBeenLastCalledWith(selected.id)
+      expect(screen.queryByText(previousHistory)).not.toBeInTheDocument()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      pending.resolve()
+    }
+  )
 
   test('shows simple chat agent banner when agent has no cliTool', async () => {
     const loadMessages = vi.fn().mockResolvedValue(undefined)

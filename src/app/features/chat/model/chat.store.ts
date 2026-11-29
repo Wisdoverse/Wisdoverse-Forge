@@ -28,6 +28,7 @@ export interface Turn {
 }
 
 interface ChatState {
+  agentId: string | null
   // Existing CLI-tool event-grouped model (unchanged):
   turns: Turn[]
   /** Set by fetchEvents — CLI event-grouping path (turn-based view). */
@@ -139,6 +140,7 @@ function groupEventsIntoTurns(events: ClaudeEvent[]): Turn[] {
 // ============================================================================
 
 const initialState = {
+  agentId: null,
   turns: [] as Turn[],
   loading: false,
   error: null as string | null,
@@ -148,11 +150,25 @@ const initialState = {
   messagesLoading: false,
 }
 
+let historyRequest = 0
+
+function beginHistoryRequest(agentId: string, kind: 'events' | 'messages') {
+  const request = ++historyRequest
+  useChatStore.setState((state) => ({
+    ...(state.agentId === agentId ? {} : initialState),
+    agentId,
+    error: null,
+    loading: kind === 'events',
+    messagesLoading: kind === 'messages',
+  }))
+  return () => request === historyRequest && useChatStore.getState().agentId === agentId
+}
+
 export const useChatStore = create<ChatState>((set) => ({
   ...initialState,
 
   fetchEvents: async (agentId: string) => {
-    set({ loading: true, error: null })
+    const isCurrent = beginHistoryRequest(agentId, 'events')
     try {
       const res = await authFetch(`/api/v1/agents/${encodeURIComponent(agentId)}/events?limit=200`)
       if (!res.ok) {
@@ -162,20 +178,23 @@ export const useChatStore = create<ChatState>((set) => ({
       if (!data.ok) {
         throw new Error('Server returned ok: false')
       }
-      const turns = groupEventsIntoTurns(data.events)
-      set({ turns, loading: false })
+      if (isCurrent()) set({ turns: groupEventsIntoTurns(data.events), loading: false })
     } catch (err) {
-      set({ loading: false, error: chatErrorMessage('load', err) })
+      if (isCurrent()) set({ loading: false, error: chatErrorMessage('load', err) })
     }
   },
 
-  reset: () => set(initialState),
+  reset: () => {
+    historyRequest++
+    set(initialState)
+  },
 
   loadMessages: async (agentId: string) => {
-    set({ messagesLoading: true, error: null })
+    const isCurrent = beginHistoryRequest(agentId, 'messages')
     try {
       const api = getAgentApi()
       const result = await api.fetchMessages(agentId, { limit: 50 })
+      if (!isCurrent()) return
       if (result.ok && result.messages) {
         set({ messages: result.messages, messagesLoading: false })
       } else {
@@ -185,6 +204,7 @@ export const useChatStore = create<ChatState>((set) => ({
         })
       }
     } catch (err) {
+      if (!isCurrent()) return
       console.error('loadMessages failed:', err)
       set({
         messagesLoading: false,
@@ -292,3 +312,7 @@ export const useChatStore = create<ChatState>((set) => ({
   resetMessages: () =>
     set({ messages: [], streaming: false, streamingMessageId: null, messagesLoading: false }),
 }))
+
+export function useChatTranscript(agentId: string) {
+  return useChatStore((state) => (state.agentId === agentId ? state : initialState))
+}
