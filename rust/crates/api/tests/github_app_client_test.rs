@@ -5,6 +5,7 @@
 //! through `agentforge_api::testing::github_app`, a test-only re-export.
 
 use agentforge_api::testing::github_app::{GithubAppClient, GithubAppConfig};
+use axum::response::IntoResponse;
 use httpmock::prelude::*;
 
 const TEST_RSA_PEM: &str = include_str!("fixtures/test_rsa_private_key.pem");
@@ -205,7 +206,11 @@ async fn github_app_client_drives_pr_lifecycle() {
     // A default-branch change between attempts must not silently reuse a PR
     // targeting the old base, even though the deterministic head is identical.
     let err = c.create_draft_pr("agent/retry", "develop", "title", "body").await.err().expect("different PR base");
-    assert!(matches!(err.kind, agentforge_core::ErrorKind::Conflict(_)));
+    let response = err.into_response();
+    assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    let body = axum::body::to_bytes(response.into_body(), 4096).await.expect("read conflict body");
+    let body: serde_json::Value = serde_json::from_slice(&body).expect("decode conflict body");
+    assert_eq!(body["error"]["code"], "errors.self_fix.repository_base_changed");
     create_422.assert_calls_async(2).await;
     list_existing.assert_calls_async(2).await;
     create_422.delete_async().await;
@@ -222,7 +227,6 @@ async fn github_app_client_drives_pr_lifecycle() {
         .await;
     let err = c.merge_with_expected_head(7, "abc").await.expect_err("409 must be an error");
     // The head-moved guard maps to a 409 CONFLICT HTTP response.
-    use axum::response::IntoResponse;
     let status = err.into_response().status();
     assert_eq!(status, axum::http::StatusCode::CONFLICT, "409 must map to the head-moved conflict");
     merge_409.assert_async().await;

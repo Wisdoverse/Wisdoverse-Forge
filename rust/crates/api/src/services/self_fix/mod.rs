@@ -41,6 +41,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use agentforge_core::{AgentId, AppResult, TenantScope};
+use agentforge_jobs::queue::{self, JobEntry};
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
@@ -62,7 +63,7 @@ use crate::repositories::user::UserRepository;
 use crate::services::agent_container_control::AgentContainerControlService;
 use crate::services::agent_workspace::resolve_agent_workspace_paths;
 use crate::services::github_app::GithubAppClient;
-use crate::services::self_fix::bridge::{GitProvider, SelfFixPrOutcome, run_pr_bridge};
+use crate::services::self_fix::bridge::{BridgeResult, GitProvider, run_pr_bridge};
 use crate::services::self_fix::import::ImportLimits;
 use crate::services::self_fix::merge_executor::{MergeRequest, pull_request_state, run_merge_executor};
 use crate::services::self_fix::merge_lock::MergeLock;
@@ -116,20 +117,20 @@ impl SelfFixService {
         }
     }
 
-    /// Open a self-fix draft PR for `task_id`.
-    ///
-    /// Flow: require self-fix + a configured GitHub App → best-effort freeze the
-    /// agent container → resolve the host workspace dir → pin `base_sha` →
-    /// clone + rebuild + force-push + open draft PR (in [`run_pr_bridge`]) →
-    /// persist the base SHA, PR metadata, and review status. On ANY failure after
-    /// the base SHA is pinned, the task is left with a visible error and no
-    /// half-written PR. The branch name is deterministic and the push uses
-    /// `--force`, so a retry that rebuilds a new sibling commit will succeed.
-    pub(crate) async fn open_pr(&self, scope: &TenantScope, task_id: Uuid) -> AppResult<SelfFixPrOutcome> {
-        // 1. Load the task; require it is a self-fix task and GitHub is configured.
+    /// Open a self-fix draft PR for the worker to persist with its acknowledgment.
+    /// A persisted PR means a replay needs no provider call.
+    pub(crate) async fn open_pr(
+        &self,
+        scope: &TenantScope,
+        task_id: Uuid,
+        claim: &JobEntry,
+    ) -> AppResult<Option<BridgeResult>> {
         let task = self.tasks.find_by_id(scope, task_id).await?;
         if !task.self_fix {
             return Err(SelfFixPolicy::not_a_self_fix_task());
+        }
+        if task.pr_number.is_some() {
+            return Ok(None);
         }
         let github = self.github.as_ref().ok_or_else(SelfFixPolicy::github_not_configured)?;
 
@@ -154,14 +155,20 @@ impl SelfFixService {
         //    agent. Reject (visible error) if it escapes the managed root.
         let workspace_project_dir = self.resolve_workspace_project_dir(scope, &task).await?;
 
-        // 4. Persist the base revision observed with the default branch above.
-        self.tasks.set_base_commit_sha(scope, task_id, &repository.base_sha).await?;
+        // Pin the observed base revision only while this worker owns the claim.
+        let mut tx = self.tasks.pool().begin().await?;
+        let current = OrchestrationTaskRepository::lock_by_id_in_tx(&mut tx, scope, task_id).await?;
+        if !current.self_fix || current.pr_number.is_some() || !queue::lock_claimed_in_tx(&mut tx, claim).await? {
+            return Ok(None);
+        }
+        OrchestrationTaskRepository::set_base_commit_sha_on(&mut tx, scope, task_id, &repository.base_sha).await?;
+        tx.commit().await?;
 
         // 5-10. Clone + rebuild + sensitive-check + push + open draft PR.
         let commit_message = format!("self-fix: {}", task.title);
         let pr_title = format!("[self-fix] {}", task.title);
         let pr_body = pr_body(&task.title, task.description.as_deref(), task_id);
-        let result = run_pr_bridge(
+        run_pr_bridge(
             github.as_ref(),
             task_id,
             &repository,
@@ -171,35 +178,8 @@ impl SelfFixService {
             &pr_body,
             &self.limits,
         )
-        .await?;
-
-        // 11. Persist PR metadata + the selected review status.
-        self.tasks
-            .set_pr_metadata(
-                scope,
-                task_id,
-                result.pr.number,
-                &result.pr.html_url,
-                &result.pr.head_sha,
-                result.review_status,
-            )
-            .await?;
-
-        // Realtime note: this persist flips `review_status` to `in_review` (or
-        // `sensitive_blocked`). When this method is wired to the self-fix loop,
-        // the caller — which holds `AppState` — should mirror the approve route
-        // and emit `orchestration_service().broadcast_task_update_by_id(scope,
-        // task_id, "self_fix.pr_opened")` so the Review tab appears live. The
-        // broadcast is deliberately NOT emitted here: `SelfFixService` owns no
-        // NATS handle (DDD layering), and the orchestration service is the owner
-        // of the task-update broadcast contract.
-
-        // 12. Return the outcome.
-        Ok(SelfFixPrOutcome {
-            pr_number: result.pr.number,
-            pr_url: result.pr.html_url,
-            review_status: result.review_status,
-        })
+        .await
+        .map(Some)
     }
 
     /// Guarded server-side merge of an approved self-fix PR.

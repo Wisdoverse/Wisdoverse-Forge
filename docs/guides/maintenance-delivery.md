@@ -12,6 +12,12 @@ This guide covers the operator record kept alongside a maintenance task: reporte
 6. **Record a handoff when another person must continue.** Expand **Record handoff for a person to continue**, add the blocker and next action, and save. This stores the current task, revision, run, recovery, and report context. Use task controls separately to stop, retry, or assign work; saving a handoff performs none of those actions. Active or queued work must be stopped and evidence refreshed before the handoff can be saved.
 7. **Review the cohort in Analytics.** Open **Analytics** and inspect **Maintenance outcomes and human effort** for the selected project or team space and period. The cohort groups task submissions in the selected time window; the dashboard also shows review activity during the period, including tasks submitted earlier. Select reports from equivalent tasks to compare their recorded conditions, runtime, CLI, verdict, and effort.
 
+## Recover from a failed pull request preparation
+
+If pull request preparation fails permanently, the panel shows **Last pull request preparation failure requiring action** and the reported cause. The failure does not undo or change a completed task execution. Ask the repository maintainer to resolve the cause, then choose **Refresh evidence** to read the current state from Forge.
+
+Record what is blocked and the next action in **Record handoff for a person to continue**. The handoff keeps a snapshot of the task, revision, run, reports, and recovery state at that time. A later successful pull request preparation clears the current failure after you refresh evidence; it does not change saved handoffs.
+
 ## When Forge refuses to merge a rejected revision
 
 Forge refuses to merge a maintenance task when the latest verdict on its current report is **rejected**. A report is current while its revision, latest run, title, and brief still match the task. The **Finish this fix** button in the task's review panel is then disabled and explains that a reviewer rejected this version. If a merge request reaches the server anyway, it returns HTTP `409` with error code `errors.maintenance.merge_rejected`. Nothing is merged, and the merge-attempt count does not change.

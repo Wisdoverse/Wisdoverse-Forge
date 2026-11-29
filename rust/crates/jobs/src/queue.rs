@@ -130,6 +130,43 @@ pub async fn complete(pool: &PgPool, job_id: Uuid) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+/// Lock the current claim for a transaction that writes related state.
+pub async fn lock_claimed_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    job: &JobEntry,
+) -> Result<bool, sqlx::Error> {
+    let id = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM job_queue WHERE id = $1 AND queue = $2 AND status = 'running' AND locked_by = $3 \
+         AND locked_at = $4 AND payload = $5 AND unique_key IS NOT DISTINCT FROM $6 FOR UPDATE",
+    )
+    .bind(job.id)
+    .bind(&job.queue)
+    .bind(job.locked_by.as_deref())
+    .bind(job.locked_at)
+    .bind(&job.payload)
+    .bind(job.unique_key.as_deref())
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(id.is_some())
+}
+
+/// Acknowledge a particular claim, optionally inside the caller's transaction.
+pub async fn complete_claimed<'e>(executor: impl sqlx::PgExecutor<'e>, job: &JobEntry) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "DELETE FROM job_queue WHERE id = $1 AND queue = $2 AND status = 'running' AND locked_by = $3 \
+         AND locked_at = $4 AND payload = $5 AND unique_key IS NOT DISTINCT FROM $6",
+    )
+    .bind(job.id)
+    .bind(&job.queue)
+    .bind(job.locked_by.as_deref())
+    .bind(job.locked_at)
+    .bind(&job.payload)
+    .bind(job.unique_key.as_deref())
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 /// Mark a job as failed after a real handler error. This is the single place
 /// that consumes a retry attempt (claiming via [`dequeue`] does not), so a
 /// worker crash before `fail` does not burn one of the job's retries.
@@ -138,7 +175,25 @@ pub async fn complete(pool: &PgPool, job_id: Uuid) -> Result<(), sqlx::Error> {
 /// moves to `dead`, otherwise it is rescheduled with exponential backoff
 /// (2^attempts seconds, measured against the post-increment count).
 pub async fn fail(pool: &PgPool, job_id: Uuid, error_message: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    fail_job(pool, job_id, error_message, None).await?;
+    Ok(())
+}
+
+/// Retry only if this claim still owns the job.
+pub async fn fail_claimed(pool: &PgPool, job: &JobEntry, error_message: &str) -> Result<bool, sqlx::Error> {
+    let (Some(owner), Some(claimed_at)) = (job.locked_by.as_deref(), job.locked_at) else {
+        return Ok(false);
+    };
+    fail_job(pool, job.id, error_message, Some((owner, claimed_at))).await
+}
+
+async fn fail_job(
+    pool: &PgPool,
+    job_id: Uuid,
+    error_message: &str,
+    claim: Option<(&str, DateTime<Utc>)>,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
         r#"UPDATE job_queue SET
             attempts = attempts + 1,
             status = CASE
@@ -152,13 +207,15 @@ pub async fn fail(pool: &PgPool, job_id: Uuid, error_message: &str) -> Result<()
                 WHEN attempts + 1 >= max_attempts THEN run_at
                 ELSE now() + make_interval(secs => power(2, attempts + 1))
             END
-           WHERE id = $1"#,
+           WHERE id = $1 AND ($3::text IS NULL OR (status = 'running' AND locked_by = $3 AND locked_at = $4))"#,
     )
     .bind(job_id)
     .bind(error_message)
+    .bind(claim.map(|(owner, _)| owner))
+    .bind(claim.map(|(_, claimed_at)| claimed_at))
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
 /// Release stale locks where a worker has held a job longer than the timeout.

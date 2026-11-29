@@ -4,13 +4,16 @@
 
 use std::sync::Arc;
 
-use agentforge_core::{AppResult, OrgId, SELF_FIX_PR_QUEUE, SelfFixPrJob, TenantScope, UserId};
+use agentforge_core::{AppResult, OrgId, SELF_FIX_PR_QUEUE, TenantScope, UserId};
+use agentforge_jobs::queue::{self, JobEntry};
 use sqlx::PgPool;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::domain::self_fix::{SelfFixPolicy, decode_self_fix_pr_job_payload};
+use crate::domain::self_fix::{BridgeFailure, SelfFixPolicy, decode_self_fix_pr_job_payload};
+use crate::repositories::orchestration::OrchestrationTaskRepository;
 use crate::services::self_fix::SelfFixService;
+use crate::services::self_fix::bridge::BridgeResult;
 
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -50,61 +53,93 @@ impl SelfFixPrWorker {
 
     /// Process at most one job. Returns `Ok(true)` if a job was claimed.
     pub(crate) async fn dequeue_and_process(&self) -> AppResult<bool> {
-        let job = agentforge_jobs::queue::dequeue(&self.pool, SELF_FIX_PR_QUEUE, &self.worker_id)
-            .await
-            .map_err(|e| agentforge_core::AppError::from(anyhow::Error::from(e)))?;
-        let Some(job) = job else {
+        let Some(job) = queue::dequeue(&self.pool, SELF_FIX_PR_QUEUE, &self.worker_id).await? else {
             return Ok(false);
         };
 
-        let payload: SelfFixPrJob = match decode_self_fix_pr_job_payload(job.payload.clone()) {
-            Ok(p) => p,
-            Err(err) => {
-                tracing::error!(job_id = %job.id, error = %err, "self_fix_pr payload undecodable; dropping");
-                agentforge_jobs::queue::complete(&self.pool, job.id)
-                    .await
-                    .map_err(|e| agentforge_core::AppError::from(anyhow::Error::from(e)))?;
+        let payload = match decode_self_fix_pr_job_payload(job.payload.clone()) {
+            Ok(payload) if job.unique_key.as_deref().is_none_or(|key| key == payload.task_id.to_string()) => payload,
+            _ => {
+                tracing::error!(job_id = %job.id, "self-fix PR job has invalid task identity");
+                queue::complete_claimed(&self.pool, &job).await?;
                 return Ok(true);
             }
         };
 
-        // Background workers act on behalf of the job's org; the user axis is
-        // unused by `open_pr` (org-scoped), so the system user acts.
         let scope = TenantScope::for_background(OrgId::from(payload.org_id), UserId::SYSTEM, None);
-
-        match self.service.open_pr(&scope, payload.task_id).await {
-            Ok(outcome) => {
-                metrics::counter!("agentforge_self_fix_pr_total", "outcome" => "opened").increment(1);
-                tracing::info!(task_id = %payload.task_id, pr = outcome.pr_number, "self-fix PR opened");
-                agentforge_jobs::queue::complete(&self.pool, job.id)
-                    .await
-                    .map_err(|e| agentforge_core::AppError::from(anyhow::Error::from(e)))?;
-            }
-            Err(err) if SelfFixPolicy::is_open_pr_error_permanent(&err) => {
-                // Config/policy/validation error — retrying can never open the PR.
-                // Drop the job (complete) instead of burning the retry budget and
-                // dead-lettering with no signal; the distinct metric label lets an
-                // operator alert on permanent self-fix failures.
-                metrics::counter!("agentforge_self_fix_pr_total", "outcome" => "permanent_failed").increment(1);
-                tracing::warn!(
-                    task_id = %payload.task_id,
-                    error = %err,
-                    "self-fix PR open failed permanently; dropping job (no retry)"
-                );
-                agentforge_jobs::queue::complete(&self.pool, job.id)
-                    .await
-                    .map_err(|e| agentforge_core::AppError::from(anyhow::Error::from(e)))?;
-            }
-            Err(err) => {
-                // Transient (GitHub/network down, or unexpected) — retry with backoff.
-                metrics::counter!("agentforge_self_fix_pr_total", "outcome" => "failed").increment(1);
-                tracing::warn!(task_id = %payload.task_id, error = %err, "self-fix PR open failed transiently; will retry");
-                agentforge_jobs::queue::fail(&self.pool, job.id, &err.to_string())
-                    .await
-                    .map_err(|e| agentforge_core::AppError::from(anyhow::Error::from(e)))?;
+        let result = match self.service.open_pr(&scope, payload.task_id, &job).await {
+            Ok(outcome) => Ok(outcome),
+            Err(err) => match SelfFixPolicy::permanent_open_pr_failure(&err) {
+                Some(failure) => Err(failure),
+                None => {
+                    if queue::fail_claimed(&self.pool, &job, "A temporary error prevented opening the pull request.")
+                        .await?
+                    {
+                        metrics::counter!("agentforge_self_fix_pr_total", "outcome" => "failed").increment(1);
+                        tracing::warn!(task_id = %payload.task_id, "self-fix PR open failed temporarily");
+                    }
+                    return Ok(true);
+                }
+            },
+        };
+        if self.finish_claim(&scope, payload.task_id, &job, &result).await? {
+            match result {
+                Ok(Some(outcome)) => {
+                    metrics::counter!("agentforge_self_fix_pr_total", "outcome" => "opened").increment(1);
+                    tracing::info!(task_id = %payload.task_id, pr = outcome.pr.number, "self-fix PR opened");
+                }
+                Err(failure) => {
+                    metrics::counter!("agentforge_self_fix_pr_total", "outcome" => "permanent_failed").increment(1);
+                    tracing::warn!(task_id = %payload.task_id, code = %failure.code, "self-fix PR open failed permanently");
+                }
+                Ok(None) => {}
             }
         }
         Ok(true)
+    }
+
+    async fn finish_claim(
+        &self,
+        scope: &TenantScope,
+        task_id: Uuid,
+        job: &JobEntry,
+        result: &Result<Option<BridgeResult>, BridgeFailure>,
+    ) -> AppResult<bool> {
+        let mut tx = self.pool.begin().await?;
+        // Use the same task then queue lock order as task completion.
+        let task = OrchestrationTaskRepository::lock_optional_by_id_in_tx(&mut tx, scope, task_id).await?;
+        let acknowledged = queue::complete_claimed(&mut *tx, job).await?;
+        let writes_delivery = acknowledged && task.is_some_and(|task| task.self_fix && task.pr_number.is_none());
+        if writes_delivery {
+            match result {
+                Ok(Some(outcome)) => {
+                    OrchestrationTaskRepository::set_pr_metadata_on(
+                        &mut tx,
+                        scope,
+                        task_id,
+                        outcome.pr.number,
+                        &outcome.pr.html_url,
+                        &outcome.pr.head_sha,
+                        outcome.review_status,
+                    )
+                    .await?;
+                }
+                Err(failure) => {
+                    OrchestrationTaskRepository::set_pr_bridge_failure_on(
+                        &mut tx,
+                        scope,
+                        task_id,
+                        failure,
+                        job.attempts.saturating_add(1),
+                        job.max_attempts,
+                    )
+                    .await?;
+                }
+                Ok(None) => {}
+            }
+        }
+        tx.commit().await?;
+        Ok(writes_delivery)
     }
 }
 
@@ -123,10 +158,12 @@ pub fn register_metrics() {
 mod tests {
     use std::sync::Arc;
 
+    use agentforge_core::SelfFixPrJob;
     use sqlx::PgPool;
-    use uuid::Uuid;
 
-    use super::SelfFixPrWorker;
+    use super::*;
+    use crate::repositories::orchestration::maintenance_delivery::MaintenanceDeliveryRepository;
+    use crate::services::self_fix::bridge::OpenedDraftPr;
 
     fn build_service(pool: &PgPool) -> crate::services::self_fix::SelfFixService {
         let config = crate::test_support::test_app_config("postgres://localhost/agentforge_test");
@@ -150,76 +187,146 @@ mod tests {
         )
     }
 
-    #[sqlx::test(migrations = "../db/migrations")]
-    async fn worker_drops_job_on_permanent_open_pr_error(pool: PgPool) {
+    async fn seed_task(pool: &PgPool) -> (SelfFixPrJob, TenantScope) {
         let org_id = Uuid::new_v4();
         let user_id = Uuid::new_v4();
         let task_id = Uuid::new_v4();
-
-        // Seed org
-        sqlx::query("INSERT INTO organizations (id, name, slug) VALUES ($1, $2, $3)")
+        sqlx::query("INSERT INTO organizations (id, name, slug) VALUES ($1, 'Maintenance', $2)")
             .bind(org_id)
-            .bind(format!("Org {org_id}"))
             .bind(format!("org-{org_id}"))
-            .execute(&pool)
+            .execute(pool)
             .await
-            .expect("seed org");
-
-        // Seed workspace
+            .unwrap();
         sqlx::query("INSERT INTO workspaces (id, organization_id, name) VALUES ($1, $1, 'Default')")
             .bind(org_id)
-            .execute(&pool)
+            .execute(pool)
             .await
-            .expect("seed workspace");
-
-        // Seed user
-        sqlx::query("INSERT INTO users (id, email) VALUES ($1, $2)")
+            .unwrap();
+        sqlx::query("INSERT INTO users (id, email) VALUES ($1, 'dev@example.com')")
             .bind(user_id)
-            .bind(format!("u-{user_id}@example.com"))
-            .execute(&pool)
+            .execute(pool)
             .await
-            .expect("seed user");
-
-        // Seed a self_fix task (no agent assignment needed; open_pr errors on github=None first)
+            .unwrap();
         sqlx::query(
             "INSERT INTO orchestration_tasks (id, organization_id, title, status, created_by, self_fix) \
-             VALUES ($1, $2, 't', 'working', $3, true)",
+             VALUES ($1, $2, 'Maintenance task', 'completed', $3, true)",
         )
         .bind(task_id)
         .bind(org_id)
         .bind(user_id)
-        .execute(&pool)
+        .execute(pool)
         .await
-        .expect("seed task");
+        .unwrap();
+        let scope = TenantScope::for_background(OrgId::from(org_id), UserId::SYSTEM, None);
+        (SelfFixPrJob { org_id, task_id }, scope)
+    }
 
-        // Enqueue a self_fix_pr job
-        agentforge_jobs::queue::enqueue(
-            &pool,
-            agentforge_core::SELF_FIX_PR_QUEUE,
-            serde_json::to_value(agentforge_core::SelfFixPrJob { task_id, org_id }).unwrap(),
+    async fn enqueue(pool: &PgPool, payload: &SelfFixPrJob) -> Uuid {
+        queue::enqueue(
+            pool,
+            SELF_FIX_PR_QUEUE,
+            serde_json::to_value(payload).unwrap(),
             0,
             None,
-            Some(&task_id.to_string()),
+            Some(&payload.task_id.to_string()),
             5,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .expect("the task's queue key should be available")
+    }
 
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn worker_retains_permanent_failure_until_success(pool: PgPool) {
+        let (payload, scope) = seed_task(&pool).await;
+        let task_id = payload.task_id;
+        let delivery = MaintenanceDeliveryRepository::new(pool.clone());
         let worker = SelfFixPrWorker::new(pool.clone(), Arc::new(build_service(&pool)));
-        let processed = worker.dequeue_and_process().await.unwrap();
-        assert!(processed, "a queued job should be processed");
 
-        // github_not_configured is a PERMANENT (ValidationWithCode) error:
-        // retrying can never open a PR on a deployment with no GitHub App. The
-        // worker must drop the job (complete) rather than fail()/retry it, so it
-        // does not burn attempts and eventually dead-letter (F047).
-        let row: Option<(String, i32)> =
-            sqlx::query_as("SELECT status, attempts FROM job_queue WHERE queue = $1 AND unique_key = $2")
-                .bind(agentforge_core::SELF_FIX_PR_QUEUE)
-                .bind(task_id.to_string())
-                .fetch_optional(&pool)
-                .await
-                .unwrap();
-        assert!(row.is_none(), "a permanent open_pr error must drop the job, not requeue it: {row:?}");
+        let legacy_job = enqueue(&pool, &payload).await;
+        sqlx::query("UPDATE job_queue SET unique_key = NULL WHERE id = $1")
+            .bind(legacy_job)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(worker.dequeue_and_process().await.unwrap());
+        assert!(!worker.dequeue_and_process().await.unwrap(), "permanent failure must acknowledge the job");
+        let bridge = delivery.bridge(&scope, task_id).await.unwrap().unwrap();
+        assert_eq!((bridge.status.as_str(), bridge.attempts, bridge.max_attempts), ("dead", 1, 5));
+        assert!(bridge.run_at.is_none());
+        let failure = bridge.failure.unwrap().0;
+        assert_eq!(failure.code, "errors.self_fix.github_not_configured");
+        assert_eq!(failure.message, "The GitHub App is not configured.");
+        let task = OrchestrationTaskRepository::new(pool.clone()).find_by_id(&scope, task_id).await.unwrap();
+        assert_eq!(task.status, "completed");
+        assert!(task.failure_code.is_none());
+
+        let foreign = TenantScope::for_background(OrgId::from(Uuid::new_v4()), UserId::SYSTEM, None);
+        assert!(delivery.bridge(&foreign, task_id).await.unwrap().is_none());
+        enqueue(&pool, &SelfFixPrJob { org_id: foreign.org_id().as_uuid(), task_id }).await;
+        assert!(worker.dequeue_and_process().await.unwrap());
+        assert_eq!(delivery.bridge(&scope, task_id).await.unwrap().unwrap().failure.unwrap().0, failure);
+
+        let recovery_id = enqueue(&pool, &payload).await;
+        let pending = delivery.bridge(&scope, task_id).await.unwrap().unwrap();
+        assert_eq!(pending.status, "pending");
+        assert_eq!(pending.failure.unwrap().0, failure);
+        let claim = queue::dequeue(&pool, SELF_FIX_PR_QUEUE, &worker.worker_id).await.unwrap().unwrap();
+        assert_eq!(claim.id, recovery_id);
+        let outcome = BridgeResult {
+            pr: OpenedDraftPr {
+                number: 42,
+                html_url: "https://github.com/example-org/example-repo/pull/42".into(),
+                head_sha: "a".repeat(40),
+            },
+            review_status: "in_review",
+        };
+        assert!(worker.finish_claim(&scope, task_id, &claim, &Ok(Some(outcome))).await.unwrap());
+        assert!(delivery.bridge(&scope, task_id).await.unwrap().is_none());
+        let task = OrchestrationTaskRepository::new(pool.clone()).find_by_id(&scope, task_id).await.unwrap();
+        assert_eq!(task.pr_number, Some(42));
+        assert_eq!(task.status, "completed");
+
+        enqueue(&pool, &payload).await;
+        let replay = queue::dequeue(&pool, SELF_FIX_PR_QUEUE, &worker.worker_id).await.unwrap().unwrap();
+        // With GitHub still unconfigured, replay can succeed only by skipping all provider work.
+        let outcome = worker.service.open_pr(&scope, task_id, &replay).await.unwrap();
+        assert!(outcome.is_none());
+        worker.finish_claim(&scope, task_id, &replay, &Ok(outcome)).await.unwrap();
+        assert!(delivery.bridge(&scope, task_id).await.unwrap().is_none());
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn expired_claim_and_failed_persistence_leave_the_job_available(pool: PgPool) {
+        let (payload, scope) = seed_task(&pool).await;
+        let worker = SelfFixPrWorker::new(pool.clone(), Arc::new(build_service(&pool)));
+        let job_id = enqueue(&pool, &payload).await;
+        let stale = queue::dequeue(&pool, SELF_FIX_PR_QUEUE, &worker.worker_id).await.unwrap().unwrap();
+        sqlx::query("UPDATE job_queue SET locked_at = now() - interval '1 hour', attempts = 2 WHERE id = $1")
+            .bind(job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(queue::release_stale_locks(&pool, 60).await.unwrap(), 1);
+        let current = queue::dequeue(&pool, SELF_FIX_PR_QUEUE, &worker.worker_id).await.unwrap().unwrap();
+        let failure = SelfFixPolicy::permanent_open_pr_failure(&SelfFixPolicy::github_not_configured()).unwrap();
+        let delivery = MaintenanceDeliveryRepository::new(pool.clone());
+
+        assert!(!worker.finish_claim(&scope, payload.task_id, &stale, &Err(failure.clone())).await.unwrap());
+        assert!(!queue::fail_claimed(&pool, &stale, "stale claim").await.unwrap());
+        let bridge = delivery.bridge(&scope, payload.task_id).await.unwrap().unwrap();
+        assert_eq!(bridge.status, "running");
+        assert!(bridge.failure.is_none());
+
+        let oversized = BridgeFailure { message: "x".repeat(241), ..failure.clone() };
+        assert!(worker.finish_claim(&scope, payload.task_id, &current, &Err(oversized)).await.is_err());
+        let bridge = delivery.bridge(&scope, payload.task_id).await.unwrap().unwrap();
+        assert_eq!(bridge.status, "running", "the earlier queue deletion must roll back");
+        assert!(bridge.failure.is_none());
+
+        assert!(worker.finish_claim(&scope, payload.task_id, &current, &Err(failure)).await.unwrap());
+        let bridge = delivery.bridge(&scope, payload.task_id).await.unwrap().unwrap();
+        assert_eq!((bridge.status.as_str(), bridge.attempts), ("dead", 3));
+        assert!(bridge.failure.is_some());
     }
 }

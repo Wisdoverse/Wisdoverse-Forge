@@ -140,10 +140,11 @@ impl SelfFixService {
 
     pub(super) async fn recovery(&self, scope: &TenantScope, task: &OrchestrationTask) -> AppResult<RecoverySnapshot> {
         let bridge = self.delivery.bridge(scope, task.id).await?.map(|b| BridgeRetry {
-            state: b.status.clone(),
+            next_attempt_at: b.run_at.filter(|_| b.status == "pending").map(|run_at| run_at.to_rfc3339()),
+            state: b.status,
             attempts: b.attempts,
             limit: b.max_attempts,
-            next_attempt_at: (b.status == "pending").then(|| b.run_at.to_rfc3339()),
+            failure: b.failure.map(|failure| failure.0),
         });
         Ok(RecoverySnapshot {
             observed_at: chrono::Utc::now().to_rfc3339(),

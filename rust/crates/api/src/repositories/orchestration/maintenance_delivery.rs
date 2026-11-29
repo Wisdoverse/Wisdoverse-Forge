@@ -1,12 +1,15 @@
 //! Tenant-scoped append-only evidence SQL. Services own transaction boundaries.
 
-use agentforge_core::{AppResult, TenantScope};
+use agentforge_core::{AppResult, SELF_FIX_PR_QUEUE, TenantScope};
 use agentforge_db::entities::TaskRun;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
-use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json};
 use uuid::Uuid;
+
+use crate::domain::self_fix::BridgeFailure;
+
 mod outcomes;
 pub(crate) use outcomes::SummaryRow;
 
@@ -60,7 +63,8 @@ pub(crate) struct BridgeRow {
     pub status: String,
     pub attempts: i32,
     pub max_attempts: i32,
-    pub run_at: DateTime<Utc>,
+    pub run_at: Option<DateTime<Utc>>,
+    pub failure: Option<Json<BridgeFailure>>,
 }
 
 pub(crate) struct CreateDecisionRow<'a> {
@@ -127,8 +131,21 @@ impl MaintenanceDeliveryRepository {
     }
 
     pub(crate) async fn bridge(&self, scope: &TenantScope, task: Uuid) -> AppResult<Option<BridgeRow>> {
-        Ok(sqlx::query_as("SELECT status,attempts,max_attempts,run_at FROM job_queue WHERE queue='self_fix_pr' AND unique_key=$2 AND payload->>'org_id'=$1 AND payload->>'task_id'=$2 ORDER BY created_at DESC LIMIT 1")
-            .bind(scope.org_id().as_uuid().to_string()).bind(task.to_string()).fetch_optional(&self.pool).await?)
+        Ok(sqlx::query_as(
+            "SELECT COALESCE(q.status, 'dead') AS status,
+                    COALESCE(q.attempts, (t.pr_bridge_failure->>'attempts')::integer) AS attempts,
+                    COALESCE(q.max_attempts, (t.pr_bridge_failure->>'limit')::integer) AS max_attempts,
+                    q.run_at, t.pr_bridge_failure AS failure
+             FROM orchestration_tasks t
+             LEFT JOIN job_queue q ON q.queue = $3 AND q.unique_key = t.id::text
+                 AND q.payload->>'org_id' = t.organization_id::text AND q.payload->>'task_id' = t.id::text
+             WHERE t.organization_id = $1 AND t.id = $2 AND (q.id IS NOT NULL OR t.pr_bridge_failure IS NOT NULL)",
+        )
+        .bind(scope.org_id().as_uuid())
+        .bind(task)
+        .bind(SELF_FIX_PR_QUEUE)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     pub(crate) async fn report(&self, scope: &TenantScope, id: Uuid) -> AppResult<Option<ReportRow>> {

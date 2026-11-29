@@ -75,6 +75,41 @@ describe('maintenance evidence operator workflow', () => {
     )
     expect(mocks.decision).not.toHaveBeenCalled()
   })
+  it('shows a pull request failure separately and clears it when refreshed evidence clears it', async () => {
+    const data = maintenanceDelivery()
+    data.recovery.failureCode = 'execution_failed'
+    const message = 'The Forge GitHub App is not configured.'
+    mocks.get.mockResolvedValueOnce({
+      ...data,
+      recovery: {
+        ...data.recovery,
+        bridge: {
+          state: 'dead',
+          attempts: 1,
+          limit: 3,
+          nextAttemptAt: null,
+          failure: { code: 'errors.self_fix.github_not_configured', message },
+        },
+      },
+    })
+    mocks.get.mockResolvedValue(data)
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByRole('heading', {
+      name: 'Last pull request preparation failure requiring action',
+    })
+    expect(screen.getByText(/Pull request preparation stopped/)).toBeInTheDocument()
+    expect(screen.getByText(message)).toBeInTheDocument()
+    expect(
+      screen.getByText(/Share the reported cause with the Forge administrator/)
+    ).toHaveTextContent('Record the next action in a handoff.')
+    expect(screen.getByText(/execution_failed/)).toBeInTheDocument()
+    expect(screen.queryByText(/next eligible attempt/)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh evidence' }))
+    await screen.findByTestId('verification-report')
+    expect(screen.queryByText(message)).not.toBeInTheDocument()
+    expect(screen.getByText(/execution_failed/)).toBeInTheDocument()
+  })
   it('reuses an unchanged submission reference after an unconfirmed response', async () => {
     mocks.report.mockRejectedValueOnce(new MaintenanceError('unreachable'))
     render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)

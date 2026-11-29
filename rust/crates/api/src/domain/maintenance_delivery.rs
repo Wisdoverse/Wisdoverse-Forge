@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use super::maintenance::MaintenanceTrace;
 use super::orchestration::TaskRunImageSummary;
+use super::self_fix::BridgeFailure;
 
 pub(crate) fn encode_delivery<T: Serialize>(value: &T) -> AppResult<serde_json::Value> {
     serde_json::to_value(value).map_err(anyhow::Error::from).map_err(Into::into)
@@ -376,6 +377,7 @@ pub(crate) struct BridgeRetry {
     pub attempts: i32,
     pub limit: i32,
     pub next_attempt_at: Option<String>,
+    pub failure: Option<BridgeFailure>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
