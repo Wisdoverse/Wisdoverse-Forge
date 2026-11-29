@@ -2,11 +2,15 @@
 
 ## Scanning
 
-CI runs on every MR:
+CI runs `npm audit` and `trivy fs` on pull requests to `main`.
 
-- `npm audit` — npm dependencies
-- `trivy fs` — all filesystem dependencies
-- `cargo audit` — Rust crate dependencies (advisory DB via RustSec)
+The [Security workflow](../../.github/workflows/security.yml) runs `cargo audit` every Monday and on manual runs.
+On pull requests to `main`, it runs the Rust audit when a Cargo manifest, lockfile, or Rust audit policy file changes.
+The Rust audit fails if it finds a vulnerability of any severity or cannot complete.
+RustSec informational warnings, such as unmaintained dependencies, remain visible in the report.
+The Security workflow runs its npm audit only on scheduled and manual runs.
+
+With `cargo-audit` installed, run `make -C rust audit` to scan the Rust lockfile locally.
 
 Renovate auto-creates MRs for updates (see Issue #1 Dependency Dashboard).
 
