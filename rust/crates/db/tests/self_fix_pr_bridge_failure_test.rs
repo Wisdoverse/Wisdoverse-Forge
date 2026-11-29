@@ -48,10 +48,11 @@ async fn upgrade_preserves_existing_task_and_bridge_job(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(state, ("completed".into(), None));
-    let job: (String, i32, Value) = sqlx::query_as("SELECT status, attempts, payload FROM job_queue WHERE unique_key = $1")
-        .bind(task.to_string())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let job: (String, i32, Value) =
+        sqlx::query_as("SELECT status, attempts, payload FROM job_queue WHERE unique_key = $1")
+            .bind(task.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(job, ("pending".into(), 2, job_payload));
 }

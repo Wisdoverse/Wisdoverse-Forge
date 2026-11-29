@@ -406,9 +406,10 @@ impl SelfFixPolicy {
     pub(crate) fn repository_base_changed() -> AppError {
         ErrorKind::ConflictWithCode {
             code: "errors.self_fix.repository_base_changed",
-            message: "The existing pull request targets a different base branch. Review it on GitHub and create a new task \
+            message:
+                "The existing pull request targets a different base branch. Review it on GitHub and create a new task \
                       for the current repository default branch before retrying."
-                .into(),
+                    .into(),
         }
         .into()
     }
@@ -430,9 +431,10 @@ impl SelfFixPolicy {
             ValidationWithCode { code: "errors.self_fix.github_not_configured", .. } => {
                 ("github_not_configured", "The GitHub App is not configured.")
             }
-            ValidationWithCode { code: "errors.self_fix.repository_permissions", .. } => {
-                ("repository_permissions", "The GitHub App needs write access to repository contents and pull requests.")
-            }
+            ValidationWithCode { code: "errors.self_fix.repository_permissions", .. } => (
+                "repository_permissions",
+                "The GitHub App needs write access to repository contents and pull requests.",
+            ),
             ValidationWithCode { code: "errors.self_fix.repository_access", .. } => {
                 ("repository_access", "The GitHub App cannot read the repository or its default branch.")
             }
@@ -457,7 +459,9 @@ impl SelfFixPolicy {
             ValidationWithCode { code: "errors.self_fix.empty_change", .. } => {
                 ("empty_change", "The task's changes match the base revision.")
             }
-            NotFound(_) => ("open_pr_not_found", "The PR Bridge could not find a resource required to open the pull request."),
+            NotFound(_) => {
+                ("open_pr_not_found", "The PR Bridge could not find a resource required to open the pull request.")
+            }
             Unauthorized | Forbidden(_) | ForbiddenWithCode { .. } => {
                 ("open_pr_access_denied", "Access to a resource required to open the pull request was denied.")
             }
@@ -869,12 +873,21 @@ mod tests {
         for (kind, code) in [
             (ErrorKind::NotFound(untrusted.into()), "open_pr_not_found"),
             (ErrorKind::Validation(untrusted.into()), "open_pr_rejected"),
-            (ErrorKind::ValidationWithCode { code: "errors.self_fix.rebuild_rejected", message: untrusted.into() }, "rebuild_rejected"),
-            (ErrorKind::ValidationWithCode { code: "unknown-provider-code", message: untrusted.into() }, "open_pr_rejected"),
+            (
+                ErrorKind::ValidationWithCode { code: "errors.self_fix.rebuild_rejected", message: untrusted.into() },
+                "rebuild_rejected",
+            ),
+            (
+                ErrorKind::ValidationWithCode { code: "unknown-provider-code", message: untrusted.into() },
+                "open_pr_rejected",
+            ),
             (ErrorKind::Unprocessable(untrusted.into()), "open_pr_rejected"),
             (ErrorKind::Unauthorized, "open_pr_access_denied"),
             (ErrorKind::Forbidden(untrusted.into()), "open_pr_access_denied"),
-            (ErrorKind::ForbiddenWithCode { code: "unknown-provider-code", message: untrusted.into() }, "open_pr_access_denied"),
+            (
+                ErrorKind::ForbiddenWithCode { code: "unknown-provider-code", message: untrusted.into() },
+                "open_pr_access_denied",
+            ),
             (ErrorKind::Conflict(untrusted.into()), "open_pr_rejected"),
             (SelfFixPolicy::repository_base_changed().kind, "repository_base_changed"),
         ] {
