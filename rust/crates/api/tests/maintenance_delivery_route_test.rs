@@ -142,22 +142,27 @@ async fn failed_pr_preparation_survives_ack_and_remains_in_the_handoff(pool: PgP
 
     let (shutdown, receiver) = tokio::sync::watch::channel(false);
     let handle = tokio::spawn(async move { worker.run(receiver).await });
-    let failed = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let (status, body) = call(&app, Some(&jwt), "GET", &delivery, json!({})).await;
-            assert_eq!(status, StatusCode::OK, "{body}");
-            let data = &body["data"];
-            if data["recovery"]["bridge"]["state"] == "dead" {
-                break data.clone();
-            }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM job_queue WHERE queue = 'self_fix_pr' AND unique_key = $1)",
+        )
+        .bind(task.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("the worker retains the permanent failure after acknowledging the job");
+    .expect("the worker acknowledges the completed attempt");
     shutdown.send(true).unwrap();
     handle.await.unwrap();
+    let (status, body) = call(&app, Some(&jwt), "GET", &delivery, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let failed = &body["data"];
     let recovery = &failed["recovery"];
+    assert_eq!(recovery["bridge"]["state"], "dead");
     let cause = &recovery["bridge"]["failure"];
     assert_eq!(cause["code"], "errors.self_fix.github_not_configured");
     assert!(cause["message"].as_str().is_some_and(|message| !message.is_empty()));
