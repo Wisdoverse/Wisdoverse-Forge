@@ -4,6 +4,7 @@ import { i18n } from '@app/i18n'
 import { useBoardStore } from '@app/entities/navigation/model/board.store'
 import { useNavigationStore } from '@app/entities/navigation'
 import { useSettingsStore } from '@app/entities/settings'
+import { WebSocketContext } from '@app/shared/model/websocket.context'
 
 const mockGetParticipants = vi.fn()
 const mockCreateTask = vi.fn()
@@ -140,6 +141,31 @@ function seedProjectNavigation(selectedProjectId: string | null = 'p1') {
 }
 
 describe('AppLayout', () => {
+  test('announces paused live updates and clears the notice without moving focus', () => {
+    const value = { status: 'connected' as const, send: vi.fn(), subscribe: vi.fn() }
+    const renderShell = (paused: boolean) => (
+      <WebSocketContext.Provider value={{ ...value, delivery: { paused, recoveryVersion: 0 } }}>
+        <MemoryRouter />
+      </WebSocketContext.Provider>
+    )
+    const { rerender } = render(renderShell(false))
+    const activity = screen.getByRole('button', { name: 'Show live task updates' })
+    activity.focus()
+    const notice = screen.getByTestId('realtime-notice')
+    expect(notice).toBeEmptyDOMElement()
+
+    rerender(renderShell(true))
+    expect(notice).toHaveAttribute('role', 'status')
+    expect(notice).toHaveTextContent(
+      'Live updates are paused. Some information may be out of date.'
+    )
+    expect(activity).toHaveFocus()
+
+    rerender(renderShell(false))
+    expect(notice).toBeEmptyDOMElement()
+    expect(activity).toHaveFocus()
+  })
+
   test('records only the first shell commit across mounts', () => {
     const getEntriesByName = vi.fn().mockReturnValue([])
     const mark = vi.fn(() => {

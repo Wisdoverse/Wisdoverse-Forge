@@ -1,8 +1,9 @@
-import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { Bot, CheckCircle2, CheckSquare, FolderKanban, ShieldAlert, Users } from 'lucide-react'
 import { cn } from '@app/shared/lib/utils'
 import { uiStyles } from '@app/shared/lib/uiStyles'
 import { useAuth } from '@app/shared/model/auth.context'
+import { useRealtimeDelivery } from '@app/shared/model/websocket.context'
 import { BeginnerLoadingState } from '@app/shared/ui/BeginnerLoadingState'
 import {
   ResourceMembersModal,
@@ -36,6 +37,8 @@ export function ProjectsSection() {
   const [saving, setSaving] = useState(false)
   const [membersProject, setMembersProject] = useState<NavProject | null>(null)
   const [createdProjectName, setCreatedProjectName] = useState<string | null>(null)
+  const { recoveryVersion } = useRealtimeDelivery()
+  const loadRequest = useRef(0)
   const projectCreatableTeams = teams.filter((team) => team.canCreateProject !== false)
   const hasTeams = teams.length > 0
   const canCreateProject = projectCreatableTeams.length > 0
@@ -87,10 +90,12 @@ export function ProjectsSection() {
   const loadData = useCallback(async () => {
     const orgId = user?.orgId
     if (!orgId) return
+    const request = ++loadRequest.current
     setLoading(true)
     setError(null)
     try {
       const loadedTeams = await teamApi.getTeams(orgId)
+      if (loadRequest.current !== request) return
       setTeams(loadedTeams)
 
       let projectLoadError: unknown = null
@@ -105,6 +110,7 @@ export function ProjectsSection() {
           }
         })
       )
+      if (loadRequest.current !== request) return
       setProjectsWithTeam(projectResults.flat())
       if (projectLoadError) {
         setError(
@@ -112,15 +118,19 @@ export function ProjectsSection() {
         )
       }
     } catch (err) {
-      setError(workspaceSettingsErrorMessage('project', 'load', err))
+      if (loadRequest.current === request)
+        setError(workspaceSettingsErrorMessage('project', 'load', err))
     } finally {
-      setLoading(false)
+      if (loadRequest.current === request) setLoading(false)
     }
   }, [user?.orgId])
 
   useEffect(() => {
     void loadData()
-  }, [loadData])
+    return () => {
+      loadRequest.current++
+    }
+  }, [loadData, recoveryVersion])
 
   async function handleCreate(name: string, teamId: string, repositoryUrl?: string) {
     setSaving(true)

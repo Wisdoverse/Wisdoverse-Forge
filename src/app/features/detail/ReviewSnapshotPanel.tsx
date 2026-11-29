@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react'
+import { useRealtimeDelivery } from '@app/shared/model/websocket.context'
 import {
   CheckCircle2,
   ExternalLink,
@@ -57,6 +58,7 @@ export function ReviewSnapshotPanel({ task }: ReviewSnapshotPanelProps) {
   const [error, setError] = useState<string | null>(null)
   const [approving, setApproving] = useState(false)
   const rejectedReasonId = useId()
+  const { recoveryVersion } = useRealtimeDelivery()
 
   // Load the pull request review on mount AND whenever the task's review status
   // changes. A server-side transition (another operator's approve→merge, and
@@ -86,7 +88,7 @@ export function ReviewSnapshotPanel({ task }: ReviewSnapshotPanelProps) {
     return () => {
       cancelled = true
     }
-  }, [task.id, task.reviewStatus])
+  }, [task.id, task.reviewStatus, recoveryVersion])
 
   async function refresh() {
     setLoading(true)

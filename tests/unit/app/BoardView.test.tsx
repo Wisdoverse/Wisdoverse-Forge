@@ -4,6 +4,7 @@ import '@app/i18n'
 import { BoardView } from '@app/features/board/BoardView'
 import { useBoardStore } from '@app/entities/navigation/model/board.store'
 import { useNavigationStore } from '@app/entities/navigation'
+import { WebSocketContext } from '@app/shared/model/websocket.context'
 
 const boardSocketMocks = vi.hoisted(() => ({
   status: 'disconnected' as 'connecting' | 'connected' | 'disconnected',
@@ -21,7 +22,8 @@ vi.mock('@tanstack/react-router', async (importOriginal) => ({
   useNavigate: () => navigate,
 }))
 
-vi.mock('@app/shared/model/websocket.context', () => ({
+vi.mock('@app/shared/model/websocket.context', async (original) => ({
+  ...(await original<typeof import('@app/shared/model/websocket.context')>()),
   useWebSocket: () => ({
     status: boardSocketMocks.status,
     send: vi.fn(),
@@ -931,6 +933,25 @@ describe('BoardView', () => {
       await vi.advanceTimersByTimeAsync(30_000)
     })
 
+    expect(mockGetTasks).toHaveBeenCalledTimes(2)
+  })
+
+  test('refetches the selected queue once when live delivery recovers', async () => {
+    useBoardStore.getState().setSelectedGroupId('test-group')
+    const socket = { status: 'connected' as const, send: vi.fn(), subscribe: vi.fn() }
+    const renderBoard = (paused: boolean, recoveryVersion: number) => (
+      <WebSocketContext.Provider value={{ ...socket, delivery: { paused, recoveryVersion } }}>
+        <BoardView />
+      </WebSocketContext.Provider>
+    )
+    const { rerender } = render(renderBoard(false, 0))
+    await waitFor(() => expect(mockGetTasks).toHaveBeenCalledTimes(1))
+    rerender(renderBoard(true, 0))
+    expect(mockGetTasks).toHaveBeenCalledTimes(1)
+    rerender(renderBoard(false, 1))
+    await waitFor(() => expect(mockGetTasks).toHaveBeenCalledTimes(2))
+    expect(mockGetTasks).toHaveBeenLastCalledWith('test-group')
+    rerender(renderBoard(false, 1))
     expect(mockGetTasks).toHaveBeenCalledTimes(2)
   })
 

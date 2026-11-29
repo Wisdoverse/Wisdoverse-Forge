@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import {
   Activity,
@@ -10,8 +10,10 @@ import {
 } from 'lucide-react'
 import { cn } from '@app/shared/lib/utils'
 import { uiStyles } from '@app/shared/lib/uiStyles'
-import { useBoardStore } from '@app/entities/navigation'
-import { useFeedStore } from '@app/entities/feed'
+import { useBoardStore, useNavigationStore } from '@app/entities/navigation'
+import { type AgentStatus, useFeedStore } from '@app/entities/feed'
+import { orchestrationApi } from '@app/shared/api/orchestration'
+import { useRealtimeDelivery } from '@app/shared/model/websocket.context'
 import { AgentStatusBar } from './AgentStatusBar'
 import { AttentionZone } from './AttentionZone'
 import { FeedItem } from './FeedItem'
@@ -80,6 +82,36 @@ export function ActivityFeed({ onOpenBoard }: ActivityFeedProps = {}) {
   const navigate = useNavigate()
   const [activeFilter, setActiveFilter] = useState<FeedFilter>('all')
   const [attentionHelp, setAttentionHelp] = useState<string | null>(null)
+  const { recoveryVersion } = useRealtimeDelivery()
+  const orgId = useNavigationStore((state) => state.selectedOrgId)
+
+  useEffect(() => {
+    if (recoveryVersion === 0) return
+    let cancelled = false
+    const before = new Map(useFeedStore.getState().agents.map((agent) => [agent.id, agent]))
+    void orchestrationApi.getParticipants('all').then(
+      (participants) => {
+        if (cancelled) return
+        const { agents, setAgents } = useFeedStore.getState()
+        const merged = new Map<string, AgentStatus>(
+          participants.map(({ agentId, name, status }) => {
+            const agentStatus =
+              status === 'available' ? 'idle' : status === 'busy' ? 'working' : status
+            return [agentId, { id: agentId, name, status: agentStatus }]
+          })
+        )
+        // Keep live changes received while the snapshot was in flight.
+        for (const agent of agents) {
+          if (agent !== before.get(agent.id)) merged.set(agent.id, agent)
+        }
+        setAgents([...merged.values()])
+      },
+      () => undefined
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [orgId, recoveryVersion])
 
   const operations = useMemo(() => {
     const workingAgents = agents.filter((agent) => agent.status === 'working').length

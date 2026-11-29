@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -13,7 +21,7 @@ import {
 import { orchestrationApi } from '@app/shared/api/orchestration'
 import { cn } from '@app/shared/lib/utils'
 import { uiStyles } from '@app/shared/lib/uiStyles'
-import { useWebSocket } from '@app/shared/model/websocket.context'
+import { useRealtimeDelivery, useWebSocket } from '@app/shared/model/websocket.context'
 import { useContextStore } from './model/context.store'
 import { BeginnerLoadingState } from '@app/shared/ui/BeginnerLoadingState'
 import { approvalQueueErrorMessage } from './approvalQueueErrorMessages'
@@ -148,6 +156,7 @@ function approvalQueueEmptyState({
 
 export function ApprovalQueueView() {
   const { subscribe } = useWebSocket()
+  const { recoveryVersion } = useRealtimeDelivery()
   const pendingCandidateCount = useContextStore((s) => s.pendingCandidateCount)
   const setPendingCandidateCount = useContextStore((s) => s.setPendingCandidateCount)
   const decrementPendingCandidateCount = useContextStore((s) => s.decrementPendingCandidateCount)
@@ -159,8 +168,10 @@ export function ApprovalQueueView() {
   const [decisionLoading, setDecisionLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [activeDecision, setActiveDecision] = useState<ActiveDecision | null>(null)
+  const loadRequest = useRef(0)
 
   const loadCandidates = useCallback(async () => {
+    const request = ++loadRequest.current
     setLoading(true)
     setError(null)
     try {
@@ -173,18 +184,22 @@ export function ApprovalQueueView() {
         }),
         orchestrationApi.listContextCandidates({ state: 'pending', limit: 200 }),
       ])
+      if (loadRequest.current !== request) return
       setCandidates(queue)
       setPendingCandidateCount(pending.length)
     } catch (err) {
-      setError(approvalQueueErrorMessage('loadQueue', err))
+      if (loadRequest.current === request) setError(approvalQueueErrorMessage('loadQueue', err))
     } finally {
-      setLoading(false)
+      if (loadRequest.current === request) setLoading(false)
     }
   }, [kindFilter, scopeFilter, setPendingCandidateCount, stateFilter])
 
   useEffect(() => {
     void loadCandidates()
-  }, [loadCandidates])
+    return () => {
+      loadRequest.current++
+    }
+  }, [loadCandidates, recoveryVersion])
 
   useEffect(
     () =>

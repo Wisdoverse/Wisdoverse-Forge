@@ -13,13 +13,15 @@ import {
   TaskStatus,
 } from '@app/features/detail'
 import { useContextFeaturesStore } from '@app/entities/context'
-import { useBoardStore } from '@app/entities/navigation'
+import { useBoardStore, useNavigationStore } from '@app/entities/navigation'
 import { taskPriorityLabel } from '@app/entities/task'
 import { MaintenanceTracePanel } from '@app/features/maintenance'
 import { MaintenanceDeliveryPanel } from '@app/features/maintenance-delivery'
 import { orchestrationApi, type TaskSummary } from '@app/shared/api/orchestration'
 import { BeginnerLoadingState } from '@app/shared/ui/BeginnerLoadingState'
 import { uiStyles } from '@app/shared/lib/uiStyles'
+import { useRealtimeDelivery } from '@app/shared/model/websocket.context'
+import { useAuth } from '@app/shared/model/auth.context'
 
 interface TaskDocumentPageProps {
   taskId: string
@@ -30,38 +32,70 @@ export function TaskDocumentPage({ taskId }: TaskDocumentPageProps) {
   const contextVisible = useContextFeaturesStore((s) => s.governance || s.injection)
   const columns = useBoardStore((s) => s.columns)
   const upsertTask = useBoardStore((s) => s.upsertTask)
-  const storeTask = useMemo(
+  const removeTask = useBoardStore((s) => s.removeTask)
+  const { user } = useAuth()
+  const orgId = useNavigationStore((s) => s.selectedOrgId)
+  const scope = `${user?.id ?? ''}:${user?.orgId ?? ''}:${orgId ?? ''}`
+  const taskScope = `${scope}:${taskId}`
+  const [cacheScope, setCacheScope] = useState(scope)
+  const [deniedScope, setDeniedScope] = useState<string | null>(null)
+  const denied = deniedScope === taskScope
+  const cachedTask = useMemo(
     () =>
       Object.values(columns)
         .flat()
         .find((t) => t.id === taskId) ?? null,
     [columns, taskId]
   )
+  const storeTask = cacheScope === scope && !denied ? cachedTask : null
   const [fetchState, setFetchState] = useState<'idle' | 'loading' | 'missing' | 'failed'>('idle')
   const titleRef = useRef<HTMLHeadingElement>(null)
+  const { recoveryVersion } = useRealtimeDelivery()
+  const seenRecovery = useRef(recoveryVersion)
+  const hasStoredTask = storeTask !== null
 
-  // Cold deep link: the board store only fills when BoardView mounts, so
-  // fetch this one task directly (GET /orchestration/tasks/{id}) and upsert it.
+  // The task can be absent on a cold deep link or stale after a delivery outage.
   useEffect(() => {
-    if (storeTask) return
+    const recovered = seenRecovery.current !== recoveryVersion
+    seenRecovery.current = recoveryVersion
+    if ((hasStoredTask || denied) && !recovered) return
     let cancelled = false
+    const isCurrent = () => !cancelled && useNavigationStore.getState().selectedOrgId === orgId
     setFetchState('loading')
     orchestrationApi
       .getTask(taskId)
       .then((task: TaskSummary) => {
-        if (cancelled) return
+        if (!isCurrent()) return
+        if (task.id !== taskId) throw new Error('Unexpected task response')
         upsertTask(task)
+        setCacheScope(scope)
+        setDeniedScope(null)
         setFetchState('idle')
       })
       .catch((err: unknown) => {
-        if (cancelled) return
+        if (!isCurrent()) return
         const message = err instanceof Error ? err.message : ''
-        setFetchState(message.includes('API 404') ? 'missing' : 'failed')
+        const missing = /^API (?:403|404):/.test(message)
+        if (missing) {
+          setDeniedScope(taskScope)
+          removeTask(taskId)
+        }
+        setFetchState(missing ? 'missing' : 'failed')
       })
     return () => {
       cancelled = true
     }
-  }, [storeTask, taskId, upsertTask])
+  }, [
+    denied,
+    hasStoredTask,
+    orgId,
+    recoveryVersion,
+    removeTask,
+    scope,
+    taskId,
+    taskScope,
+    upsertTask,
+  ])
 
   useEffect(() => {
     titleRef.current?.focus()

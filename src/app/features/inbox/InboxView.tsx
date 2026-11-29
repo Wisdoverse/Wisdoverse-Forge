@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useRealtimeDelivery } from '@app/shared/model/websocket.context'
 import { Inbox as InboxIcon, RefreshCw } from 'lucide-react'
 import { useNavigate } from '@tanstack/react-router'
 import { orchestrationApi } from '@app/shared/api/orchestration'
@@ -145,7 +146,8 @@ export function InboxView() {
     }
   }, [addNotification])
 
-  useEffect(() => loadNotifications(), [loadNotifications])
+  const { recoveryVersion } = useRealtimeDelivery()
+  useEffect(() => loadNotifications(), [loadNotifications, recoveryVersion])
 
   function handleOpenNotification(notification: (typeof notifications)[number]) {
     setReadError(null)
