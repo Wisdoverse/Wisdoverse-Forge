@@ -99,6 +99,99 @@ fn decision_input(data: &Value, report: &Value, verdict: &str) -> Value {
     json!({"requestKey":Uuid::new_v4(),"reportId":report["id"],"expectedVersion":data["taskVersion"],"expectedRevision":data["currentRevision"],"verdict":verdict,"reason":"Reviewed the exact revision; merge checks remain separate.","humanMinutes":{"setup":0,"handling":2,"review":3,"recovery":0,"rework":0,"operation":0},"baselineMinutes":10})
 }
 
+#[sqlx::test(migrations = "../db/migrations")]
+async fn failed_pr_preparation_survives_ack_and_remains_in_the_handoff(pool: PgPool) {
+    let user: Uuid =
+        sqlx::query_scalar("INSERT INTO users (email,is_admin) VALUES ('dev@example.com',true) RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let (org, group) = destination(&pool, user).await;
+    let task: Uuid = sqlx::query_scalar(
+        "INSERT INTO orchestration_tasks (organization_id,group_id,created_by,title,status,self_fix)
+         VALUES ($1,$2,$3,'Prepare dependency update','working',true) RETURNING id",
+    )
+    .bind(org)
+    .bind(group)
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO maintenance_requests (organization_id,task_id,repository,source_kind,source_reference,default_branch,starting_sha)
+         VALUES ($1,$2,'example/repo','request','dependency-update','main',$3)",
+    ).bind(org).bind(task).bind("b".repeat(40)).execute(&pool).await.unwrap();
+
+    let state = app_state_with_mock_provider(pool.clone(), "mock", "ok").await;
+    let worker = state.self_fix_pr_worker();
+    let app = create_router(state);
+    let jwt = mint_test_jwt(org, user, "owner");
+    let path = format!("/api/v1/self-fix/tasks/{task}");
+    let delivery = format!("{path}/delivery");
+    let completed = call(
+        &app,
+        Some(&jwt),
+        "POST",
+        &format!("/api/v1/orchestration/tasks/{task}/complete"),
+        json!({"result":{"output":"Dependency update prepared."}}),
+    )
+    .await;
+    assert_eq!(completed.0, StatusCode::OK, "{:?}", completed.1);
+    let queued = call(&app, Some(&jwt), "GET", &delivery, json!({})).await;
+    assert_eq!(queued.1["data"]["recovery"]["bridge"]["state"], "pending");
+
+    let (shutdown, receiver) = tokio::sync::watch::channel(false);
+    let handle = tokio::spawn(async move { worker.run(receiver).await });
+    let failed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let (status, body) = call(&app, Some(&jwt), "GET", &delivery, json!({})).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let data = &body["data"];
+            if data["recovery"]["bridge"]["state"] == "dead" {
+                break data.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the worker retains the permanent failure after acknowledging the job");
+    shutdown.send(true).unwrap();
+    handle.await.unwrap();
+    let recovery = &failed["recovery"];
+    let cause = &recovery["bridge"]["failure"];
+    assert_eq!(cause["code"], "errors.self_fix.github_not_configured");
+    assert!(cause["message"].as_str().is_some_and(|message| !message.is_empty()));
+    assert_eq!(recovery["taskState"], "completed");
+    assert!(recovery["failureCode"].is_null());
+    assert!(recovery["bridge"]["nextAttemptAt"].is_null());
+
+    let (status, saved) = call(
+        &app,
+        Some(&jwt),
+        "POST",
+        &format!("{path}/handoffs"),
+        json!({
+            "requestKey": Uuid::new_v4(), "expectedVersion": failed["taskVersion"],
+            "expectedRevision": failed["currentRevision"], "reason":"Pull request preparation needs attention.",
+            "nextStep":"Ask the repository maintainer to configure the GitHub App."
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["data"]["snapshot"]["recovery"]["bridge"]["failure"], *cause);
+
+    // Use the same persistence operation as a successful PR preparation.
+    let scope = agentforge_api::test_support::tenant_scope_for_ids(org, user);
+    agentforge_api::repositories::orchestration::OrchestrationTaskRepository::new(pool)
+        .set_pr_metadata(&scope, task, 47, "https://example.com/pull/47", &"c".repeat(40), "in_review")
+        .await
+        .unwrap();
+    let (status, after) = call(&app, Some(&jwt), "GET", &delivery, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert!(after["data"]["recovery"]["bridge"].is_null());
+    assert_eq!(after["data"]["handoffs"][0]["snapshot"]["recovery"]["bridge"]["failure"], *cause);
+}
+
 // All provider mutation is confined to this process and test. No real GitHub,
 // agent container, reviewer approval or vendor execution is represented here.
 #[sqlx::test(migrations = "../db/migrations")]
