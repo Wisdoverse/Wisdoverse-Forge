@@ -1,8 +1,6 @@
 {
   "candidateId": "00000000-0000-0000-0000-000000000041",
   "itemKind": "memory",
-  "scopeId": "00000000-0000-0000-0000-000000000042",
-  "scopeKind": "user",
   "state": "pending",
   "timestamp": "2026-05-18T04:00:00+00:00",
   "type": "context_candidate.created"

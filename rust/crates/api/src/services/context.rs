@@ -136,7 +136,7 @@ impl ContextApprovalService {
         self.emit_candidate_audit(&mut tx, scope, audit.audit_action(), audit.audit_payload(&candidate.item_kind))
             .await?;
         tx.commit().await?;
-        self.publish_candidate_event(scope, &candidate, ContextCandidateBroadcastEvent::Created, None).await;
+        self.publish_candidate_event(scope, &candidate, ContextCandidateBroadcastEvent::Created).await;
         Ok(candidate)
     }
 
@@ -212,7 +212,7 @@ impl ContextApprovalService {
             )
             .await?;
             tx.commit().await?;
-            self.publish_candidate_event(scope, &rejected, ContextCandidateBroadcastEvent::Rejected, None).await;
+            self.publish_candidate_event(scope, &rejected, ContextCandidateBroadcastEvent::Rejected).await;
             return Err(rejection.into_app_error());
         }
 
@@ -334,13 +334,7 @@ impl ContextApprovalService {
                 )
                 .await?;
                 tx.commit().await?;
-                self.publish_candidate_event(
-                    scope,
-                    &updated,
-                    ContextCandidateBroadcastEvent::Approved,
-                    Some((&item.scope_kind, item.scope_id)),
-                )
-                .await;
+                self.publish_candidate_event(scope, &updated, ContextCandidateBroadcastEvent::Approved).await;
                 Ok(ContextApprovalOutcome {
                     candidate: updated,
                     approval: Some(approval),
@@ -432,15 +426,7 @@ impl ContextApprovalService {
                 )
                 .await?;
                 tx.commit().await?;
-                if let (Some(scope_kind), Some(scope_id)) = (skill.scope_kind.as_deref(), skill.scope_id) {
-                    self.publish_candidate_event(
-                        scope,
-                        &updated,
-                        ContextCandidateBroadcastEvent::Approved,
-                        Some((scope_kind, scope_id)),
-                    )
-                    .await;
-                }
+                self.publish_candidate_event(scope, &updated, ContextCandidateBroadcastEvent::Approved).await;
                 Ok(ContextApprovalOutcome {
                     candidate: updated,
                     approval: Some(approval),
@@ -483,7 +469,7 @@ impl ContextApprovalService {
         self.emit_candidate_audit(&mut tx, scope, audit.audit_action(), audit.audit_payload(&candidate.item_kind))
             .await?;
         tx.commit().await?;
-        self.publish_candidate_event(scope, &updated, ContextCandidateBroadcastEvent::Rejected, None).await;
+        self.publish_candidate_event(scope, &updated, ContextCandidateBroadcastEvent::Rejected).await;
         Ok(ContextApprovalOutcome { candidate: updated, approval: Some(approval), memory_item: None, skill: None })
     }
 
@@ -524,19 +510,17 @@ impl ContextApprovalService {
         scope: &TenantScope,
         candidate: &ContextCandidate,
         event: ContextCandidateBroadcastEvent,
-        approved_scope: Option<(&str, Uuid)>,
     ) {
         let Some(nats) = &self.nats else {
             return;
         };
-        let (scope_kind, scope_id) = approved_scope.unwrap_or(("user", candidate.owner_user_id.as_uuid()));
         let broadcast = ContextCandidateBroadcast::new(
             event,
             candidate.id,
             candidate.item_kind.as_str(),
             candidate.state.as_str(),
-            scope_kind,
-            scope_id,
+            candidate.workspace_id.as_uuid(),
+            candidate.updated_at,
         );
         let subject = broadcast.subject(scope.org_id().as_uuid());
         let payload = broadcast.payload();

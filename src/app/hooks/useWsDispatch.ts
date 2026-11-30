@@ -176,7 +176,7 @@ export function dispatchWsMessage(data: unknown): WsDispatchOutcome {
     case 'context_candidate.created':
     case 'context_candidate.approved':
     case 'context_candidate.rejected': {
-      handleContextWsMessage(msg)
+      handleContextWsMessage()
       return 'handled'
     }
 

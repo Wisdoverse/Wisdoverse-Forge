@@ -1173,7 +1173,7 @@ async fn publish_cli_credential_notifications(
         };
 
         for org_id in org_ids {
-            let subject = format!("broadcast.{org_id}");
+            let subject = credential.status_update_subject(org_id);
             if let Err(err) = client.publish(subject.clone(), payload.clone().into()).await {
                 tracing::warn!(
                     error = %err,

@@ -37,6 +37,8 @@ impl WorkflowActivities {
         ctx: ActivityContext,
         input: ExecuteAgentTaskInput,
     ) -> Result<ExecuteAgentTaskOutput, ActivityError> {
+        let mut input = input;
+        input.workflow_id = node_workflow_id(std::mem::take(&mut input.workflow_id), &ctx);
         self.log_node_status_err(
             &input.node_id,
             self.store.update_node_status(&input.node_id, NodeStatus::Running, None, None).await,
@@ -275,6 +277,8 @@ impl WorkflowActivities {
         ctx: ActivityContext,
         input: HumanReviewInput,
     ) -> Result<HumanReviewOutput, ActivityError> {
+        let mut input = input;
+        input.workflow_id = node_workflow_id(std::mem::take(&mut input.workflow_id), &ctx);
         self.log_node_status_err(
             &input.node_id,
             self.store.update_node_status(&input.node_id, NodeStatus::Running, None, None).await,
@@ -346,9 +350,11 @@ impl WorkflowActivities {
     #[activity(name = "EvaluateGate")]
     pub async fn evaluate_gate(
         self: Arc<Self>,
-        _ctx: ActivityContext,
+        ctx: ActivityContext,
         input: GateInput,
     ) -> Result<GateOutput, ActivityError> {
+        let mut input = input;
+        input.workflow_id = node_workflow_id(std::mem::take(&mut input.workflow_id), &ctx);
         self.log_node_status_err(
             &input.node_id,
             self.store.update_node_status(&input.node_id, NodeStatus::Running, None, None).await,
@@ -504,6 +510,21 @@ fn warn_no_identity(input: &FinalizeWorkflowStatusInput) {
         org_id = %input.org_id,
         "finalizer could not establish its execution chain; status not written, the reconciler will repair it"
     );
+}
+
+/// The platform workflow id for a node activity. Inputs scheduled before #1366
+/// lack it; the Temporal execution that scheduled the activity names it (as
+/// #1352 recovers an old finalizer's run from its scheduling run).
+fn node_workflow_id(input_workflow_id: String, ctx: &ActivityContext) -> String {
+    let scheduling = ctx.info().workflow_execution.as_ref().map(|execution| execution.workflow_id().to_string());
+    resolve_node_workflow_id(input_workflow_id, scheduling.as_deref())
+}
+
+fn resolve_node_workflow_id(input_workflow_id: String, scheduling_temporal_id: Option<&str>) -> String {
+    if !input_workflow_id.is_empty() {
+        return input_workflow_id;
+    }
+    scheduling_temporal_id.and_then(super::temporal::platform_workflow_id).map(str::to_string).unwrap_or_default()
 }
 
 impl WorkflowActivities {
@@ -797,6 +818,36 @@ mod tests {
         assert_eq!(event.payload["nodeName"], "My Node");
         assert_eq!(event.payload["status"], "completed");
         assert_eq!(event.payload["workflowId"], "wf-1");
+    }
+
+    /// A node activity scheduled before #1366 has no `workflowId` in its input;
+    /// the scheduling execution's Temporal id supplies it, so the frame carries it.
+    #[test]
+    fn old_format_node_input_recovers_workflow_id_from_scheduling_execution() {
+        let old: ExecuteAgentTaskInput =
+            serde_json::from_value(json!({"nodeId": "node-1", "nodeName": "Build", "config": null, "orgId": "org-1"}))
+                .unwrap();
+        assert_eq!(old.workflow_id, "");
+        let workflow_id =
+            resolve_node_workflow_id(old.workflow_id, Some(&super::super::temporal::temporal_workflow_id("wf-7")));
+        assert_eq!(workflow_id, "wf-7");
+
+        let broadcaster = Arc::new(Broadcaster::new());
+        let (_client_id, mut rx) = broadcaster.subscribe("org-1");
+        make_activities(Some(broadcaster)).emit_node_status(
+            "org-1",
+            &workflow_id,
+            &old.node_id,
+            &old.node_name,
+            NodeStatus::Running,
+            None,
+        );
+        assert_eq!(rx.try_recv().expect("node status frame").payload["workflowId"], "wf-7");
+
+        // A current input keeps its own id; an unknown execution leaves it empty.
+        assert_eq!(resolve_node_workflow_id("wf-1".into(), Some("orchestrator-wf-2")), "wf-1");
+        assert_eq!(resolve_node_workflow_id(String::new(), Some("other-wf")), "");
+        assert_eq!(resolve_node_workflow_id(String::new(), None), "");
     }
 
     /// The relayed orchestrator frames are exactly the golden fixtures the

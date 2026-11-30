@@ -13,6 +13,7 @@ use crate::domain::context_governance::{
     ContextAuditEvent, ContextGovernancePolicy, ContextScopeKind, ScopeExpansionRejection, ScopeExpansionRequest,
     SecretPattern, Sensitivity,
 };
+use crate::domain::gateway::workspace_broadcast_subject;
 use crate::domain::memory::MemoryScopeKind;
 
 const DEFAULT_LIMIT: i64 = 50;
@@ -185,14 +186,17 @@ pub(crate) enum ContextCandidateBroadcastEvent {
     Rejected,
 }
 
+/// A context candidate queue change. The audience is everyone who can read the
+/// candidate queue over REST — every session whose active workspace is the
+/// candidate's workspace, inside its organization (`list_visible`) — and the
+/// frame carries only fields that queue already shows them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContextCandidateBroadcast {
     event: ContextCandidateBroadcastEvent,
     candidate_id: Uuid,
     item_kind: String,
     state: String,
-    scope_kind: String,
-    scope_id: Uuid,
+    workspace_id: Uuid,
     timestamp: DateTime<Utc>,
 }
 
@@ -202,34 +206,21 @@ impl ContextCandidateBroadcast {
         candidate_id: Uuid,
         item_kind: impl Into<String>,
         state: impl Into<String>,
-        scope_kind: impl Into<String>,
-        scope_id: Uuid,
-    ) -> Self {
-        Self::new_at(event, candidate_id, item_kind, state, scope_kind, scope_id, Utc::now())
-    }
-
-    pub(crate) fn new_at(
-        event: ContextCandidateBroadcastEvent,
-        candidate_id: Uuid,
-        item_kind: impl Into<String>,
-        state: impl Into<String>,
-        scope_kind: impl Into<String>,
-        scope_id: Uuid,
-        timestamp: DateTime<Utc>,
+        workspace_id: Uuid,
+        updated_at: DateTime<Utc>,
     ) -> Self {
         Self {
             event,
             candidate_id,
             item_kind: item_kind.into(),
             state: state.into(),
-            scope_kind: scope_kind.into(),
-            scope_id,
-            timestamp,
+            workspace_id,
+            timestamp: updated_at,
         }
     }
 
     pub(crate) fn subject(&self, org_id: Uuid) -> String {
-        context_candidate_subject(org_id, self.scope_kind.as_str(), self.scope_id)
+        workspace_broadcast_subject(org_id, self.workspace_id)
     }
 
     pub(crate) fn frame(&self) -> ServerMessage {
@@ -237,8 +228,6 @@ impl ContextCandidateBroadcast {
             candidate_id: self.candidate_id,
             item_kind: self.item_kind.clone(),
             state: self.state.clone(),
-            scope_kind: self.scope_kind.clone(),
-            scope_id: self.scope_id,
             timestamp: self.timestamp.to_rfc3339(),
         };
         match self.event {
@@ -482,16 +471,6 @@ impl ContextCandidateApprovalAudit {
                 "skill_version_id": skill_version_id
             }),
         }
-    }
-}
-
-/// The exact subject the WebSocket gateway subscribes a session to for this
-/// scope (`domain::gateway::subscription_subjects`); the org segment comes from
-/// the publisher's `TenantScope`, so only that organization's sessions get it.
-pub(crate) fn context_candidate_subject(org_id: Uuid, scope_kind: &str, scope_id: Uuid) -> String {
-    match scope_kind {
-        "org" => format!("broadcast.{org_id}"),
-        _ => format!("broadcast.{org_id}.scope.{scope_kind}.{scope_id}"),
     }
 }
 
@@ -1103,93 +1082,55 @@ mod tests {
     use chrono::Duration;
 
     #[test]
-    fn candidate_subject_is_scope_keyed() {
-        let org_id = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
-        let scope_id = Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
-
-        assert_eq!(
-            context_candidate_subject(org_id, "team", scope_id),
-            "broadcast.11111111-1111-4111-8111-111111111111.scope.team.22222222-2222-4222-8222-222222222222"
-        );
-        assert_eq!(context_candidate_subject(org_id, "org", org_id), "broadcast.11111111-1111-4111-8111-111111111111");
-    }
-
-    #[test]
     fn candidate_broadcast_payload_equals_golden_fixtures() {
         let candidate_id = Uuid::parse_str("00000000-0000-0000-0000-000000000041").unwrap();
-        let user_scope = Uuid::parse_str("00000000-0000-0000-0000-000000000042").unwrap();
-        let team_scope = Uuid::parse_str("00000000-0000-0000-0000-000000000043").unwrap();
-        let timestamp = DateTime::parse_from_rfc3339("2026-05-18T04:00:00Z").unwrap().with_timezone(&Utc);
+        let workspace_id = Uuid::parse_str("00000000-0000-0000-0000-000000000044").unwrap();
+        let updated_at = DateTime::parse_from_rfc3339("2026-05-18T04:00:00Z").unwrap().with_timezone(&Utc);
         let cases = [
             (
                 ContextCandidateBroadcastEvent::Created,
                 "memory",
                 "pending",
-                "user",
-                user_scope,
                 include_str!("../../../../../tests/fixtures/ws-protocol/context_candidate.created.json"),
             ),
             (
                 ContextCandidateBroadcastEvent::Approved,
                 "memory",
                 "approved",
-                "team",
-                team_scope,
                 include_str!("../../../../../tests/fixtures/ws-protocol/context_candidate.approved.json"),
             ),
             (
                 ContextCandidateBroadcastEvent::Rejected,
                 "skill",
                 "rejected",
-                "user",
-                user_scope,
                 include_str!("../../../../../tests/fixtures/ws-protocol/context_candidate.rejected.json"),
             ),
         ];
-        for (event, item_kind, state, scope_kind, scope_id, fixture) in cases {
-            let broadcast = ContextCandidateBroadcast::new_at(
-                event,
-                candidate_id,
-                item_kind,
-                state,
-                scope_kind,
-                scope_id,
-                timestamp,
-            );
+        for (event, item_kind, state, fixture) in cases {
+            let broadcast =
+                ContextCandidateBroadcast::new(event, candidate_id, item_kind, state, workspace_id, updated_at);
             let fixture: Value = serde_json::from_str(fixture).unwrap();
             assert_eq!(broadcast.payload(), fixture, "{event:?} differs from its golden fixture");
         }
     }
 
     #[test]
-    fn candidate_broadcast_owns_subject_and_payload_contract() {
+    fn candidate_broadcast_goes_to_the_candidate_workspace() {
         let org_id = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
-        let candidate_id = Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
-        let scope_id = Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap();
-        let timestamp = DateTime::parse_from_rfc3339("2026-05-18T04:00:00Z").unwrap().with_timezone(&Utc);
-        let broadcast = ContextCandidateBroadcast::new_at(
+        let workspace_id = Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap();
+        let broadcast = ContextCandidateBroadcast::new(
             ContextCandidateBroadcastEvent::Approved,
-            candidate_id,
+            Uuid::new_v4(),
             "memory",
             "approved",
-            "team",
-            scope_id,
-            timestamp,
+            workspace_id,
+            Utc::now(),
         );
 
         assert_eq!(
             broadcast.subject(org_id),
-            "broadcast.11111111-1111-4111-8111-111111111111.scope.team.33333333-3333-4333-8333-333333333333"
+            "broadcast.11111111-1111-4111-8111-111111111111.scope.workspace.33333333-3333-4333-8333-333333333333"
         );
-
-        let payload = broadcast.payload();
-        assert_eq!(payload["type"], "context_candidate.approved");
-        assert_eq!(payload["candidateId"], json!(candidate_id));
-        assert_eq!(payload["itemKind"], "memory");
-        assert_eq!(payload["state"], "approved");
-        assert_eq!(payload["scopeKind"], "team");
-        assert_eq!(payload["scopeId"], json!(scope_id));
-        assert_eq!(payload["timestamp"], "2026-05-18T04:00:00+00:00");
     }
 
     #[test]

@@ -126,8 +126,6 @@ function message(type: string, f: Record<string, unknown>): InboundServerMessage
       candidateId: str(f.candidateId),
       itemKind: str(f.itemKind),
       state: str(f.state),
-      scopeKind: str(f.scopeKind),
-      scopeId: str(f.scopeId),
       timestamp: str(f.timestamp),
     }
   }

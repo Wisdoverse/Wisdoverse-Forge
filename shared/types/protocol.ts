@@ -16,7 +16,7 @@ import type { OrchestrationParticipantBrief, TaskSummary } from './agent.js'
  * `check-protocol-contract.mjs` gate fails if the two diverge. Served on
  * `GET /me` as `protocolVersion`.
  */
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 2
 
 /** Server -> Client messages */
 // NOTE (MS-3): only variants with a live Rust producer remain. ~30 legacy
@@ -84,7 +84,7 @@ export type ServerMessage =
       }
     }
   // rust/crates/api/src/domain/cli_auth_proxy.rs (`status_update_frame`),
-  // published on `broadcast.{org}` for each organization of the owner.
+  // published on the owner's user subject in each of the owner's organizations.
   | {
       type: 'credential:status_update'
       payload: {
@@ -100,15 +100,13 @@ export type ServerMessage =
       }
     }
   // FLAT frame from `ContextCandidateBroadcast` (rust/crates/api/src/domain/context.rs),
-  // published on the candidate scope's gateway subject.
+  // published on the candidate workspace's subject for every reader of its queue.
   | {
       type:
         'context_candidate.created' | 'context_candidate.approved' | 'context_candidate.rejected'
       candidateId: string
       itemKind: string
       state: string
-      scopeKind: string
-      scopeId: string
       timestamp: string
     }
   // Orchestrator `realtime::Event` (`{ type, orgId, payload }`,

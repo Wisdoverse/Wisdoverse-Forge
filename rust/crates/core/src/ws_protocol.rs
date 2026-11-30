@@ -42,7 +42,7 @@ use uuid::Uuid;
 /// gate asserts this stays equal to `PROTOCOL_VERSION` in
 /// `shared/types/protocol.ts`, and `/me` surfaces it as `protocolVersion` so a
 /// browser can detect a server it no longer speaks.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// A platform → browser WebSocket frame, internally tagged on `type`. Each
 /// variant's serde rename is the exact `type` discriminator on the wire and in
@@ -103,12 +103,12 @@ pub enum ServerMessage {
     OrchestrationParticipantUpdate { payload: OrchestrationParticipantUpdatePayload },
     /// A member's CLI credential was revoked. Producer:
     /// `api` `domain::cli_auth_proxy::RevokedCliCredential::status_update_frame`,
-    /// published on `broadcast.{org}` for every organization of the owner.
+    /// published on the owner's user subject in each of the owner's organizations.
     #[serde(rename = "credential:status_update")]
     CredentialStatusUpdate { payload: CredentialStatusPayload },
     /// A context candidate was proposed. FLAT on the wire like `event`. Producer:
     /// `api` `domain::context::ContextCandidateBroadcast`, published on the
-    /// candidate scope's gateway subject.
+    /// candidate workspace's subject (`broadcast.{org}.scope.workspace.{id}`).
     #[serde(rename = "context_candidate.created")]
     ContextCandidateCreated(ContextCandidateFrame),
     /// A context candidate was approved (same producer and subject rule).
@@ -367,7 +367,9 @@ pub struct CredentialStatus {
     pub revoked_at: String,
 }
 
-/// Body of the three `context_candidate.*` frames. `timestamp` is RFC3339 text.
+/// Body of the three `context_candidate.*` frames: a queue-change signal for
+/// every reader of the candidate's workspace, so it carries only fields that
+/// queue already shows them. `timestamp` is the candidate's RFC3339 `updated_at`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextCandidateFrame {
     #[serde(rename = "candidateId")]
@@ -375,10 +377,6 @@ pub struct ContextCandidateFrame {
     #[serde(rename = "itemKind")]
     pub item_kind: String,
     pub state: String,
-    #[serde(rename = "scopeKind")]
-    pub scope_kind: String,
-    #[serde(rename = "scopeId")]
-    pub scope_id: Uuid,
     pub timestamp: String,
 }
 

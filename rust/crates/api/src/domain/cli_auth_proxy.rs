@@ -73,6 +73,12 @@ pub struct RevokedCliCredential {
 }
 
 impl RevokedCliCredential {
+    /// The owner's own user subject in `org_id`: only the owner's sessions in
+    /// that organization subscribe to it, so other members never see the frame.
+    pub fn status_update_subject(&self, org_id: Uuid) -> String {
+        crate::domain::gateway::user_broadcast_subject(org_id, self.user_id)
+    }
+
     /// The `credential:status_update` frame telling the owner's organizations
     /// that this credential expired.
     pub fn status_update_frame(&self, event_id: Uuid) -> ServerMessage {

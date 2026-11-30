@@ -173,10 +173,23 @@ pub(crate) fn realtime_ready_frame() -> String {
     json!({"ok": true, "realtime": "ready"}).to_string()
 }
 
+/// Subject for events only one user's sessions in one organization receive.
+pub(crate) fn user_broadcast_subject(org_id: Uuid, user_id: Uuid) -> String {
+    format!("broadcast.{org_id}.scope.user.{user_id}")
+}
+
+/// Subject for events every session whose active workspace is `workspace_id`
+/// receives — the same audience the workspace-scoped REST reads serve.
+pub(crate) fn workspace_broadcast_subject(org_id: Uuid, workspace_id: Uuid) -> String {
+    format!("broadcast.{org_id}.scope.workspace.{workspace_id}")
+}
+
 pub(crate) fn subscription_subjects(scope: &TenantScope) -> Vec<String> {
     let org_id = scope.org_id().as_uuid();
-    let mut subjects =
-        vec![format!("broadcast.{org_id}"), format!("broadcast.{org_id}.scope.user.{}", scope.user_id().as_uuid())];
+    let mut subjects = vec![format!("broadcast.{org_id}"), user_broadcast_subject(org_id, scope.user_id().as_uuid())];
+    if let Some(workspace_id) = scope.workspace_id() {
+        subjects.push(workspace_broadcast_subject(org_id, workspace_id.as_uuid()));
+    }
     if let Some(team_id) = scope.team_id() {
         subjects.push(format!("broadcast.{org_id}.scope.team.{}", team_id.as_uuid()));
     }
@@ -268,10 +281,11 @@ mod tests {
         let user_id = Uuid::now_v7();
         let team_id = Uuid::now_v7();
         let project_id = Uuid::now_v7();
+        let workspace_id = Uuid::now_v7();
         let scope = TenantScope::with_axes(
             OrgId::from(org_id),
             UserId::from(user_id),
-            Some(WorkspaceId::from(Uuid::now_v7())),
+            Some(WorkspaceId::from(workspace_id)),
             Some(TeamId::from(team_id)),
             Some(ProjectId::from(project_id)),
         );
@@ -281,6 +295,7 @@ mod tests {
             vec![
                 format!("broadcast.{org_id}"),
                 format!("broadcast.{org_id}.scope.user.{user_id}"),
+                format!("broadcast.{org_id}.scope.workspace.{workspace_id}"),
                 format!("broadcast.{org_id}.scope.team.{team_id}"),
                 format!("broadcast.{org_id}.scope.project.{project_id}"),
             ]

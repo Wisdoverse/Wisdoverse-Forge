@@ -838,50 +838,88 @@ mod tests {
         rx
     }
 
-    /// #1366: a context candidate event published for org A reaches org A's
-    /// browser session for every scope kind, and never org B's session — even
-    /// when org B's session has the same user/team/project ids.
+    fn session_scope(org: Uuid, user: Uuid, workspace: Uuid) -> TenantScope {
+        TenantScope::with_axes(
+            OrgId::from(org),
+            UserId::from(user),
+            Some(WorkspaceId::from(workspace)),
+            Some(TeamId::from(Uuid::new_v4())),
+            Some(ProjectId::from(Uuid::new_v4())),
+        )
+    }
+
+    /// Asserts a session's next frame is a sentinel published after everything
+    /// else on its organization root, i.e. no earlier frame reached it.
+    async fn assert_received_nothing(
+        publisher: &async_nats::Client,
+        org: Uuid,
+        session: &mut mpsc::Receiver<String>,
+        label: &str,
+    ) {
+        let sentinel = format!("sentinel-{label}");
+        publisher.publish(format!("broadcast.{org}"), sentinel.clone().into()).await.unwrap();
+        assert_eq!(next_relay_frame(session).await, sentinel, "{label} received a frame meant for someone else");
+    }
+
+    /// #1366: a context candidate event reaches every session that can read the
+    /// candidate queue over REST (same organization, same active workspace) and
+    /// no session of another workspace or another organization.
     #[tokio::test]
-    async fn context_candidate_events_reach_only_their_organizations_sessions() {
+    async fn context_candidate_events_reach_only_their_workspace_readers() {
         use crate::domain::context::{ContextCandidateBroadcast, ContextCandidateBroadcastEvent};
 
         let url = start_literal_nats_broker().await;
-        let (user, team, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-        let scope_in = |org: Uuid| {
-            TenantScope::with_axes(
-                OrgId::from(org),
-                UserId::from(user),
-                Some(WorkspaceId::from(Uuid::new_v4())),
-                Some(TeamId::from(team)),
-                Some(ProjectId::from(project)),
-            )
-        };
-        let (org_a, org_b) = (Uuid::new_v4(), Uuid::new_v4());
-        let mut session_a = ready_relay(&url, &scope_in(org_a)).await;
-        let mut session_b = ready_relay(&url, &scope_in(org_b)).await;
+        let (org_a, org_b, workspace, other_workspace) =
+            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let owner = Uuid::new_v4();
+        let mut owner_session = ready_relay(&url, &session_scope(org_a, owner, workspace)).await;
+        let mut reader = ready_relay(&url, &session_scope(org_a, Uuid::new_v4(), workspace)).await;
+        let mut other_workspace_member =
+            ready_relay(&url, &session_scope(org_a, Uuid::new_v4(), other_workspace)).await;
+        // Same user and workspace ids as the owner, but another organization.
+        let mut other_org = ready_relay(&url, &session_scope(org_b, owner, workspace)).await;
         let publisher = async_nats::connect(&url).await.unwrap();
 
-        for (scope_kind, scope_id) in [("user", user), ("team", team), ("project", project), ("org", org_a)] {
-            let broadcast = ContextCandidateBroadcast::new(
-                ContextCandidateBroadcastEvent::Created,
-                Uuid::new_v4(),
-                "memory",
-                "pending",
-                scope_kind,
-                scope_id,
-            );
-            let frame = broadcast.payload().to_string();
-            publisher.publish(broadcast.subject(org_a), frame.clone().into()).await.unwrap();
-            let sentinel = format!("sentinel-a-{scope_kind}");
-            publisher.publish(format!("broadcast.{org_a}"), sentinel.clone().into()).await.unwrap();
-            // The candidate frame must arrive before the sentinel published after it.
-            assert_eq!(next_relay_frame(&mut session_a).await, frame, "{scope_kind}-scoped candidate missed org A");
-            assert_eq!(next_relay_frame(&mut session_a).await, sentinel);
-        }
+        let broadcast = ContextCandidateBroadcast::new(
+            ContextCandidateBroadcastEvent::Created,
+            Uuid::new_v4(),
+            "memory",
+            "pending",
+            workspace,
+            chrono::Utc::now(),
+        );
+        let frame = broadcast.payload().to_string();
+        publisher.publish(broadcast.subject(org_a), frame.clone().into()).await.unwrap();
 
-        // Org B's first frame is its own sentinel: none of org A's events reached it.
-        publisher.publish(format!("broadcast.{org_b}"), "sentinel-b".into()).await.unwrap();
-        assert_eq!(next_relay_frame(&mut session_b).await, "sentinel-b", "org B received another org's event");
+        assert_eq!(next_relay_frame(&mut owner_session).await, frame, "the proposing owner missed the event");
+        assert_eq!(next_relay_frame(&mut reader).await, frame, "a second reader of the workspace missed the event");
+        assert_received_nothing(&publisher, org_a, &mut other_workspace_member, "other-workspace member").await;
+        assert_received_nothing(&publisher, org_b, &mut other_org, "other-organization session").await;
+    }
+
+    /// #1366: a revoked-credential frame reaches its owner's sessions and no
+    /// other member of the same organization.
+    #[tokio::test]
+    async fn credential_status_reaches_only_its_owner() {
+        use crate::domain::cli_auth_proxy::RevokedCliCredential;
+
+        let url = start_literal_nats_broker().await;
+        let (org, workspace, owner) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut owner_session = ready_relay(&url, &session_scope(org, owner, workspace)).await;
+        let mut member = ready_relay(&url, &session_scope(org, Uuid::new_v4(), workspace)).await;
+        let publisher = async_nats::connect(&url).await.unwrap();
+
+        let credential = RevokedCliCredential {
+            user_id: owner,
+            cli_tool: "codex".to_string(),
+            reason: "invalid_grant".to_string(),
+            revoked_at: chrono::Utc::now(),
+        };
+        let frame = credential.status_update_frame(Uuid::new_v4()).to_frame_string().unwrap();
+        publisher.publish(credential.status_update_subject(org), frame.clone().into()).await.unwrap();
+
+        assert_eq!(next_relay_frame(&mut owner_session).await, frame, "the credential owner missed the frame");
+        assert_received_nothing(&publisher, org, &mut member, "other member").await;
     }
 
     #[test]

@@ -14,7 +14,6 @@ import {
 } from '@app/hooks/useWsDispatch'
 import { CONTROL_FRAME_FIXTURES, WS_FRAME_FIXTURES } from '@app/hooks/wsFrameCoverage'
 import { useNavigationStore } from '@app/entities/navigation'
-import { resetContextHandlerDedupeForTests } from '@app/features/context/model/contextRealtime'
 import { useWorkflowStore } from '@app/features/orchestration/model/workflowStore'
 
 beforeEach(() => {
@@ -22,7 +21,6 @@ beforeEach(() => {
   useContextStore.getState().reset()
   useFeedStore.getState().reset()
   useAdminStore.setState({ cliImages: null, cliImagesLoading: false, cliImagesError: null })
-  resetContextHandlerDedupeForTests()
   resetWsDispatchStateForTests()
   localStorage.clear()
 })
@@ -270,23 +268,33 @@ describe('dispatchWsMessage', () => {
     expect(warn).toHaveBeenCalledTimes(3)
   })
 
-  it('dispatches context candidate events to the approval queue count', () => {
+  it('re-reads the pending count from the server on every context candidate event', async () => {
+    let pending = [{ id: 'candidate-ws-1' }, { id: 'candidate-ws-2' }]
+    const request = vi.fn().mockImplementation(() => Response.json({ ok: true, data: pending }))
+    vi.stubGlobal('fetch', request)
     // Flat frame, as built by ContextCandidateBroadcast::payload (domain/context.rs).
     const candidate = {
       candidateId: 'candidate-ws-1',
       itemKind: 'memory',
-      scopeKind: 'user',
-      scopeId: 'user-owner',
       timestamp: '2026-04-03T00:00:00+00:00',
     }
-    expect(
-      dispatchWsMessage({ type: 'context_candidate.created', state: 'pending', ...candidate })
-    ).toBe('handled')
-    expect(
-      dispatchWsMessage({ type: 'context_candidate.rejected', state: 'rejected', ...candidate })
-    ).toBe('handled')
+    try {
+      expect(
+        dispatchWsMessage({ type: 'context_candidate.created', state: 'pending', ...candidate })
+      ).toBe('handled')
+      await vi.waitFor(() => expect(useContextStore.getState().pendingCandidateCount).toBe(2))
 
-    expect(useContextStore.getState().pendingCandidateCount).toBe(0)
+      pending = [{ id: 'candidate-ws-2' }]
+      // A redelivered or duplicate event re-reads the same server value.
+      for (let i = 0; i < 2; i++) {
+        dispatchWsMessage({ type: 'context_candidate.rejected', state: 'rejected', ...candidate })
+      }
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+      await vi.waitFor(() => expect(useContextStore.getState().pendingCandidateCount).toBe(1))
+      expect(String(request.mock.calls[0]?.[0])).toContain('state=pending')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('notifies the human task owner when their task becomes blocked', () => {
@@ -1140,6 +1148,22 @@ function isIgnoredType(type: string): boolean {
   return Object.keys(IGNORED_WS_FRAMES).includes(type)
 }
 
+// A candidate frame re-reads the pending count; the server answers `count` items.
+function serverPendingCount(count: number) {
+  return {
+    seed: () => {
+      const data = Array.from({ length: count }, (_, i) => ({ id: `pending-${i}` }))
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockImplementation(() => Response.json({ ok: true, data }))
+      )
+      useContextStore.setState({ pendingCandidateCount: 7 })
+    },
+    check: () =>
+      vi.waitFor(() => expect(useContextStore.getState().pendingCandidateCount).toBe(count)),
+  }
+}
+
 // The observable effect each HANDLED fixture must have, with the state it needs.
 // Values are copied from the fixture files.
 const FIXTURE_EFFECTS: Record<
@@ -1236,17 +1260,9 @@ const FIXTURE_EFFECTS: Record<
       ])
     },
   },
-  'context_candidate.created': {
-    check: () => expect(useContextStore.getState().pendingCandidateCount).toBe(1),
-  },
-  'context_candidate.approved': {
-    seed: () => useContextStore.getState().incrementPendingCandidateCount(),
-    check: () => expect(useContextStore.getState().pendingCandidateCount).toBe(0),
-  },
-  'context_candidate.rejected': {
-    seed: () => useContextStore.getState().incrementPendingCandidateCount(),
-    check: () => expect(useContextStore.getState().pendingCandidateCount).toBe(0),
-  },
+  'context_candidate.created': serverPendingCount(3),
+  'context_candidate.approved': serverPendingCount(1),
+  'context_candidate.rejected': serverPendingCount(0),
   'workflow:status': {
     check: () => {
       expect(useFeedStore.getState().feedItems).toEqual([
