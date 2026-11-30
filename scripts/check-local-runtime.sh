@@ -43,6 +43,12 @@ env_or_file() {
   fi
   if [ -f "$ENV_FILE" ]; then
     value="$(sed -n "s/^${key}=//p" "$ENV_FILE" | tail -n 1 | tr -d '\r')"
+    # Dotenv values as Compose reads them: drop an inline comment, then one pair of quotes.
+    value="${value%%[[:space:]]#*}"
+    case "$value" in
+      \"*\") value="${value#\"}"; value="${value%\"}" ;;
+      \'*\') value="${value#\'}"; value="${value%\'}" ;;
+    esac
     if [ -n "$value" ]; then
       printf '%s' "$value"
       return
@@ -60,6 +66,8 @@ API_BASE_URL="${API_BASE_URL:-http://127.0.0.1:${API_PORT}}"
 ORCHESTRATOR_BASE_URL="${ORCHESTRATOR_BASE_URL:-http://127.0.0.1:${ORCHESTRATOR_PORT}}"
 NATS_MONITOR_URL="${NATS_MONITOR_URL:-http://127.0.0.1:${NATS_MONITOR_PORT}}"
 FRONTEND_URL="${FRONTEND_URL:-http://127.0.0.1:${CLIENT_PORT}}"
+# Same naming as docker/compose.yml: ${CONTAINER_NAME_PREFIX:-agentforge}-temporal.
+TEMPORAL_CONTAINER="${TEMPORAL_CONTAINER:-$(env_or_file CONTAINER_NAME_PREFIX agentforge)-temporal}"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -154,8 +162,8 @@ run_probe_once() {
       ;;
     temporal)
       command -v docker >/dev/null 2>&1 || return 1
-      docker inspect agentforge-temporal >/dev/null 2>&1 || return 1
-      docker exec agentforge-temporal temporal operator cluster health --address temporal-internal:7233 >/dev/null 2>&1
+      docker inspect "$TEMPORAL_CONTAINER" >/dev/null 2>&1 || return 1
+      docker exec "$TEMPORAL_CONTAINER" temporal operator cluster health --address temporal-internal:7233 >/dev/null 2>&1
       ;;
     frontend)
       curl_body "$FRONTEND_URL" >/dev/null 2>&1

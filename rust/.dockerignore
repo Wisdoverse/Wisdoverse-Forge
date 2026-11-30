@@ -3,3 +3,8 @@ target/
 rust-toolchain.toml
 *.md
 .git
+# Env files at any depth (they hold secrets); keep committed examples.
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.example.*
