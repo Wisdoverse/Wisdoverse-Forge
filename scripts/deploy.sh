@@ -119,11 +119,12 @@ verify_image_signature() {
 
 load_compose_env() {
   local env_file="$1"
-  local line key value
+  local line key value lineno=0
 
   [ -f "$env_file" ] || return 0
 
   while IFS= read -r line || [ -n "$line" ]; do
+    lineno=$((lineno + 1))
     line="${line%$'\r'}"
     case "$line" in
       "" | "#"*) continue ;;
@@ -131,7 +132,8 @@ load_compose_env() {
     esac
 
     if [[ "$line" != *=* ]]; then
-      log_error "Invalid docker/.env line without '=': $line"
+      # Name the line, never print it: it may hold a secret value.
+      log_error "Invalid docker/.env line $lineno: missing '='"
       return 1
     fi
 
