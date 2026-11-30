@@ -346,7 +346,9 @@ export function createExecutor(cfg, log) {
     // preflight refuses on, so a transient daemon error never makes an existing volume "absent".
     if (r.status !== 0) {
       const err = r.stderr ?? ''
-      if (/no such volume/i.test(err)) {
+      // The daemon answers a missing volume with 404 "volume <name> not found" (Docker 29); older
+      // CLIs print "No such volume". Only these two mean absent.
+      if (/no such volume/i.test(err) || err.includes(`volume ${name} not found`)) {
         return { exists: false, driver: null }
       }
       const cls = /permission denied/i.test(err)

@@ -1972,3 +1972,52 @@ describe('round 10 review: a published port range on a probed binding', () => {
     }
   })
 })
+
+describe("rehearsal pass 2: the daemon's real not-found answer for a volume", () => {
+  it('"volume <name> not found" (Docker 29) and "No such volume" mean absent; anything else is an error', () => {
+    const tmp = tmpDir()
+    const bin = path.join(tmp, 'bin')
+    fs.mkdirSync(bin)
+    fs.writeFileSync(
+      path.join(bin, 'docker'),
+      [
+        '#!/bin/sh',
+        'case "$5" in',
+        '  v29) echo "Error response from daemon: volume v29 not found" >&2; exit 1 ;;',
+        '  old) echo "Error: No such volume: old" >&2; exit 1 ;;',
+        '  near) echo "Error response from daemon: volume other not found" >&2; exit 1 ;;',
+        '  down) echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2; exit 1 ;;',
+        'esac',
+        'echo \'{"Driver":"local"}\'',
+      ].join('\n'),
+      { mode: 0o755 }
+    )
+    const savedPath = process.env.PATH
+    process.env.PATH = `${bin}:${savedPath}`
+    try {
+      const exec = createExecutor(
+        {
+          webRoot: tmp,
+          env: {},
+          attemptId: 'a1b2c3d4',
+          secrets: [],
+          databases: [],
+          project: 'p',
+          releaseRoot: tmp,
+          privateRoot: tmp,
+        },
+        () => null
+      )
+      expect(exec.volumeStates(['v29', 'old', 'near', 'down', 'here'])).toEqual({
+        v29: { exists: false, driver: null },
+        old: { exists: false, driver: null },
+        near: { exists: null, driver: null, error: 'docker exited 1' },
+        down: { exists: null, driver: null, error: 'daemon unreachable' },
+        here: { exists: true, driver: 'local' },
+      })
+    } finally {
+      process.env.PATH = savedPath
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})
