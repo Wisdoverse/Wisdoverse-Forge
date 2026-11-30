@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AuthManager } from '@app/shared/auth/AuthManager'
+import { createAuthFetch } from '@app/shared/api/legacy/authFetch'
 
 const LOGIN_NETWORK_FALLBACK =
   'Check your connection, then choose Sign in again. Forge could not connect.'
@@ -302,7 +303,7 @@ describe('AuthManager.refreshTokens failure handling (#1394)', () => {
     })
     const { refreshed, manager } = await refreshWith(fetchSpy)
 
-    expect(refreshed).toBe(false)
+    expect(refreshed).toBe('rejected')
     expect(manager.getAccessToken()).toBeNull()
     expect(localStorage.getItem('af:auth:access')).toBeNull()
     expect(logoutCalls(fetchSpy)).toBe(1)
@@ -317,7 +318,7 @@ describe('AuthManager.refreshTokens failure handling (#1394)', () => {
     })
     const { refreshed, token, manager } = await refreshWith(fetchSpy)
 
-    expect(refreshed).toBe(false)
+    expect(refreshed).toBe('unavailable')
     expect(manager.getAccessToken()).toBe(token)
     expect(localStorage.getItem('af:auth:access')).toBe(token)
     expect(logoutCalls(fetchSpy)).toBe(0)
@@ -328,9 +329,91 @@ describe('AuthManager.refreshTokens failure handling (#1394)', () => {
     const fetchSpy = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
     const { refreshed, token, manager } = await refreshWith(fetchSpy)
 
-    expect(refreshed).toBe(false)
+    expect(refreshed).toBe('unavailable')
     expect(manager.getAccessToken()).toBe(token)
     expect(localStorage.getItem('af:auth:access')).toBe(token)
     expect(logoutCalls(fetchSpy)).toBe(0)
+  })
+
+  it('times out a hanging refresh and keeps the session', async () => {
+    // A fetch that never answers but honors abort, like a request to a hung server.
+    const fetchSpy = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+        })
+    )
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', fetchSpy)
+    const manager = makeAuthedManager()
+    const token = manager.getAccessToken()
+    let result: string | undefined
+    void manager.refreshTokens().then((value) => {
+      result = value
+    })
+
+    // Two attempts, each cut off by the 15 s timeout, with a <= 2 s retry delay.
+    await vi.advanceTimersByTimeAsync(15_000 + 2_000 + 15_000)
+
+    expect(result).toBe('unavailable')
+    expect(manager.getAccessToken()).toBe(token)
+    expect(logoutCalls(fetchSpy)).toBe(0)
+    manager.dispose()
+  })
+})
+
+describe('authFetch with a real AuthManager (#1394)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  })
+
+  // Wired as AuthProvider wires it: an expired session logs out.
+  async function restCallWithRefreshStatus(refreshStatus: number) {
+    vi.useFakeTimers()
+    const fetchSpy = vi.fn(async (url: string) => {
+      if (url.endsWith('/auth/refresh')) {
+        return new Response(JSON.stringify({ ok: false }), { status: refreshStatus })
+      }
+      if (url.endsWith('/auth/logout')) return new Response(null, { status: 200 })
+      return new Response(null, { status: 401 })
+    })
+    vi.stubGlobal('fetch', fetchSpy)
+    const manager = makeAuthedManager()
+    const token = manager.getAccessToken()
+    const authFetch = createAuthFetch({
+      authManager: manager,
+      onAuthExpired: () => manager.logout(),
+    })
+    const response = authFetch('http://localhost:4003/api/v1/skills')
+    await vi.advanceTimersByTimeAsync(2_000)
+    const status = (await response).status
+    manager.dispose()
+    const urls = fetchSpy.mock.calls.map(([url]) => url)
+    return {
+      status,
+      token,
+      manager,
+      logouts: urls.filter((url) => url.endsWith('/auth/logout')).length,
+    }
+  }
+
+  it('keeps the session when the refresh after a REST 401 answers 500', async () => {
+    const { status, token, manager, logouts } = await restCallWithRefreshStatus(500)
+
+    expect(status).toBe(401) // the caller gets the original response
+    expect(logouts).toBe(0) // the server never clears the refresh cookie
+    expect(manager.getAccessToken()).toBe(token)
+    expect(localStorage.getItem('af:auth:access')).toBe(token)
+  })
+
+  it('logs out when the refresh after a REST 401 answers 401', async () => {
+    const { status, manager, logouts } = await restCallWithRefreshStatus(401)
+
+    expect(status).toBe(401)
+    expect(logouts).toBeGreaterThanOrEqual(1)
+    expect(manager.getAccessToken()).toBeNull()
+    expect(localStorage.getItem('af:auth:access')).toBeNull()
   })
 })

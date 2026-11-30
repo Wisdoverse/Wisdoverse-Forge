@@ -13,3 +13,9 @@ export function formatRelativeTime(iso: string): string {
   const diffDays = Math.floor(diffHr / 24)
   return `${diffDays}d ago`
 }
+
+/** Equal jitter: a delay in [ms/2, ms], so clients that lost their connection
+ * at the same moment do not retry against the API in lockstep. */
+export function withJitter(ms: number): number {
+  return ms / 2 + Math.random() * (ms / 2)
+}

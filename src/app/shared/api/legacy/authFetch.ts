@@ -4,7 +4,9 @@
  * - Intercepts 401 responses and triggers token refresh
  * - Concurrent 401s share a single refresh attempt (via AuthManager mutex)
  * - On successful refresh, retries the original request with new token
- * - On failed refresh, calls onAuthExpired callback
+ * - On a rejected refresh (session no longer valid), calls onAuthExpired; on an
+ *   unavailable refresh (network error, timeout, 5xx) returns the 401 and keeps
+ *   the session
  * - Queues requests when offline, auto-flushes when back online
  */
 
@@ -72,8 +74,10 @@ export function createAuthFetch({ authManager, onAuthExpired }: AuthFetchOptions
 
     // Got 401 - attempt refresh
     const refreshed = await authManager.refreshTokens()
-    if (!refreshed) {
-      onAuthExpired()
+    if (refreshed !== 'refreshed') {
+      // Only a session the server rejected expires; while the refresh endpoint
+      // is unavailable the caller gets the 401 and the session is kept.
+      if (refreshed === 'rejected') onAuthExpired()
       return response
     }
 

@@ -33,7 +33,7 @@ import type { AuthManager } from '@app/shared/auth/AuthManager'
 function makeAuthManager(token = 'test-token'): AuthManager {
   return {
     getAuthHeader: vi.fn().mockReturnValue({ Authorization: `Bearer ${token}` }),
-    refreshTokens: vi.fn().mockResolvedValue(true),
+    refreshTokens: vi.fn().mockResolvedValue('refreshed'),
     logout: vi.fn(),
     isAuthenticated: vi.fn().mockReturnValue(true),
     getUser: vi.fn().mockReturnValue(null),
@@ -395,7 +395,7 @@ describe('Legacy API adapter — auth header injection', () => {
     const am = makeAuthManager('expired-token')
     vi.mocked(am.refreshTokens).mockImplementation(async () => {
       vi.mocked(am.getAuthHeader).mockReturnValue({ Authorization: 'Bearer refreshed-token' })
-      return true
+      return 'refreshed' as const
     })
     const onAuthExpired = vi.fn()
     initLegacyApis(am, onAuthExpired)
@@ -432,7 +432,7 @@ describe('Legacy API adapter — auth header injection', () => {
     const am = makeAuthManager('current-token')
     vi.mocked(am.refreshTokens).mockImplementation(async () => {
       vi.mocked(am.getAuthHeader).mockReturnValue({ Authorization: 'Bearer refreshed-token' })
-      return true
+      return 'refreshed' as const
     })
     initLegacyApis(am)
     const fetchMock = makeFetchMock()
@@ -455,9 +455,9 @@ describe('Legacy API adapter — auth header injection', () => {
     expect(new Headers(headers).get('Authorization')).toBe('Bearer expired')
   })
 
-  it('returns the original 401 and expires the session when refresh fails', async () => {
+  it('returns the original 401 and expires the session when refresh is rejected', async () => {
     const am = makeAuthManager()
-    vi.mocked(am.refreshTokens).mockResolvedValue(false)
+    vi.mocked(am.refreshTokens).mockResolvedValue('rejected')
     const onAuthExpired = vi.fn()
     initLegacyApis(am, onAuthExpired)
     const unauthorized = new Response(null, { status: 401 })
