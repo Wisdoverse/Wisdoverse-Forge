@@ -943,6 +943,8 @@ mod tests {
         workspace: Uuid,
         team: Uuid,
         project: Uuid,
+        state: AppState,
+        url: String,
         relay: JoinSet<()>,
         rx: mpsc::Receiver<String>,
         monitor: JoinHandle<()>,
@@ -969,16 +971,54 @@ mod tests {
 
         /// The monitor ends within one check, the session is torn down as
         /// `handle_ws` does, and a later event on `subject` never arrives.
-        async fn assert_closed_within_one_check(mut self, subject: String) {
-            tokio::time::timeout(TEST_AUTH_INTERVAL + WS_AUTH_TIMEOUT, self.monitor)
+        async fn assert_closed_within_one_check(&mut self, subject: String) {
+            tokio::time::timeout(TEST_AUTH_INTERVAL + WS_AUTH_TIMEOUT, &mut self.monitor)
                 .await
                 .expect("the session outlived one authorization check after losing a scope axis")
                 .unwrap();
-            drop(self.relay);
+            drop(std::mem::take(&mut self.relay));
             self.publisher.publish(subject, "after-revocation".into()).await.unwrap();
             self.publisher.flush().await.unwrap();
             let next = tokio::time::timeout(Duration::from_secs(15), self.rx.recv()).await.unwrap();
             assert_eq!(next, None, "a session that lost a scope axis received a further event");
+        }
+
+        /// Refreshes with the session's original (now possibly stale) refresh
+        /// token, as the browser does, then opens a new session with the result
+        /// through the gateway's own pre-subscribe check. Returns the refreshed
+        /// axes and the new session's frames.
+        async fn reconnect_after_refresh(
+            &self,
+        ) -> ((Option<Uuid>, Option<Uuid>, Option<Uuid>), mpsc::Receiver<String>) {
+            let refresh = self
+                .state
+                .jwt
+                .create_refresh_token_with_axes_and_expiry(
+                    self.user,
+                    self.org,
+                    "member",
+                    Some(self.workspace),
+                    Some(self.team),
+                    Some(self.project),
+                    3600,
+                )
+                .unwrap();
+            let refreshed =
+                self.state.user_service().refresh_session(&refresh).await.expect("refresh after losing a scope axis");
+            let claims = self.state.jwt.verify_token(refreshed.access_token()).unwrap();
+            let scope = crate::test_support::tenant_scope_for_ids_with_axes(
+                claims.org,
+                claims.sub,
+                claims.workspace_id,
+                claims.team_id,
+                claims.project_id,
+            );
+            assert!(
+                websocket_session_valid(&self.state, &scope, &claims).await,
+                "the gateway refused the refreshed token"
+            );
+            let rx = ready_relay(&self.url, &scope).await;
+            ((claims.workspace_id, claims.team_id, claims.project_id), rx)
         }
     }
 
@@ -1053,11 +1093,13 @@ mod tests {
             outbound,
         ));
         assert_eq!(next_relay_frame(&mut rx).await, realtime_ready_frame());
+        let monitor_state = state.clone();
         let monitor = tokio::spawn(async move {
-            monitor_websocket_authorization(&state, &scope, &claims, TEST_AUTH_INTERVAL).await;
+            monitor_websocket_authorization(&monitor_state, &scope, &claims, TEST_AUTH_INTERVAL).await;
         });
         let publisher = async_nats::connect(&url).await.unwrap();
-        let mut session = AxisSession { org, user, workspace, team, project, relay, rx, monitor, publisher };
+        let mut session =
+            AxisSession { org, user, workspace, team, project, state, url, relay, rx, monitor, publisher };
         for (subject, label) in [
             (session.team_subject(), "team"),
             (session.project_subject(), "project"),
@@ -1082,39 +1124,72 @@ mod tests {
             session.assert_delivers(subject, label).await;
         }
         session.monitor.abort();
+
+        let (axes, mut rx) = session.reconnect_after_refresh().await;
+        assert_eq!(
+            axes,
+            (Some(session.workspace), Some(session.team), Some(session.project)),
+            "refresh changed valid axes"
+        );
+        session.publisher.publish(session.team_subject(), "team-after-refresh".into()).await.unwrap();
+        assert_eq!(next_relay_frame(&mut rx).await, "team-after-refresh");
     }
 
-    /// #1394: removing the member from the session's team closes the session.
+    /// #1394: removing the member from the session's team closes the session;
+    /// a refresh drops only the team, and the reconnect gets organization and
+    /// workspace events but no team events.
     #[sqlx::test(migrations = "../db/migrations")]
     async fn session_closes_when_member_is_removed_from_team(pool: PgPool) {
-        let session = open_axis_session(pool.clone()).await;
+        let mut session = open_axis_session(pool.clone()).await;
         insert(&pool, "DELETE FROM team_members WHERE team_id = $1 AND user_id = $2", &[session.team, session.user])
             .await;
-        let subject = session.team_subject();
-        session.assert_closed_within_one_check(subject).await;
+        session.assert_closed_within_one_check(session.team_subject()).await;
+
+        let (axes, mut rx) = session.reconnect_after_refresh().await;
+        assert_eq!(axes, (Some(session.workspace), None, Some(session.project)));
+        session.publisher.publish(session.team_subject(), "team-after-removal".into()).await.unwrap();
+        assert_received_nothing(&session.publisher, session.org, &mut rx, "team after removal").await;
+        session.publisher.publish(session.workspace_subject(), "workspace".into()).await.unwrap();
+        assert_eq!(next_relay_frame(&mut rx).await, "workspace");
     }
 
-    /// #1394: removing the member from the session's project closes the session.
+    /// #1394: removing the member from the session's project closes the session;
+    /// a refresh drops only the project.
     #[sqlx::test(migrations = "../db/migrations")]
     async fn session_closes_when_member_is_removed_from_project(pool: PgPool) {
-        let session = open_axis_session(pool.clone()).await;
+        let mut session = open_axis_session(pool.clone()).await;
         insert(
             &pool,
             "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
             &[session.project, session.user],
         )
         .await;
-        let subject = session.project_subject();
-        session.assert_closed_within_one_check(subject).await;
+        session.assert_closed_within_one_check(session.project_subject()).await;
+
+        let (axes, mut rx) = session.reconnect_after_refresh().await;
+        assert_eq!(axes, (Some(session.workspace), Some(session.team), None));
+        session.publisher.publish(session.project_subject(), "project-after-removal".into()).await.unwrap();
+        assert_received_nothing(&session.publisher, session.org, &mut rx, "project after removal").await;
+        session.publisher.publish(session.workspace_subject(), "workspace".into()).await.unwrap();
+        assert_eq!(next_relay_frame(&mut rx).await, "workspace");
     }
 
-    /// #1394: deleting the session's workspace closes the session.
+    /// #1394: deleting the session's workspace closes the session; a refresh
+    /// falls back to organization level (no workspace, so no project either, as
+    /// login issues) and keeps the still-valid team.
     #[sqlx::test(migrations = "../db/migrations")]
     async fn session_closes_when_workspace_is_deleted(pool: PgPool) {
-        let session = open_axis_session(pool.clone()).await;
+        let mut session = open_axis_session(pool.clone()).await;
         insert(&pool, "UPDATE workspaces SET deleted_at = NOW() WHERE id = $1", &[session.workspace]).await;
-        let subject = session.workspace_subject();
-        session.assert_closed_within_one_check(subject).await;
+        session.assert_closed_within_one_check(session.workspace_subject()).await;
+
+        let (axes, mut rx) = session.reconnect_after_refresh().await;
+        assert_eq!(axes, (None, Some(session.team), None));
+        session.publisher.publish(session.workspace_subject(), "workspace-after-delete".into()).await.unwrap();
+        session.publisher.publish(session.project_subject(), "project-after-delete".into()).await.unwrap();
+        assert_received_nothing(&session.publisher, session.org, &mut rx, "deleted workspace").await;
+        session.publisher.publish(session.team_subject(), "team".into()).await.unwrap();
+        assert_eq!(next_relay_frame(&mut rx).await, "team");
     }
 
     #[test]

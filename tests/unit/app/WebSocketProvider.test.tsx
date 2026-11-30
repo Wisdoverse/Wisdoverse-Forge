@@ -56,11 +56,14 @@ class MockWebSocket {
   }
 }
 
-// Minimal AuthManager stub: the provider only uses `onAccessTokenChange`. The
+// Minimal AuthManager stub: the provider only uses `onAccessTokenChange` and
+// `refreshTokens`. The
 // returned `fireTokenChange` drives login/refresh/logout from the test.
 function createMockAuthManager() {
   let tokenCb: ((token: string | null) => void) | null = null
+  const refreshTokens = vi.fn(() => Promise.resolve(true))
   const am = {
+    refreshTokens,
     onAccessTokenChange: (cb: (token: string | null) => void) => {
       tokenCb = cb
       return () => {
@@ -70,6 +73,7 @@ function createMockAuthManager() {
   }
   return {
     authManager: am as unknown as AuthManager,
+    refreshTokens,
     fireTokenChange: (token: string | null) => act(() => tokenCb?.(token)),
   }
 }
@@ -274,6 +278,41 @@ describe('WebSocketProvider', () => {
     expect(oldSocket.close).toHaveBeenCalled()
     expect(MockWebSocket.instances).toHaveLength(2)
     expect(new URL(MockWebSocket.instances[1].url).searchParams.get('token')).toBe('new-token')
+  })
+
+  // #1394: a refused upgrade may mean the token selects a lost team/project/
+  // workspace; one refresh per token re-issues a narrower scope.
+  test('a refused upgrade refreshes the token once', () => {
+    vi.useFakeTimers()
+    const { authManager, refreshTokens, fireTokenChange } = createMockAuthManager()
+    renderWithAuth(
+      authManager,
+      <WebSocketProvider url="ws://localhost:4003/ws">
+        <StatusDisplay />
+      </WebSocketProvider>
+    )
+    // A server-closed live socket is an ordinary drop: no refresh.
+    act(() => {
+      MockWebSocket.instances[0].simulateOpen()
+      MockWebSocket.instances[0].simulateClose()
+    })
+    expect(refreshTokens).not.toHaveBeenCalled()
+
+    // The reconnect with the same token is refused before opening: refresh.
+    act(() => vi.advanceTimersByTime(3000))
+    act(() => MockWebSocket.instances[1].simulateClose())
+    expect(refreshTokens).toHaveBeenCalledTimes(1)
+
+    // Refused again with the same token: no second refresh.
+    act(() => vi.advanceTimersByTime(6000))
+    act(() => MockWebSocket.instances[2].simulateClose())
+    expect(refreshTokens).toHaveBeenCalledTimes(1)
+
+    // The refreshed token reconnects immediately.
+    localStorage.setItem('af:auth:access', 'narrower-token')
+    fireTokenChange('narrower-token')
+    const latest = MockWebSocket.instances[MockWebSocket.instances.length - 1]
+    expect(new URL(latest.url).searchParams.get('token')).toBe('narrower-token')
   })
 
   test('an unchanged token does not rebuild the socket', () => {

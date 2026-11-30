@@ -27,6 +27,7 @@ export function WebSocketProvider({
   const backoffRef = useRef(reconnectInterval)
   const closedIntentionallyRef = useRef(false)
   const connectedTokenRef = useRef<string | null>(null)
+  const refreshedForTokenRef = useRef<string | null>(null)
   const handlersRef = useRef<Set<MessageHandler>>(new Set())
   const MAX_BACKOFF = 30000
 
@@ -85,8 +86,10 @@ export function WebSocketProvider({
     wsRef.current = ws
     connectedTokenRef.current = token
     setStatus('connecting')
+    let opened = false
 
     ws.onopen = () => {
+      opened = true
       setStatus('connected')
       backoffRef.current = reconnectIntervalRef.current
     }
@@ -119,6 +122,14 @@ export function WebSocketProvider({
       wsRef.current = null
       if (!closedIntentionallyRef.current) {
         pauseDelivery()
+        // The server refuses the upgrade when the token selects a team, project
+        // or workspace the user lost (#1394). A refresh re-issues only the axes
+        // still readable; the new token reconnects via onAccessTokenChange.
+        // Once per token, so an outage cannot turn into a refresh loop.
+        if (!opened && refreshedForTokenRef.current !== token) {
+          refreshedForTokenRef.current = token
+          void authManager.refreshTokens()
+        }
         if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
         reconnectTimerRef.current = setTimeout(connect, backoffRef.current)
         backoffRef.current = Math.min(backoffRef.current * 2, MAX_BACKOFF)
@@ -128,7 +139,7 @@ export function WebSocketProvider({
     ws.onerror = () => {
       ws.close()
     }
-  }, [pauseDelivery])
+  }, [authManager, pauseDelivery])
 
   useEffect(() => {
     connect()

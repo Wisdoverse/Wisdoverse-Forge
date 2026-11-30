@@ -508,28 +508,39 @@ impl UserRepository {
         Ok(result.rows_affected())
     }
 
-    /// One query: every scope axis a session selected is still readable under
-    /// the context-switch rules (`AuthService::authorize_axes`): the workspace is
-    /// live in the organization, the user is a member of the live team, and the
-    /// user can read the live project in that workspace (as a project member or
-    /// a member of the project's team). Absent axes pass; a project without a
-    /// workspace fails, as `SwitchContextAxes` forbids it. All lookups hit
-    /// primary keys or the unique `(team_id, user_id)`/`(project_id, user_id)`
-    /// membership indexes.
-    pub async fn session_axes_readable(&self, scope: &TenantScope) -> AppResult<bool> {
-        sqlx::query_scalar::<_, bool>(
+    /// One query: which of a session's selected scope axes are still readable
+    /// under the context-switch rules (`AuthService::authorize_axes`): the
+    /// workspace is live in the organization, the user is a member of the live
+    /// team, and the user can read the live project in that workspace (as a
+    /// project member or a member of the project's team). An absent axis reads
+    /// as `true`; a project without a workspace as `false`, as
+    /// `SwitchContextAxes` forbids it. All lookups hit primary keys or the unique
+    /// `(team_id, user_id)`/`(project_id, user_id)` membership indexes.
+    ///
+    /// Takes raw ids rather than `&TenantScope` because token refresh calls it
+    /// before any scope exists (pre-auth, ADR 0004 rule 5); the WebSocket
+    /// gateway passes the parts of its validated scope.
+    pub async fn readable_axes(
+        &self,
+        user_id: UserId,
+        org_id: uuid::Uuid,
+        workspace_id: Option<uuid::Uuid>,
+        team_id: Option<uuid::Uuid>,
+        project_id: Option<uuid::Uuid>,
+    ) -> AppResult<(bool, bool, bool)> {
+        sqlx::query_as::<_, (bool, bool, bool)>(
             r#"SELECT ($3::uuid IS NULL OR EXISTS (
                        SELECT 1 FROM workspaces
-                        WHERE id = $3 AND organization_id = $1 AND deleted_at IS NULL))
-                  AND ($4::uuid IS NULL OR EXISTS (
+                        WHERE id = $3 AND organization_id = $1 AND deleted_at IS NULL)),
+                   ($4::uuid IS NULL OR EXISTS (
                        SELECT 1
                          FROM teams t
                          JOIN team_members tm ON tm.team_id = t.id
                         WHERE t.id = $4
                           AND t.organization_id = $1
                           AND t.deleted_at IS NULL
-                          AND tm.user_id = $2))
-                  AND ($5::uuid IS NULL OR EXISTS (
+                          AND tm.user_id = $2)),
+                   ($5::uuid IS NULL OR EXISTS (
                        SELECT 1
                          FROM projects p
                         WHERE p.id = $5
@@ -547,11 +558,11 @@ impl UserRepository {
                               )
                           )))"#,
         )
-        .bind(scope.org_id().as_uuid())
-        .bind(scope.user_id().as_uuid())
-        .bind(scope.workspace_id().map(|id| id.as_uuid()))
-        .bind(scope.team_id().map(|id| id.as_uuid()))
-        .bind(scope.project_id().map(|id| id.as_uuid()))
+        .bind(org_id)
+        .bind(user_id.as_uuid())
+        .bind(workspace_id)
+        .bind(team_id)
+        .bind(project_id)
         .fetch_one(&self.pool)
         .await
         .map_err(Into::into)

@@ -91,6 +91,11 @@ The trust boundaries this document covers:
   is still a member of the team, and the user can still read the project (the
   same rules as a context switch). If any check fails, the gateway closes the
   whole connection; the browser reconnects and must pass the same check again.
+- Token refresh applies the same rules: it keeps each team, project and
+  workspace the user can still read and drops the others. A deleted workspace
+  falls back to the organization level that login issues (no workspace, and so
+  no project). When a reconnect is refused before it opens, the browser
+  refreshes its token once and reconnects with the narrower scope.
 - Exposure window: a user removed from a team or project, or whose workspace
   was deleted, can receive that scope's events until the next check: at most
   one 25-second interval plus the check itself, which is bounded by a 5-second
