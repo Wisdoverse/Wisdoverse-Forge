@@ -87,7 +87,15 @@ async fn provider_failure_log_line_carries_no_body_key_or_url() {
     let log = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
     assert!(log.contains("provider_credentials_rejected") && log.contains("HTTP 401"), "{log}");
     assert!(log.contains("provider_unavailable"), "{log}");
-    for secret in ["provider-body-secret", "sk-echoed-in-body", API_KEY, "127.0.0.1", "urlsecret"] {
-        assert!(!log.contains(secret), "{secret:?} leaked into the log:\n{log}");
+    // Failure messages name the marker by label only, never by value.
+    let markers = [
+        ("provider body", "provider-body-secret"),
+        ("echoed key", "sk-echoed-in-body"),
+        ("api key", API_KEY),
+        ("provider address", "127.0.0.1"),
+        ("url secret", "urlsecret"),
+    ];
+    for (label, marker) in markers {
+        assert!(!log.contains(marker), "the {label} marker leaked into the log");
     }
 }

@@ -323,8 +323,16 @@ mod tests {
     }
 
     fn assert_no_leak(text: &str) {
-        for secret in ["provider-body-secret", "sk-echoed-in-body", API_KEY, "127.0.0.1", "urlsecret"] {
-            assert!(!text.contains(secret), "{secret:?} leaked into {text}");
+        // Failure messages name the marker by label only, never by value.
+        let markers = [
+            ("provider body", "provider-body-secret"),
+            ("echoed key", "sk-echoed-in-body"),
+            ("api key", API_KEY),
+            ("provider address", "127.0.0.1"),
+            ("url secret", "urlsecret"),
+        ];
+        for (label, marker) in markers {
+            assert!(!text.contains(marker), "the {label} marker leaked into the response");
         }
     }
 
