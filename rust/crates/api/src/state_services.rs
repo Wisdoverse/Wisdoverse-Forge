@@ -433,6 +433,7 @@ impl AppState {
         crate::services::self_fix_pr_worker::SelfFixPrWorker::new(
             self.pool.clone(),
             std::sync::Arc::new(self.self_fix_service()),
+            std::sync::Arc::new(self.orchestration_service()),
         )
     }
 }

@@ -6,26 +6,43 @@ use std::sync::Arc;
 
 use agentforge_core::{AppResult, OrgId, SELF_FIX_PR_QUEUE, TenantScope, UserId};
 use agentforge_jobs::queue::{self, JobEntry};
+use futures::future::{BoxFuture, FutureExt};
 use sqlx::PgPool;
 use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::domain::self_fix::{BridgeFailure, SelfFixPolicy, decode_self_fix_pr_job_payload};
 use crate::repositories::orchestration::OrchestrationTaskRepository;
+use crate::services::orchestration::OrchestrationService;
 use crate::services::self_fix::SelfFixService;
 use crate::services::self_fix::bridge::BridgeResult;
 
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+/// Upper bound on one announcement; the serial worker cannot dequeue until it returns.
+const BROADCAST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Best-effort `orchestration:task_update` announcement of a committed task
+/// change; failures are logged by the producer and never reach the job.
+pub(crate) trait TaskUpdateBroadcast: Send + Sync {
+    fn task_changed<'a>(&'a self, scope: &'a TenantScope, task_id: Uuid, action: &'a str) -> BoxFuture<'a, ()>;
+}
+
+impl TaskUpdateBroadcast for OrchestrationService {
+    fn task_changed<'a>(&'a self, scope: &'a TenantScope, task_id: Uuid, action: &'a str) -> BoxFuture<'a, ()> {
+        self.broadcast_task_update_by_id(scope, task_id, action).boxed()
+    }
+}
 
 pub struct SelfFixPrWorker {
     pool: PgPool,
     service: Arc<SelfFixService>,
+    broadcast: Arc<dyn TaskUpdateBroadcast>,
     worker_id: String,
 }
 
 impl SelfFixPrWorker {
-    pub(crate) fn new(pool: PgPool, service: Arc<SelfFixService>) -> Self {
-        Self { pool, service, worker_id: format!("self-fix-pr-{}", Uuid::now_v7()) }
+    pub(crate) fn new(pool: PgPool, service: Arc<SelfFixService>, broadcast: Arc<dyn TaskUpdateBroadcast>) -> Self {
+        Self { pool, service, broadcast, worker_id: format!("self-fix-pr-{}", Uuid::now_v7()) }
     }
 
     /// Dequeue loop until shutdown. pg_notify is wake-only; poll on the interval.
@@ -139,6 +156,14 @@ impl SelfFixPrWorker {
             }
         }
         tx.commit().await?;
+        // Only after commit, so clients never see a PR that could roll back. A
+        // bridge failure is not announced: the task payload carries no field for it.
+        if writes_delivery && matches!(result, Ok(Some(_))) {
+            let announce = self.broadcast.task_changed(scope, task_id, "self_fix.pr_opened");
+            if tokio::time::timeout(BROADCAST_TIMEOUT, announce).await.is_err() {
+                tracing::warn!(%task_id, "self-fix PR-opened task update timed out; clients refresh on reload");
+            }
+        }
         Ok(writes_delivery)
     }
 }
@@ -241,7 +266,8 @@ mod tests {
         let (payload, scope) = seed_task(&pool).await;
         let task_id = payload.task_id;
         let delivery = MaintenanceDeliveryRepository::new(pool.clone());
-        let worker = SelfFixPrWorker::new(pool.clone(), Arc::new(build_service(&pool)));
+        let recorder = Recorder::new(&pool);
+        let worker = SelfFixPrWorker::new(pool.clone(), Arc::new(build_service(&pool)), recorder.clone());
 
         let legacy_job = enqueue(&pool, &payload).await;
         sqlx::query("UPDATE job_queue SET unique_key = NULL WHERE id = $1")
@@ -294,12 +320,109 @@ mod tests {
         assert!(outcome.is_none());
         worker.finish_claim(&scope, task_id, &replay, &Ok(outcome)).await.unwrap();
         assert!(delivery.bridge(&scope, task_id).await.unwrap().is_none());
+        assert_eq!(recorder.seen().len(), 1, "only the PR save is announced; failures and replays are not");
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn pr_opened_is_announced_only_after_commit(pool: PgPool) {
+        let (payload, scope) = seed_task(&pool).await;
+        let task_id = payload.task_id;
+        let recorder = Recorder::new(&pool);
+        let worker = SelfFixPrWorker::new(pool.clone(), Arc::new(build_service(&pool)), recorder.clone());
+        enqueue(&pool, &payload).await;
+        let claim = queue::dequeue(&pool, SELF_FIX_PR_QUEUE, &worker.worker_id).await.unwrap().unwrap();
+        let outcome = |review_status| BridgeResult {
+            pr: OpenedDraftPr {
+                number: 7,
+                html_url: "https://github.com/example-org/example-repo/pull/7".into(),
+                head_sha: "b".repeat(40),
+            },
+            review_status,
+        };
+
+        // The review_status CHECK rejects the save, so the transaction rolls back.
+        assert!(worker.finish_claim(&scope, task_id, &claim, &Ok(Some(outcome("not_a_status")))).await.is_err());
+        assert!(recorder.seen().is_empty(), "a rolled-back save must not be announced");
+
+        assert!(worker.finish_claim(&scope, task_id, &claim, &Ok(Some(outcome("in_review")))).await.unwrap());
+        assert_eq!(recorder.seen(), vec![(task_id, "self_fix.pr_opened".to_owned(), Some(7))]);
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn a_stalled_announcement_does_not_block_later_jobs(pool: PgPool) {
+        struct Stalled;
+        impl TaskUpdateBroadcast for Stalled {
+            fn task_changed<'a>(&'a self, _: &'a TenantScope, _: Uuid, _: &'a str) -> BoxFuture<'a, ()> {
+                futures::future::pending().boxed()
+            }
+        }
+        let (payload, scope) = seed_task(&pool).await;
+        let worker = SelfFixPrWorker::new(pool.clone(), Arc::new(build_service(&pool)), Arc::new(Stalled));
+        enqueue(&pool, &payload).await;
+        let claim = queue::dequeue(&pool, SELF_FIX_PR_QUEUE, &worker.worker_id).await.unwrap().unwrap();
+        let outcome = BridgeResult {
+            pr: OpenedDraftPr {
+                number: 9,
+                html_url: "https://github.com/example-org/example-repo/pull/9".into(),
+                head_sha: "c".repeat(40),
+            },
+            review_status: "in_review",
+        };
+
+        let started = std::time::Instant::now();
+        assert!(worker.finish_claim(&scope, payload.task_id, &claim, &Ok(Some(outcome))).await.unwrap());
+        assert!(started.elapsed() < BROADCAST_TIMEOUT + std::time::Duration::from_secs(2));
+        let delivery = MaintenanceDeliveryRepository::new(pool.clone());
+        assert!(delivery.bridge(&scope, payload.task_id).await.unwrap().is_none(), "acknowledged, not retried");
+        assert!(!worker.dequeue_and_process().await.unwrap(), "no job is left to retry");
+
+        let next = SelfFixPrJob { task_id: Uuid::new_v4(), ..payload };
+        sqlx::query(
+            "INSERT INTO orchestration_tasks (id, organization_id, title, status, created_by, self_fix) \
+             SELECT $1, organization_id, title, status, created_by, true FROM orchestration_tasks WHERE id = $2",
+        )
+        .bind(next.task_id)
+        .bind(payload.task_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        enqueue(&pool, &next).await;
+        assert!(worker.dequeue_and_process().await.unwrap(), "the next job is processed");
+        assert_eq!(delivery.bridge(&scope, next.task_id).await.unwrap().unwrap().status, "dead");
+    }
+
+    /// Records each announcement with the PR number a separate connection sees
+    /// at that moment, which is set only if the save already committed.
+    struct Recorder {
+        pool: PgPool,
+        seen: std::sync::Mutex<Vec<(Uuid, String, Option<i32>)>>,
+    }
+
+    impl Recorder {
+        fn new(pool: &PgPool) -> Arc<Self> {
+            Arc::new(Self { pool: pool.clone(), seen: Default::default() })
+        }
+
+        fn seen(&self) -> Vec<(Uuid, String, Option<i32>)> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl TaskUpdateBroadcast for Recorder {
+        fn task_changed<'a>(&'a self, scope: &'a TenantScope, task_id: Uuid, action: &'a str) -> BoxFuture<'a, ()> {
+            async move {
+                let task =
+                    OrchestrationTaskRepository::new(self.pool.clone()).find_by_id(scope, task_id).await.unwrap();
+                self.seen.lock().unwrap().push((task_id, action.to_owned(), task.pr_number));
+            }
+            .boxed()
+        }
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
     async fn expired_claim_and_failed_persistence_leave_the_job_available(pool: PgPool) {
         let (payload, scope) = seed_task(&pool).await;
-        let worker = SelfFixPrWorker::new(pool.clone(), Arc::new(build_service(&pool)));
+        let worker = SelfFixPrWorker::new(pool.clone(), Arc::new(build_service(&pool)), Recorder::new(&pool));
         let job_id = enqueue(&pool, &payload).await;
         let stale = queue::dequeue(&pool, SELF_FIX_PR_QUEUE, &worker.worker_id).await.unwrap().unwrap();
         sqlx::query("UPDATE job_queue SET locked_at = now() - interval '1 hour', attempts = 2 WHERE id = $1")

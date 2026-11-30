@@ -61,8 +61,8 @@ export function ReviewSnapshotPanel({ task }: ReviewSnapshotPanelProps) {
   const { recoveryVersion } = useRealtimeDelivery()
 
   // Load the pull request review on mount AND whenever the task's review status
-  // changes. A server-side transition (another operator's approve→merge, and
-  // once the loop wires it, a PR-open) is broadcast as an
+  // changes. A server-side transition (another operator's approve→merge, or
+  // the PR worker opening the pull request) is broadcast as an
   // `orchestration:task_update` frame → board upsert → this task prop. Keying
   // the fetch on `task.reviewStatus` re-pulls the full snapshot on that real
   // transition, so `checksGreen`/`sensitive`/`prNumber` stay consistent with

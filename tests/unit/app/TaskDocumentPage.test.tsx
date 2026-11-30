@@ -5,6 +5,7 @@ import '@app/i18n'
 import { useBoardStore } from '@app/entities/navigation/model/board.store'
 import { useNavigationStore } from '@app/entities/navigation'
 import { TaskDocumentPage } from '@app/pages/task-detail'
+import { dispatchWsMessage } from '@app/hooks/useWsDispatch'
 import { WebSocketContext } from '@app/shared/model/websocket.context'
 
 const {
@@ -196,6 +197,51 @@ describe('TaskDocumentPage', () => {
     useBoardStore.getState().setTasks([seedTask({ selfFix: true })] as never)
     render(<TaskDocumentPage taskId="task-1" />)
     expect(screen.getByTestId('review-snapshot-panel')).toBeDefined()
+  })
+
+  test('a deep-linked task of another group shows the PR link from a realtime update', async () => {
+    useBoardStore.getState().setSelectedGroupId('g-board')
+    const task = seedTask({
+      selfFix: true,
+      groupId: 'g-other',
+      state: 'completed',
+      createdBy: 'user-1',
+      contextCounts: { appliedMemories: 0, appliedSkills: 0, total: 0 },
+      updatedAt: '2026-11-30T00:00:00Z',
+    })
+    getTask.mockResolvedValue(task)
+    getSelfFixReview.mockResolvedValueOnce({
+      taskId: 'task-1',
+      checksGreen: false,
+      sensitive: false,
+      currentRevisionRejected: false,
+    })
+    render(<TaskDocumentPage taskId="task-1" />)
+    await screen.findByText(/still preparing the fix check page/)
+
+    act(() => {
+      dispatchWsMessage({
+        type: 'orchestration:task_update',
+        payload: {
+          action: 'self_fix.pr_opened',
+          eventId: 'evt-pr-opened',
+          task: {
+            ...task,
+            updatedAt: '2026-11-30T00:00:05Z',
+            prNumber: 42,
+            prUrl: 'https://github.com/o/r/pull/42',
+            prHeadSha: 'deadbeef',
+            reviewStatus: 'in_review',
+          },
+        },
+      })
+    })
+
+    expect(await screen.findByRole('link', { name: /Fix check page #42/ })).toHaveAttribute(
+      'href',
+      'https://github.com/o/r/pull/42'
+    )
+    expect(getSelfFixReview).toHaveBeenCalledTimes(2)
   })
 
   test('renders the activity footer', () => {

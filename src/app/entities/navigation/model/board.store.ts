@@ -19,6 +19,8 @@ interface BoardState {
   removeTask: (taskId: string) => void
   clearTasks: () => void
   upsertTask: (task: TaskSummary) => void
+  /** Realtime update: the selected group's tasks, or a task already cached (e.g. an open task detail). */
+  applyTaskUpdate: (task: TaskSummary) => void
   updateTaskContextCounts: (
     taskId: string,
     contextCounts: TaskContextCounts,
@@ -170,6 +172,11 @@ export const useBoardStore = create<BoardState>((set, get) => ({
         : task
     newColumns[targetCol] = [...newColumns[targetCol], merged]
     set({ columns: newColumns })
+  },
+  applyTaskUpdate: (task) => {
+    const { columns, selectedGroupId, upsertTask } = get()
+    const known = currentTasks(columns).some((item) => item.id === task.id)
+    if (known || (selectedGroupId && task.groupId === selectedGroupId)) upsertTask(task)
   },
   updateTaskContextCounts: (taskId, contextCounts, options) => {
     const { columns, selectedGroupId } = get()
