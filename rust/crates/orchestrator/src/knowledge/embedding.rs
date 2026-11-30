@@ -1,7 +1,7 @@
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
-use super::errors::Result;
+use super::errors::{KnowledgeError, Result};
 
 #[derive(Clone)]
 pub struct EmbeddingClient {
@@ -27,18 +27,35 @@ impl EmbeddingClient {
         if !self.api_key.is_empty() {
             req = req.bearer_auth(&self.api_key);
         }
-        let resp = req.send().await?;
+        let resp = req.send().await.map_err(|err| KnowledgeError::EmbeddingProviderUnreachable(err.without_url()))?;
         if !resp.status().is_success() {
-            return Err(super::errors::KnowledgeError::Other(format!("embedding API returned {}", resp.status())));
+            // The provider body may echo the request or secrets, so it is never read.
+            let retry_after_secs = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(parse_retry_after_secs);
+            return Err(KnowledgeError::EmbeddingProviderStatus { status: resp.status().as_u16(), retry_after_secs });
         }
-        let parsed: EmbeddingResponse = resp.json().await?;
+        let parsed: EmbeddingResponse = resp.json().await.map_err(|err| KnowledgeError::Http(err.without_url()))?;
         parsed
             .data
             .into_iter()
             .next()
             .map(|item| item.embedding)
-            .ok_or_else(|| super::errors::KnowledgeError::Other("embedding response contained no data".to_string()))
+            .ok_or_else(|| KnowledgeError::Other("embedding response contained no data".to_string()))
     }
+}
+
+/// Parse the delta-seconds form of `Retry-After`, like the llm crate's parser
+/// (the orchestrator does not depend on it): surrounding whitespace is trimmed,
+/// signs, HTTP-dates and junk give None, overlong digit strings saturate.
+fn parse_retry_after_secs(value: &str) -> Option<u64> {
+    let digits = value.trim();
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(digits.bytes().fold(0u64, |secs, b| secs.saturating_mul(10).saturating_add(u64::from(b - b'0'))))
 }
 
 #[derive(Debug, Serialize)]
