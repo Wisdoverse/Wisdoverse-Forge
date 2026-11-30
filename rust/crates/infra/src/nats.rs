@@ -84,27 +84,25 @@ async fn log_nats_event(event: async_nats::Event) {
 }
 
 pub async fn connect_nats(url: &str) -> Result<async_nats::Client, async_nats::ConnectError> {
+    connect_nats_with(url, async_nats::ConnectOptions::new().event_callback(log_nats_event)).await
+}
+
+/// [`connect_nats`] with caller-supplied options (timeouts, reconnect policy, event callback);
+/// the credentials encoded in `url` are applied on top of them.
+pub async fn connect_nats_with(
+    url: &str,
+    options: async_nats::ConnectOptions,
+) -> Result<async_nats::Client, async_nats::ConnectError> {
     let Some(target) = prepare_connection_target(url) else {
-        return async_nats::ConnectOptions::new().event_callback(log_nats_event).connect(url).await;
+        return options.connect(url).await;
     };
 
-    match target.auth {
-        NatsAuth::None => {
-            async_nats::ConnectOptions::new().event_callback(log_nats_event).connect(target.server_url).await
-        }
-        NatsAuth::Token(token) => {
-            async_nats::ConnectOptions::with_token(token)
-                .event_callback(log_nats_event)
-                .connect(target.server_url)
-                .await
-        }
-        NatsAuth::UserPassword { user, password } => {
-            async_nats::ConnectOptions::with_user_and_password(user, password)
-                .event_callback(log_nats_event)
-                .connect(target.server_url)
-                .await
-        }
-    }
+    let options = match target.auth {
+        NatsAuth::None => options,
+        NatsAuth::Token(token) => options.token(token),
+        NatsAuth::UserPassword { user, password } => options.user_and_password(user, password),
+    };
+    options.connect(target.server_url).await
 }
 
 /// NATS client wrapper with connection state tracking.

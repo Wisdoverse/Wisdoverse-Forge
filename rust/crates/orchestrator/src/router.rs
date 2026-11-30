@@ -96,8 +96,12 @@ pub fn health_body(status: crate::workflow::WorkflowRuntimeStatus) -> serde_json
     })
 }
 
+/// Liveness, with detail for operators. `realtimeRelay` (`connected`, `unavailable`,
+/// `disabled`) is informational: NATS is optional, so neither probe depends on it.
 async fn health(axum::extract::State(state): axum::extract::State<AppState>) -> axum::Json<serde_json::Value> {
-    axum::Json(health_body(state.workflow_runtime))
+    let mut body = health_body(state.workflow_runtime);
+    body["realtimeRelay"] = state.broadcaster.relay_status().into();
+    axum::Json(body)
 }
 
 /// CN-3: readiness probe. Unlike `/health` (liveness — the process is up), this
