@@ -1276,8 +1276,18 @@ impl AgentContainerRuntimePolicy {
         ErrorKind::Internal(anyhow::anyhow!("failed to prepare agent working directory {path}: {err}"))
     }
 
+    /// Docker failed during a lifecycle step. The Docker error is logged; the
+    /// client gets fixed text (#1323).
     pub(crate) fn lifecycle_action_unavailable(action: &str, err: impl std::fmt::Display) -> ErrorKind {
-        ErrorKind::Unavailable(format!("failed to {action} agent container: {err}"))
+        crate::domain::dependency_error::log_dependency_failure("docker", action, err);
+        ErrorKind::Unavailable(format!(
+            "failed to {action} agent container: the container runtime did not respond; check Settings -> Runtime, then try again"
+        ))
+    }
+
+    /// A lifecycle step was refused for a fixed, client-safe reason.
+    pub(crate) fn lifecycle_action_refused(action: &str, reason: &'static str) -> ErrorKind {
+        ErrorKind::Unavailable(format!("failed to {action} agent container: {reason}"))
     }
 }
 
@@ -1685,6 +1695,22 @@ mod tests {
             format!("{:?}", AgentContainerRuntimePolicy::lifecycle_action_unavailable("inspect", "bad"))
                 .contains("failed to inspect agent container")
         );
+    }
+
+    #[test]
+    fn lifecycle_docker_error_stays_out_of_client_message_and_secret_out_of_log() {
+        use crate::domain::dependency_error::test_support::{capture_logs, dependency_error_with_secret};
+        let (docker_error, host, secret) = dependency_error_with_secret();
+
+        let (kind, logs) =
+            capture_logs(|| AgentContainerRuntimePolicy::lifecycle_action_unavailable("inspect", &docker_error));
+        let body = AppError::from(kind).to_string();
+
+        assert!(body.contains("failed to inspect agent container"), "client message must name the failed step");
+        assert!(!body.contains(host), "client message must not carry the Docker error (host marker)");
+        assert!(!body.contains(&secret), "client message must not carry the secret marker");
+        assert!(logs.contains(host), "log must keep the Docker error (host marker)");
+        assert!(!logs.contains(&secret), "log must not carry the secret marker");
     }
 
     #[test]

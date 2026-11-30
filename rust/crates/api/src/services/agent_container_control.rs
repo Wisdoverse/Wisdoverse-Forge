@@ -95,7 +95,7 @@ impl From<PlatformError> for ContainerAdmissionError {
     fn from(error: PlatformError) -> Self {
         match error {
             PlatformError::SecurityViolation(_) => Self::Rejected(
-                AgentContainerRuntimePolicy::lifecycle_action_unavailable(
+                AgentContainerRuntimePolicy::lifecycle_action_refused(
                     "verify security for",
                     "container security requirements are not met",
                 )
@@ -109,7 +109,7 @@ impl From<PlatformError> for ContainerAdmissionError {
 impl ContainerAdmissionError {
     fn inspection_unavailable() -> Self {
         Self::Unavailable(
-            AgentContainerRuntimePolicy::lifecycle_action_unavailable(
+            AgentContainerRuntimePolicy::lifecycle_action_refused(
                 "verify security for",
                 "security inspection is temporarily unavailable; try again",
             )

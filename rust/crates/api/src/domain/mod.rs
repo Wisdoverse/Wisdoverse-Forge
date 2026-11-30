@@ -20,6 +20,7 @@ pub(crate) mod context_governance;
 pub(crate) mod context_preview;
 pub mod context_resolver;
 pub(crate) mod credential;
+pub(crate) mod dependency_error;
 pub(crate) mod dev_environment;
 pub(crate) mod email;
 pub(crate) mod evidence_projection;
