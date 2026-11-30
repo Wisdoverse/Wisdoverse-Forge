@@ -103,11 +103,11 @@ async fn rolled_back_start_does_not_change_the_cohort(pool: PgPool) {
     assert_eq!(count, 0, "rollback removes the uncommitted start");
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrations = false)]
 async fn upgrade_uses_surviving_history_without_fabricating_unknown_starts(pool: PgPool) {
-    // Reconstruct the installed 105 schema and ledger before a real upgrade.
-    sqlx::raw_sql("DROP TRIGGER orchestration_task_first_start ON orchestration_tasks; DROP FUNCTION record_task_first_start(); DROP TABLE task_starts; DROP TABLE task_start_measurement; DELETE FROM _sqlx_migrations WHERE version=106;")
-        .execute(&pool).await.unwrap();
+    let mut previous = sqlx::migrate!("./migrations");
+    previous.migrations.to_mut().retain(|migration| migration.version < 106);
+    previous.run(&pool).await.unwrap();
     let previous_checksums: Vec<(i64, Vec<u8>)> =
         sqlx::query_as("SELECT version,checksum FROM _sqlx_migrations ORDER BY version")
             .fetch_all(&pool)

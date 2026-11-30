@@ -160,6 +160,7 @@ export interface BridgeRetry {
   attempts: number
   limit: number
   nextAttemptAt: string | null
+  failure?: { code: string; message: string } | null
 }
 
 export interface RecoverySnapshot {

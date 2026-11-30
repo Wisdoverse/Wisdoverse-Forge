@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, useCallback, type ReactNode } from 'react'
 import {
+  INITIAL_REALTIME_DELIVERY,
   WebSocketContext,
   type MessageHandler,
   type WsStatus,
 } from '@app/shared/model/websocket.context'
 import { useAuth } from '@app/shared/model/auth.context'
+import { decodeRealtimeControlFrame } from '@app/hooks/decodeServerMessage'
 
 interface WebSocketProviderProps {
   url: string
@@ -19,6 +21,7 @@ export function WebSocketProvider({
 }: WebSocketProviderProps) {
   const { authManager } = useAuth()
   const [status, setStatus] = useState<WsStatus>('connecting')
+  const [delivery, setDelivery] = useState(INITIAL_REALTIME_DELIVERY)
   const wsRef = useRef<WebSocket | null>(null)
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const backoffRef = useRef(reconnectInterval)
@@ -26,6 +29,10 @@ export function WebSocketProvider({
   const connectedTokenRef = useRef<string | null>(null)
   const handlersRef = useRef<Set<MessageHandler>>(new Set())
   const MAX_BACKOFF = 30000
+
+  const pauseDelivery = useCallback(() => {
+    setDelivery((current) => (current.paused ? current : { ...current, paused: true }))
+  }, [])
 
   const subscribe = useCallback((handler: MessageHandler) => {
     handlersRef.current.add(handler)
@@ -91,6 +98,17 @@ export function WebSocketProvider({
       } catch {
         data = event.data
       }
+      const control = decodeRealtimeControlFrame(data)
+      if (control) {
+        if (control.ok) {
+          setDelivery((current) =>
+            current.paused
+              ? { paused: false, recoveryVersion: current.recoveryVersion + 1 }
+              : current
+          )
+        } else pauseDelivery()
+        return
+      }
       for (const handler of handlersRef.current) {
         handler(data)
       }
@@ -100,6 +118,7 @@ export function WebSocketProvider({
       setStatus('disconnected')
       wsRef.current = null
       if (!closedIntentionallyRef.current) {
+        pauseDelivery()
         if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
         reconnectTimerRef.current = setTimeout(connect, backoffRef.current)
         backoffRef.current = Math.min(backoffRef.current * 2, MAX_BACKOFF)
@@ -109,16 +128,15 @@ export function WebSocketProvider({
     ws.onerror = () => {
       ws.close()
     }
-  }, [])
+  }, [pauseDelivery])
 
   useEffect(() => {
     connect()
     return () => {
       closedIntentionallyRef.current = true
-      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
-      wsRef.current?.close()
+      teardownSocket()
     }
-  }, [connect])
+  }, [connect, teardownSocket])
 
   // F070: react to auth changes on the LIVE connection. A logout closes the
   // socket so it stops receiving the prior session's broadcasts and does not
@@ -133,14 +151,18 @@ export function WebSocketProvider({
           connectedTokenRef.current = null
           teardownSocket()
           setStatus('disconnected')
+          setDelivery((current) => (current.paused ? { ...current, paused: false } : current))
           return
         }
         if (token === connectedTokenRef.current) return
+        if (connectedTokenRef.current !== null) {
+          pauseDelivery()
+        }
         backoffRef.current = reconnectIntervalRef.current
         teardownSocket()
         connect()
       }),
-    [authManager, connect, teardownSocket]
+    [authManager, connect, pauseDelivery, teardownSocket]
   )
 
   const send = useCallback((data: unknown) => {
@@ -150,7 +172,7 @@ export function WebSocketProvider({
   }, [])
 
   return (
-    <WebSocketContext.Provider value={{ status, send, subscribe }}>
+    <WebSocketContext.Provider value={{ status, delivery, send, subscribe }}>
       {children}
     </WebSocketContext.Provider>
   )

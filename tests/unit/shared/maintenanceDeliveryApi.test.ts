@@ -55,6 +55,62 @@ describe('revision-bound maintenance evidence boundary', () => {
       reason: 'invalid-response',
     })
   })
+  it('retains the safe bridge failure and accepts a handoff saved before that field existed', async () => {
+    const data = maintenanceDelivery()
+    const bridge = { state: 'dead', attempts: 1, limit: 3, nextAttemptAt: null }
+    const failure = {
+      code: 'errors.self_fix.github_not_configured',
+      message: 'The Forge GitHub App is not configured.',
+    }
+    const recovery = { ...data.recovery, bridge }
+    data.handoffs.push({
+      id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      taskId: maintenanceTaskId,
+      authorId: data.reports[0].authorId,
+      reason: 'No pull request was recorded',
+      nextStep: 'Check the maintenance repository connection',
+      createdAt: recovery.observedAt,
+      snapshot: {
+        observedAt: recovery.observedAt,
+        revision: data.currentRevision,
+        runId: data.latestRunId,
+        taskVersion: data.taskVersion,
+        recovery,
+        reportIds: [],
+      },
+    })
+    mocks.fetch.mockResolvedValueOnce(
+      response({
+        ...data,
+        recovery: {
+          ...recovery,
+          bridge: { ...bridge, failure: { ...failure, providerBody: 'private provider details' } },
+        },
+      })
+    )
+    const decoded = await getMaintenanceDelivery(maintenanceTaskId)
+    expect(decoded?.recovery.bridge?.failure).toEqual(failure)
+    expect(decoded?.handoffs[0].snapshot.recovery.bridge).toEqual({ ...bridge, failure: null })
+  })
+  it.each([
+    { code: 'x'.repeat(65), message: 'Safe reason.' },
+    { code: 'failure', message: 'x'.repeat(241) },
+    { code: 'failure', message: 1 },
+  ])('rejects a malformed bridge failure', async (failure) => {
+    const data = maintenanceDelivery()
+    mocks.fetch.mockResolvedValueOnce(
+      response({
+        ...data,
+        recovery: {
+          ...data.recovery,
+          bridge: { state: 'dead', attempts: 1, limit: 3, nextAttemptAt: null, failure },
+        },
+      })
+    )
+    await expect(getMaintenanceDelivery(maintenanceTaskId)).rejects.toMatchObject({
+      reason: 'invalid-response',
+    })
+  })
   it('rejects unbound execution evidence, unsafe revisions and fabricated totals', async () => {
     const samples = [maintenanceDelivery(), maintenanceDelivery(), maintenanceDelivery()]
     samples[0].reports[0].snapshot.runtime!.runId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'

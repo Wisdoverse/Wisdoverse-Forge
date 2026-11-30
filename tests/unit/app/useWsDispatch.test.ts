@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { useAdminStore } from '@app/entities/admin'
+import { useChatStore } from '@app/features/chat/model/chat.store'
 import { useBoardStore } from '@app/entities/navigation/model/board.store'
 import { useContextStore } from '@app/features/context/model/context.store'
 import { useFeedStore } from '@app/entities/feed'
@@ -1170,7 +1171,26 @@ function isIgnoredType(type: string): boolean {
 
 // The observable effect each HANDLED fixture must have, with the state it needs.
 // Values are copied from the fixture files.
-const FIXTURE_EFFECTS: Record<string, { seed?: () => void; check: () => void }> = {
+const FIXTURE_EFFECTS: Record<
+  string,
+  { seed?: () => void | Promise<void>; check: () => void | Promise<void> }
+> = {
+  turn_invalidate: {
+    seed: async () => {
+      vi.useFakeTimers()
+      const response = () => Response.json({ ok: true, events: [] })
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(response))
+      await useChatStore.getState().fetchEvents('00000000-0000-0000-0000-000000000001')
+    },
+    check: async () => {
+      await vi.runOnlyPendingTimersAsync()
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(fetch).toHaveBeenLastCalledWith(
+        '/api/v1/agents/00000000-0000-0000-0000-000000000001/events?limit=200',
+        expect.anything()
+      )
+    },
+  },
   event: {
     check: () => {
       expect(useFeedStore.getState().feedItems).toEqual([
@@ -1263,13 +1283,18 @@ describe('golden ws-protocol fixtures', () => {
   beforeEach(() => {
     useNavigationStore.getState().reset()
   })
+  afterEach(() => {
+    useChatStore.getState().reset()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
 
   it('registers every fixture file, and every registered fixture exists', () => {
     expect(fixtureFiles.length).toBeGreaterThan(0)
     for (const file of fixtureFiles) {
       const type = fixtureType(readFixture(file))
       if (type === undefined) {
-        expect(CONTROL_FRAME_FIXTURES, `${file} has no type`).toContain(file)
+        expect(Object.keys(CONTROL_FRAME_FIXTURES), `${file} has no type`).toContain(file)
       } else {
         expect(registeredFixture(type), `${file} (type ${type})`).toBe(file)
       }
@@ -1277,14 +1302,14 @@ describe('golden ws-protocol fixtures', () => {
     for (const entry of Object.values(WS_FRAME_FIXTURES)) {
       if ('fixture' in entry) expect(fixtureFiles).toContain(entry.fixture)
     }
-    for (const file of CONTROL_FRAME_FIXTURES) expect(fixtureFiles).toContain(file)
+    for (const file of Object.keys(CONTROL_FRAME_FIXTURES)) expect(fixtureFiles).toContain(file)
   })
 
-  it.each(fixtureFiles)('dispatches %s with its expected effect', (file) => {
+  it.each(fixtureFiles)('dispatches %s with its expected effect', async (file) => {
     const fixture = readFixture(file)
     const type = fixtureType(fixture)
     const effect = type === undefined ? undefined : FIXTURE_EFFECTS[type]
-    effect?.seed?.()
+    await effect?.seed?.()
 
     const outcome = dispatchWsMessage(fixture)
 
@@ -1297,7 +1322,46 @@ describe('golden ws-protocol fixtures', () => {
     }
     expect(outcome).toBe('handled')
     expect(effect, `no FIXTURE_EFFECTS entry for ${type}`).toBeDefined()
-    effect?.check()
+    await effect?.check()
+  })
+
+  it('coalesces a burst during a pending read and cancels work when the matching CLI chat closes', async () => {
+    vi.useFakeTimers()
+    const pending = Promise.withResolvers<Response>()
+    const request = vi
+      .fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockImplementation(() => Response.json({ ok: true, events: [] }))
+    vi.stubGlobal('fetch', request)
+    const fixture = readFixture('turn_invalidate.json')
+    const chat = useChatStore.getState()
+
+    const firstRead = chat.fetchEvents('00000000-0000-0000-0000-000000000001')
+    for (let frame = 0; frame < 5; frame++) dispatchWsMessage(fixture)
+    await vi.runOnlyPendingTimersAsync()
+    expect(request).toHaveBeenCalledTimes(1)
+    pending.resolve(Response.json({ ok: true, events: [] }))
+    await firstRead
+    await vi.runOnlyPendingTimersAsync()
+    expect(request).toHaveBeenCalledTimes(2)
+
+    dispatchWsMessage(fixture)
+    chat.reset()
+    await chat.fetchEvents('other-agent')
+    dispatchWsMessage(fixture)
+    await vi.runOnlyPendingTimersAsync()
+    expect(request).toHaveBeenCalledTimes(3)
+
+    chat.reset()
+    useChatStore.setState({
+      agentId: '00000000-0000-0000-0000-000000000001',
+      historyKind: 'messages',
+      streaming: true,
+    })
+    dispatchWsMessage(fixture)
+    await vi.runOnlyPendingTimersAsync()
+    expect(request).toHaveBeenCalledTimes(3)
+    expect(useChatStore.getState().streaming).toBe(true)
   })
 })
 

@@ -202,6 +202,10 @@ function recovery(v: unknown): T.RecoverySnapshot {
         attempts: int(b.attempts),
         limit: int(b.limit),
         nextAttemptAt: nullable(b.nextAttemptAt, time),
+        failure: nullable(b.failure ?? null, (v) => {
+          const f = obj(v)
+          return { code: str(f.code, 64), message: str(f.message, 240) }
+        }),
       }
     }),
   }

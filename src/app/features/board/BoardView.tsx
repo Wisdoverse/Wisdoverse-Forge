@@ -17,6 +17,7 @@ import {
   type TaskSummary,
 } from '@app/shared/api/orchestration'
 import type { ColumnId } from '@app/shared/model/board.types'
+import { useOnRealtimeRecovery } from '@app/shared/model/websocket.context'
 import type { ContextPreviewResponse } from '@shared/types/context'
 import { AssignmentReadinessPanel, type BoardWorkloadSnapshot } from './AssignmentReadinessPanel'
 import { AgentGroupSelector } from './AgentGroupSelector'
@@ -61,7 +62,7 @@ export function BoardView({ onOpenProjectsSetup, onOpenTaskQueues }: BoardViewPr
     setSelectedGroupId,
     loading,
     error,
-    setTasks,
+    reconcileGroupTasks,
     clearTasks,
     setLoading,
     setError,
@@ -93,6 +94,7 @@ export function BoardView({ onOpenProjectsSetup, onOpenTaskQueues }: BoardViewPr
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const [refreshRetrying, setRefreshRetrying] = useState(false)
   const taskRefreshRequest = useRef(0)
+  const participantRefreshRequest = useRef(0)
   const workload = useMemo(() => summarizeWorkload(columns), [columns])
   const staleCount = useMemo(() => staleTaskCount(Object.values(columns).flat()), [columns])
   const boardFilters = useMemo(
@@ -130,9 +132,10 @@ export function BoardView({ onOpenProjectsSetup, onOpenTaskQueues }: BoardViewPr
           setError(null)
           setRefreshError(null)
         }
+        const before = useBoardStore.getState().columns
         const tasks = await orchestrationApi.getTasks(groupId)
         if (isCurrent()) {
-          setTasks(tasks)
+          reconcileGroupTasks(groupId, tasks, before)
           setRefreshError(null)
           setError(null)
         }
@@ -145,7 +148,7 @@ export function BoardView({ onOpenProjectsSetup, onOpenTaskQueues }: BoardViewPr
         if (isCurrent()) setLoading(false)
       }
     },
-    [setError, setLoading, setTasks, t]
+    [reconcileGroupTasks, setError, setLoading, t]
   )
 
   async function retryTaskRefresh() {
@@ -178,6 +181,17 @@ export function BoardView({ onOpenProjectsSetup, onOpenTaskQueues }: BoardViewPr
       window.clearInterval(fallbackRefresh)
     }
   }, [loadTasksForGroup, selectedGroupId])
+
+  useOnRealtimeRecovery(() => {
+    if (!selectedGroupId) return
+    const groupId = selectedGroupId
+    void loadTasksForGroup(
+      groupId,
+      false,
+      () => useBoardStore.getState().selectedGroupId === groupId
+    )
+    void loadParticipants(false)
+  })
 
   // Batch retire: owner/admin only; confirm first because it is destructive.
   async function handleRetireStale() {
@@ -258,21 +272,26 @@ export function BoardView({ onOpenProjectsSetup, onOpenTaskQueues }: BoardViewPr
   }, [columns])
 
   async function loadParticipants(showLoading = true) {
+    const request = ++participantRefreshRequest.current
     try {
       if (showLoading) setParticipantsLoading(true)
       setParticipantsError(null)
-      setParticipants(await orchestrationApi.getParticipants('all'))
+      const current = await orchestrationApi.getParticipants('all')
+      if (request === participantRefreshRequest.current) setParticipants(current)
     } catch (err) {
-      setParticipants([])
-      setParticipantsError(boardActionErrorMessage('loadReadiness', err))
+      if (request === participantRefreshRequest.current) {
+        setParticipants([])
+        setParticipantsError(boardActionErrorMessage('loadReadiness', err))
+      }
     } finally {
-      if (showLoading) setParticipantsLoading(false)
+      if (request === participantRefreshRequest.current) setParticipantsLoading(false)
     }
   }
 
   useEffect(() => {
     if (!selectedGroupId) {
       setParticipants([])
+      setParticipantsLoading(false)
       return
     }
     void loadParticipants(true)
@@ -280,7 +299,10 @@ export function BoardView({ onOpenProjectsSetup, onOpenTaskQueues }: BoardViewPr
       if (document.visibilityState === 'hidden') return
       void loadParticipants(false)
     }, BOARD_FALLBACK_REFRESH_MS)
-    return () => window.clearInterval(fallbackRefresh)
+    return () => {
+      participantRefreshRequest.current++
+      window.clearInterval(fallbackRefresh)
+    }
   }, [selectedGroupId])
 
   function handleDragStart(event: DragStartEvent) {

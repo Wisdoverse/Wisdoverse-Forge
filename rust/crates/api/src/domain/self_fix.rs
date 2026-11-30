@@ -1,7 +1,7 @@
 //! Self-fix domain policy: pure, no I/O. Sensitive-path circuit breaker + review vocab.
 
 use agentforge_core::{AppError, AppResult, ErrorKind, SelfFixPrJob};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -433,6 +433,12 @@ impl SelfFixPolicy {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BridgeFailure {
+    pub code: String,
+    pub message: String,
+}
+
 #[allow(dead_code)]
 pub(crate) struct SelfFixPolicy;
 
@@ -475,11 +481,13 @@ impl SelfFixPolicy {
     }
 
     pub(crate) fn repository_base_changed() -> AppError {
-        ErrorKind::Conflict(
-            "The existing pull request targets a different base branch. Review it on GitHub and create a new task \
-             for the current repository default branch before retrying."
-                .into(),
-        )
+        ErrorKind::ConflictWithCode {
+            code: "errors.self_fix.repository_base_changed",
+            message:
+                "The existing pull request targets a different base branch. Review it on GitHub and create a new task \
+                      for the current repository default branch before retrying."
+                    .into(),
+        }
         .into()
     }
 
@@ -493,27 +501,53 @@ impl SelfFixPolicy {
         .into()
     }
 
-    /// Whether an `open_pr` failure is permanent — retrying can never succeed —
-    /// versus transient (a network/GitHub incident worth retrying with backoff).
-    ///
-    /// Permanent: config/policy/validation/not-found/auth errors, plus `Conflict`
-    /// (the PR head moved — it needs re-review, not a retry). Transient:
-    /// `Unavailable` (GitHub/network down) and `Internal` (unexpected — retry and
-    /// let it dead-letter if it persists). Owning this `ErrorKind` policy in the
-    /// domain (not the worker service) keeps the DDD boundary intact (F047).
-    #[allow(dead_code)]
-    pub(crate) fn is_open_pr_error_permanent(err: &AppError) -> bool {
-        matches!(
-            err.kind,
-            ErrorKind::NotFound(_)
-                | ErrorKind::Validation(_)
-                | ErrorKind::ValidationWithCode { .. }
-                | ErrorKind::Unprocessable(_)
-                | ErrorKind::Unauthorized
-                | ErrorKind::Forbidden(_)
-                | ErrorKind::ForbiddenWithCode { .. }
-                | ErrorKind::Conflict(_)
-        )
+    /// Classify a permanent PR Bridge failure using only fixed codes and messages.
+    pub(crate) fn permanent_open_pr_failure(err: &AppError) -> Option<BridgeFailure> {
+        use ErrorKind::*;
+        let (code, message) = match &err.kind {
+            ValidationWithCode { code: "errors.self_fix.github_not_configured", .. } => {
+                ("github_not_configured", "The GitHub App is not configured.")
+            }
+            ValidationWithCode { code: "errors.self_fix.repository_permissions", .. } => (
+                "repository_permissions",
+                "The GitHub App needs write access to repository contents and pull requests.",
+            ),
+            ValidationWithCode { code: "errors.self_fix.repository_access", .. } => {
+                ("repository_access", "The GitHub App cannot read the repository or its default branch.")
+            }
+            ValidationWithCode { code: "errors.self_fix.repository_unavailable", .. } => {
+                ("repository_unavailable", "The repository is archived or disabled.")
+            }
+            ValidationWithCode { code: "errors.self_fix.repository_base_unavailable", .. } => {
+                ("repository_base_unavailable", "The repository has no usable default branch revision.")
+            }
+            ConflictWithCode { code: "errors.self_fix.repository_base_changed", .. } => {
+                ("repository_base_changed", "The existing pull request targets a different base branch.")
+            }
+            ValidationWithCode { code: "errors.self_fix.workspace_unresolved", .. } => {
+                ("workspace_unresolved", "The PR Bridge could not locate the task's project files in the workspace.")
+            }
+            ValidationWithCode { code: "errors.self_fix.not_a_self_fix_task", .. } => {
+                ("not_a_self_fix_task", "This task is not a self-fix task.")
+            }
+            ValidationWithCode { code: "errors.self_fix.rebuild_rejected", .. } => {
+                ("rebuild_rejected", "The task's changes did not meet the repository import rules.")
+            }
+            ValidationWithCode { code: "errors.self_fix.empty_change", .. } => {
+                ("empty_change", "The task's changes match the base revision.")
+            }
+            NotFound(_) => {
+                ("open_pr_not_found", "The PR Bridge could not find a resource required to open the pull request.")
+            }
+            Unauthorized | Forbidden(_) | ForbiddenWithCode { .. } => {
+                ("open_pr_access_denied", "Access to a resource required to open the pull request was denied.")
+            }
+            Validation(_) | ValidationWithCode { .. } | Unprocessable(_) | Conflict(_) => {
+                ("open_pr_rejected", "The PR Bridge cannot open the pull request for this change.")
+            }
+            _ => return None,
+        };
+        Some(BridgeFailure { code: format!("errors.self_fix.{code}"), message: message.into() })
     }
 
     #[allow(dead_code)]
@@ -642,9 +676,10 @@ impl SelfFixPolicy {
     /// path inside the managed workspace root (escape attempt or missing config).
     #[allow(dead_code)]
     pub(crate) fn workspace_unresolved() -> AppError {
-        ErrorKind::Validation(
-            "self-fix: could not resolve the task's workspace to a host path inside the managed root".into(),
-        )
+        ErrorKind::ValidationWithCode {
+            code: "errors.self_fix.workspace_unresolved",
+            message: "The PR Bridge could not locate the task's project files in the workspace.".into(),
+        }
         .into()
     }
 }
@@ -835,6 +870,11 @@ mod tests {
             // Generic declaration (`<'e>`), so the token stops at the name.
             ("repositories/orchestration/self_fix_delivery.rs", "fn find_for_delivery_decision"),
             ("repositories/orchestration/self_fix_delivery.rs", "fn set_base_commit_sha("),
+            // The PR Bridge's claim-owned task lock and delivery writes (#1375).
+            ("repositories/orchestration/self_fix_delivery.rs", "fn lock_optional_by_id_in_tx("),
+            ("repositories/orchestration/self_fix_delivery.rs", "fn set_base_commit_sha_on("),
+            ("repositories/orchestration/self_fix_delivery.rs", "fn set_pr_metadata_on("),
+            ("repositories/orchestration/self_fix_delivery.rs", "fn set_pr_bridge_failure_on("),
             // The administrator re-check, its policy, the audit insert, route registration.
             ("repositories/user/mod.rs", "fn find_is_admin_by_id_in_tx("),
             ("domain/admin.rs", "fn require_platform_admin("),
@@ -1105,24 +1145,38 @@ mod tests {
     }
 
     #[test]
-    fn open_pr_permanence_classification() {
-        // Permanent — retrying can never succeed.
-        for kind in [
-            ErrorKind::NotFound("x".into()),
-            ErrorKind::Validation("x".into()),
-            ErrorKind::ValidationWithCode { code: "errors.self_fix.github_not_configured", message: "x".into() },
-            ErrorKind::Unprocessable("x".into()),
-            ErrorKind::Unauthorized,
-            ErrorKind::Forbidden("x".into()),
-            ErrorKind::ForbiddenWithCode { code: "errors.self_fix.sensitive_path_blocked", message: "x".into() },
-            ErrorKind::Conflict("head moved".into()),
+    fn permanent_open_pr_failure_uses_fixed_details() {
+        let untrusted = "private path\nprovider response";
+        for (kind, code) in [
+            (ErrorKind::NotFound(untrusted.into()), "open_pr_not_found"),
+            (ErrorKind::Validation(untrusted.into()), "open_pr_rejected"),
+            (
+                ErrorKind::ValidationWithCode { code: "errors.self_fix.rebuild_rejected", message: untrusted.into() },
+                "rebuild_rejected",
+            ),
+            (
+                ErrorKind::ValidationWithCode { code: "unknown-provider-code", message: untrusted.into() },
+                "open_pr_rejected",
+            ),
+            (ErrorKind::Unprocessable(untrusted.into()), "open_pr_rejected"),
+            (ErrorKind::Unauthorized, "open_pr_access_denied"),
+            (ErrorKind::Forbidden(untrusted.into()), "open_pr_access_denied"),
+            (
+                ErrorKind::ForbiddenWithCode { code: "unknown-provider-code", message: untrusted.into() },
+                "open_pr_access_denied",
+            ),
+            (ErrorKind::Conflict(untrusted.into()), "open_pr_rejected"),
+            (SelfFixPolicy::repository_base_changed().kind, "repository_base_changed"),
         ] {
-            let err = AppError::from(kind);
-            assert!(SelfFixPolicy::is_open_pr_error_permanent(&err), "{:?} should be permanent", err.kind);
+            let failure = SelfFixPolicy::permanent_open_pr_failure(&kind.into()).unwrap();
+            assert_eq!(failure.code, format!("errors.self_fix.{code}"));
+            assert!(failure.code.len() <= 64);
+            assert!(failure.message.len() <= 240);
+            assert!(!failure.message.contains("private path"));
+            assert!(!failure.message.contains("provider response"));
         }
 
-        // Transient — worth a retry (network/GitHub incident, or unexpected).
-        assert!(!SelfFixPolicy::is_open_pr_error_permanent(&AppError::from(ErrorKind::Unavailable("down".into()))));
-        assert!(!SelfFixPolicy::is_open_pr_error_permanent(&AppError::from(anyhow::anyhow!("boom"))));
+        assert!(SelfFixPolicy::permanent_open_pr_failure(&ErrorKind::Unavailable(untrusted.into()).into()).is_none());
+        assert!(SelfFixPolicy::permanent_open_pr_failure(&anyhow::anyhow!("unexpected").into()).is_none());
     }
 }

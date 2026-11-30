@@ -1,4 +1,5 @@
 import {
+  projectApi,
   useNavigationStore,
   type CloneStatusUpdate,
   type CloneStatus,
@@ -34,6 +35,33 @@ export function handleCloneStatusWsMessage(message: CloneStatusWsMessage): void 
   const update = parseCloneStatusUpdate(message)
   if (!update) return
   useNavigationStore.getState().applyCloneStatusUpdate(update)
+}
+
+export async function refreshActiveProjectClones(): Promise<void> {
+  const { projects, selectedOrgId, applyCloneStatusUpdate } = useNavigationStore.getState()
+  await Promise.allSettled(
+    Object.entries(projects).map(async ([teamId, teamProjects]) => {
+      const activeIds = new Set(
+        teamProjects
+          .filter(
+            (project) => project.cloneStatus === 'queued' || project.cloneStatus === 'cloning'
+          )
+          .map((project) => project.id)
+      )
+      if (activeIds.size === 0) return
+      const snapshot = await projectApi.getProjects(teamId)
+      if (useNavigationStore.getState().selectedOrgId !== selectedOrgId) return
+      for (const project of snapshot) {
+        if (activeIds.has(project.id) && project.cloneStatus && project.clone) {
+          applyCloneStatusUpdate({
+            projectId: project.id,
+            cloneStatus: project.cloneStatus,
+            clone: project.clone,
+          })
+        }
+      }
+    })
+  )
 }
 
 /**

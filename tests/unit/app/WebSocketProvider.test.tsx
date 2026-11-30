@@ -1,15 +1,25 @@
 import { describe, test, expect, afterEach, vi, beforeEach } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { render, screen, cleanup, act } from '@testing-library/react'
 import { useState, useEffect, type ReactNode } from 'react'
 import { WebSocketProvider } from '@app/providers/WebSocketProvider'
 import { useWebSocket } from '@app/shared/model/websocket.context'
 import { AuthContext } from '@app/shared/model/auth.context'
 import type { AuthManager } from '@app/shared/auth/AuthManager'
+import { CONTROL_FRAME_FIXTURES } from '@app/hooks/wsFrameCoverage'
+
+function controlFixture(name: keyof typeof CONTROL_FRAME_FIXTURES): unknown {
+  const directory =
+    process.env.WS_PROTOCOL_FIXTURE_DIR ?? join(process.cwd(), 'tests/fixtures/ws-protocol')
+  return JSON.parse(readFileSync(join(directory, name), 'utf8'))
+}
 
 afterEach(() => {
   cleanup()
   localStorage.clear()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 class MockWebSocket {
@@ -81,7 +91,7 @@ beforeEach(() => {
 })
 
 function StatusDisplay() {
-  const { status, subscribe } = useWebSocket()
+  const { status, subscribe, delivery } = useWebSocket()
   const [lastMsg, setLastMsg] = useState<string>('none')
 
   useEffect(() => {
@@ -93,6 +103,8 @@ function StatusDisplay() {
   return (
     <div>
       <span data-testid="status">{status}</span>
+      <span data-testid="delivery">{delivery.paused ? 'paused' : 'active'}</span>
+      <span data-testid="recovery-version">{delivery.recoveryVersion}</span>
       <span data-testid="message">{lastMsg}</span>
     </div>
   )
@@ -152,6 +164,61 @@ describe('WebSocketProvider', () => {
       MockWebSocket.instances[0].simulateMessage({ type: 'task.progress', taskId: '1' })
     })
     expect(screen.getByTestId('message').textContent).toContain('task.progress')
+  })
+
+  test.each(['realtime_unavailable.json', 'realtime_disconnected.json'] as const)(
+    'reports %s while the socket is open and waits for confirmed delivery',
+    (fixture) => {
+      const { authManager } = createMockAuthManager()
+      renderWithAuth(
+        authManager,
+        <WebSocketProvider url="ws://localhost:4003/ws">
+          <StatusDisplay />
+        </WebSocketProvider>
+      )
+      const [socket] = MockWebSocket.instances
+      act(() => socket.simulateOpen())
+      act(() => socket.simulateMessage(controlFixture('realtime_ready.json')))
+      expect(screen.getByTestId('recovery-version')).toHaveTextContent('0')
+
+      act(() => socket.simulateMessage(controlFixture(fixture)))
+      expect(screen.getByTestId('status')).toHaveTextContent('connected')
+      expect(screen.getByTestId('delivery')).toHaveTextContent('paused')
+      expect(screen.getByTestId('message')).toHaveTextContent('none')
+      act(() => socket.simulateMessage({ type: 'terminal_output' }))
+      expect(screen.getByTestId('message')).toHaveTextContent('terminal_output')
+      expect(screen.getByTestId('delivery')).toHaveTextContent('paused')
+
+      act(() => {
+        socket.simulateMessage(controlFixture('realtime_ready.json'))
+        socket.simulateMessage(controlFixture('realtime_ready.json'))
+      })
+      expect(screen.getByTestId('delivery')).toHaveTextContent('active')
+      expect(screen.getByTestId('recovery-version')).toHaveTextContent('1')
+      expect(MockWebSocket.instances).toHaveLength(1)
+    }
+  )
+
+  test('socket reconnect alone does not clear the delivery outage', () => {
+    vi.useFakeTimers()
+    const { authManager } = createMockAuthManager()
+    renderWithAuth(
+      authManager,
+      <WebSocketProvider url="ws://localhost:4003/ws" reconnectInterval={10}>
+        <StatusDisplay />
+      </WebSocketProvider>
+    )
+    act(() => {
+      MockWebSocket.instances[0].simulateOpen()
+      MockWebSocket.instances[0].simulateClose()
+      vi.advanceTimersByTime(10)
+      MockWebSocket.instances[1].simulateOpen()
+    })
+    expect(screen.getByTestId('status')).toHaveTextContent('connected')
+    expect(screen.getByTestId('delivery')).toHaveTextContent('paused')
+    act(() => MockWebSocket.instances[1].simulateMessage(controlFixture('realtime_ready.json')))
+    expect(screen.getByTestId('delivery')).toHaveTextContent('active')
+    expect(screen.getByTestId('recovery-version')).toHaveTextContent('1')
   })
 
   test('shows disconnected after close', () => {

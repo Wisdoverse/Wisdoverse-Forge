@@ -27,7 +27,8 @@ vi.mock('@app/shared/api/orchestration', () => ({
   },
 }))
 
-vi.mock('@app/shared/model/websocket.context', () => ({
+vi.mock('@app/shared/model/websocket.context', async (original) => ({
+  ...(await original<typeof import('@app/shared/model/websocket.context')>()),
   useWebSocket: () => ({
     status: 'connected',
     send: vi.fn(),

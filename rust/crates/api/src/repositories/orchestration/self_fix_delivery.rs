@@ -1,8 +1,9 @@
 //! Self-fix delivery queries on orchestration tasks: the per-task merge mutex,
 //! the decision-transaction lock, budget and row lock, and the review-status,
-//! merge-attempt and pull-request head writes. Weakening any of them would
-//! bypass the Forge merge gate or the head-reconcile checks, so this file is
-//! on the self-fix sensitive-path list (`SensitivePathPolicy`).
+//! merge-attempt, pull-request linkage/head, base-commit and PR-bridge-failure
+//! writes. Weakening any of them would bypass the Forge merge gate, the
+//! head-reconcile checks or the retained PR-preparation evidence, so this file
+//! is on the self-fix sensitive-path list (`SensitivePathPolicy`).
 
 use agentforge_core::{AppResult, TenantScope};
 use agentforge_db::entities::OrchestrationTask;
@@ -46,15 +47,25 @@ impl OrchestrationTaskRepository {
         scope: &TenantScope,
         id: Uuid,
     ) -> AppResult<OrchestrationTask> {
-        sqlx::query_as::<_, OrchestrationTask>(
+        Self::lock_optional_by_id_in_tx(tx, scope, id)
+            .await?
+            .ok_or_else(|| OrchestrationRepositoryPolicy::task_not_found(id))
+    }
+
+    pub(crate) async fn lock_optional_by_id_in_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        scope: &TenantScope,
+        id: Uuid,
+    ) -> AppResult<Option<OrchestrationTask>> {
+        Ok(sqlx::query_as::<_, OrchestrationTask>(
             "SELECT * FROM orchestration_tasks WHERE organization_id = $1 AND id = $2 FOR UPDATE",
         )
         .bind(scope.org_id().as_uuid())
         .bind(id)
         .fetch_optional(&mut **tx)
-        .await?
-        .ok_or_else(|| OrchestrationRepositoryPolicy::task_not_found(id))
+        .await?)
     }
+
     /// Try the per-task Forge merge mutex: a SESSION-level advisory lock on the
     /// caller's dedicated connection (#1314). Not a transaction.
     pub(crate) async fn try_lock_merge(conn: &mut PgConnection, scope: &TenantScope, id: Uuid) -> AppResult<bool> {
@@ -92,11 +103,20 @@ impl OrchestrationTaskRepository {
     /// Pin the base `origin/main` SHA a self-fix task's PR is rebuilt onto
     /// (tenant-scoped). Written at dispatch by the PR Bridge.
     pub async fn set_base_commit_sha(&self, scope: &TenantScope, id: Uuid, sha: &str) -> AppResult<()> {
+        Self::set_base_commit_sha_on(&mut *self.pool.acquire().await?, scope, id, sha).await
+    }
+
+    pub(crate) async fn set_base_commit_sha_on(
+        conn: &mut PgConnection,
+        scope: &TenantScope,
+        id: Uuid,
+        sha: &str,
+    ) -> AppResult<()> {
         sqlx::query("UPDATE orchestration_tasks SET base_commit_sha = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3")
             .bind(sha)
             .bind(id)
             .bind(scope.org_id().as_uuid())
-            .execute(&self.pool)
+            .execute(conn)
             .await?;
         Ok(())
     }
@@ -207,9 +227,31 @@ impl OrchestrationTaskRepository {
         pr_head_sha: &str,
         review_status: &str,
     ) -> AppResult<()> {
+        Self::set_pr_metadata_on(
+            &mut *self.pool.acquire().await?,
+            scope,
+            id,
+            pr_number,
+            pr_url,
+            pr_head_sha,
+            review_status,
+        )
+        .await
+    }
+
+    pub(crate) async fn set_pr_metadata_on(
+        conn: &mut PgConnection,
+        scope: &TenantScope,
+        id: Uuid,
+        pr_number: i32,
+        pr_url: &str,
+        pr_head_sha: &str,
+        review_status: &str,
+    ) -> AppResult<()> {
         sqlx::query(
             r#"UPDATE orchestration_tasks
                SET pr_number = $1, pr_url = $2, pr_head_sha = $3, review_status = $4,
+                   pr_bridge_failure = NULL,
                    -- Stamp once: never reset the review-window clock if this is re-called
                    -- (e.g. to refresh pr_head_sha after a force-push), so the stuck-review
                    -- reaper deadline cannot be silently extended.
@@ -222,7 +264,31 @@ impl OrchestrationTaskRepository {
         .bind(review_status)
         .bind(id)
         .bind(scope.org_id().as_uuid())
-        .execute(&self.pool)
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn set_pr_bridge_failure_on(
+        conn: &mut PgConnection,
+        scope: &TenantScope,
+        id: Uuid,
+        failure: &crate::domain::self_fix::BridgeFailure,
+        attempts: i32,
+        limit: i32,
+    ) -> AppResult<()> {
+        sqlx::query(
+            "UPDATE orchestration_tasks SET pr_bridge_failure = jsonb_build_object( \
+                 'code', $3::text, 'message', $4::text, 'attempts', $5::integer, 'limit', $6::integer) \
+             WHERE id = $1 AND organization_id = $2 AND self_fix AND pr_number IS NULL",
+        )
+        .bind(id)
+        .bind(scope.org_id().as_uuid())
+        .bind(&failure.code)
+        .bind(&failure.message)
+        .bind(attempts)
+        .bind(limit)
+        .execute(conn)
         .await?;
         Ok(())
     }

@@ -3,7 +3,9 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import '@app/i18n'
 import { useBoardStore } from '@app/entities/navigation/model/board.store'
+import { useNavigationStore } from '@app/entities/navigation'
 import { TaskDocumentPage } from '@app/pages/task-detail'
+import { WebSocketContext } from '@app/shared/model/websocket.context'
 
 const {
   navigateSpy,
@@ -69,9 +71,25 @@ function seedTask(overrides: Record<string, unknown> = {}) {
   }
 }
 
+function viewWithRealtimeVersion(recoveryVersion: number) {
+  return (
+    <WebSocketContext.Provider
+      value={{
+        status: 'connected',
+        delivery: { paused: false, recoveryVersion },
+        send: vi.fn(),
+        subscribe: vi.fn(),
+      }}
+    >
+      <TaskDocumentPage taskId="task-1" />
+    </WebSocketContext.Provider>
+  )
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   useBoardStore.getState().reset()
+  useNavigationStore.getState().reset()
   getTaskRuns.mockResolvedValue([])
   getParticipants.mockResolvedValue([])
   getSelfFixReview.mockResolvedValue({
@@ -126,6 +144,52 @@ describe('TaskDocumentPage', () => {
       expect(screen.getByText('This task is not on the board anymore.')).toBeDefined()
     )
     expect(screen.getByRole('button', { name: 'Open the task board' })).toBeDefined()
+  })
+
+  test.each([403, 404])(
+    'removes a cached task when its recovery read returns %d',
+    async (status) => {
+      const cached = seedTask({ selfFix: true })
+      useBoardStore.getState().setTasks([cached] as never)
+      getTask.mockRejectedValueOnce(new Error(`API ${status}: task unavailable`))
+      const view = render(viewWithRealtimeVersion(0))
+      expect(screen.getByRole('heading', { level: 1, name: 'Fix the build' })).toBeInTheDocument()
+      expect(screen.getByTestId('review-snapshot-panel')).toBeInTheDocument()
+
+      view.rerender(viewWithRealtimeVersion(1))
+      await screen.findByText('This task is not on the board anymore.')
+      expect(getTask).toHaveBeenCalledExactlyOnceWith('task-1')
+      expect(useBoardStore.getState().columns.working).toEqual([])
+      expect(screen.queryByTestId('review-snapshot-panel')).not.toBeInTheDocument()
+
+      act(() => useBoardStore.getState().upsertTask(cached as never))
+      expect(
+        screen.queryByRole('heading', { level: 1, name: 'Fix the build' })
+      ).not.toBeInTheDocument()
+    }
+  )
+
+  test('ignores an earlier organization denial after the current task finishes loading', async () => {
+    useNavigationStore.setState({ selectedOrgId: 'first-org' })
+    useBoardStore.getState().setTasks([seedTask()] as never)
+    const old = Promise.withResolvers<never>()
+    getTask
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(
+        seedTask({ params: { task: 'Current task', message: 'Current scope' } })
+      )
+    const view = render(viewWithRealtimeVersion(0))
+    view.rerender(viewWithRealtimeVersion(1))
+    expect(getTask).toHaveBeenCalledExactlyOnceWith('task-1')
+    act(() => useNavigationStore.setState({ selectedOrgId: 'current-org' }))
+    expect(
+      screen.queryByRole('heading', { level: 1, name: 'Fix the build' })
+    ).not.toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Current task' })
+    ).toBeInTheDocument()
+    await act(async () => old.reject(new Error('API 403: previous scope')))
+    expect(screen.getByRole('heading', { level: 1, name: 'Current task' })).toBeInTheDocument()
   })
 
   test('shows the review section only for self-fix tasks', () => {

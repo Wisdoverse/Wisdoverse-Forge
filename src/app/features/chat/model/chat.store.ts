@@ -28,6 +28,8 @@ export interface Turn {
 }
 
 interface ChatState {
+  agentId: string | null
+  historyKind: 'events' | 'messages' | null
   // Existing CLI-tool event-grouped model (unchanged):
   turns: Turn[]
   /** Set by fetchEvents — CLI event-grouping path (turn-based view). */
@@ -139,6 +141,8 @@ function groupEventsIntoTurns(events: ClaudeEvent[]): Turn[] {
 // ============================================================================
 
 const initialState = {
+  agentId: null,
+  historyKind: null,
   turns: [] as Turn[],
   loading: false,
   error: null as string | null,
@@ -148,11 +152,46 @@ const initialState = {
   messagesLoading: false,
 }
 
+let historyRequest = 0
+const TURN_REFRESH_DELAY_MS = 300
+let turnRefreshTimer: ReturnType<typeof setTimeout> | undefined
+let turnsInvalidated = false
+
+function clearTurnRefresh() {
+  clearTimeout(turnRefreshTimer)
+  turnRefreshTimer = undefined
+  turnsInvalidated = false
+}
+
+export function invalidateChatTurns(agentId = useChatStore.getState().agentId) {
+  const chat = useChatStore.getState()
+  if (!agentId || chat.agentId !== agentId || chat.historyKind !== 'events') return
+  turnsInvalidated = true
+  if (chat.loading || turnRefreshTimer !== undefined) return
+  turnRefreshTimer = setTimeout(() => {
+    void useChatStore.getState().fetchEvents(agentId)
+  }, TURN_REFRESH_DELAY_MS)
+}
+
+function beginHistoryRequest(agentId: string, kind: 'events' | 'messages') {
+  clearTurnRefresh()
+  const request = ++historyRequest
+  useChatStore.setState((state) => ({
+    ...(state.agentId === agentId ? {} : initialState),
+    agentId,
+    historyKind: kind,
+    error: null,
+    loading: kind === 'events',
+    messagesLoading: kind === 'messages',
+  }))
+  return () => request === historyRequest && useChatStore.getState().agentId === agentId
+}
+
 export const useChatStore = create<ChatState>((set) => ({
   ...initialState,
 
   fetchEvents: async (agentId: string) => {
-    set({ loading: true, error: null })
+    const isCurrent = beginHistoryRequest(agentId, 'events')
     try {
       const res = await authFetch(`/api/v1/agents/${encodeURIComponent(agentId)}/events?limit=200`)
       if (!res.ok) {
@@ -162,20 +201,26 @@ export const useChatStore = create<ChatState>((set) => ({
       if (!data.ok) {
         throw new Error('Server returned ok: false')
       }
-      const turns = groupEventsIntoTurns(data.events)
-      set({ turns, loading: false })
+      if (isCurrent()) set({ turns: groupEventsIntoTurns(data.events), loading: false })
     } catch (err) {
-      set({ loading: false, error: chatErrorMessage('load', err) })
+      if (isCurrent()) set({ loading: false, error: chatErrorMessage('load', err) })
+    } finally {
+      if (isCurrent() && turnsInvalidated) invalidateChatTurns(agentId)
     }
   },
 
-  reset: () => set(initialState),
+  reset: () => {
+    clearTurnRefresh()
+    historyRequest++
+    set(initialState)
+  },
 
   loadMessages: async (agentId: string) => {
-    set({ messagesLoading: true, error: null })
+    const isCurrent = beginHistoryRequest(agentId, 'messages')
     try {
       const api = getAgentApi()
       const result = await api.fetchMessages(agentId, { limit: 50 })
+      if (!isCurrent()) return
       if (result.ok && result.messages) {
         set({ messages: result.messages, messagesLoading: false })
       } else {
@@ -185,6 +230,7 @@ export const useChatStore = create<ChatState>((set) => ({
         })
       }
     } catch (err) {
+      if (!isCurrent()) return
       console.error('loadMessages failed:', err)
       set({
         messagesLoading: false,
@@ -292,3 +338,7 @@ export const useChatStore = create<ChatState>((set) => ({
   resetMessages: () =>
     set({ messages: [], streaming: false, streamingMessageId: null, messagesLoading: false }),
 }))
+
+export function useChatTranscript(agentId: string) {
+  return useChatStore((state) => (state.agentId === agentId ? state : initialState))
+}
