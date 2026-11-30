@@ -17,7 +17,7 @@ async fn main() -> anyhow::Result<()> {
     };
     tracing_subscriber::registry()
         .with(otel_layer)
-        .with(EnvFilter::new(&config.log_level))
+        .with(log_filter(&config.log_level))
         .with(tracing_subscriber::fmt::layer().json())
         .init();
 
@@ -126,5 +126,41 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {}
         _ = terminate => {}
+    }
+}
+
+/// `ORCHESTRATOR_LOG_LEVEL`, with async-nats at WARN unless the operator names it: the crate
+/// logs every connection event and failed attempt at INFO itself (async-nats 0.53.0
+/// `lib.rs:1111`, `connector.rs:1025`), and the realtime relay writes one line per change.
+fn log_filter(level: &str) -> EnvFilter {
+    let filter = EnvFilter::new(level);
+    if level.contains("async_nats") {
+        return filter;
+    }
+    filter.add_directive("async_nats=warn".parse().expect("static directive"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tracing::Level;
+
+    /// (async-nats INFO, async-nats WARN, orchestrator INFO) enabled under `level`.
+    fn enabled(level: &str) -> (bool, bool, bool) {
+        let subscriber = tracing_subscriber::registry().with(log_filter(level));
+        tracing::subscriber::with_default(subscriber, || {
+            (
+                tracing::enabled!(target: "async_nats::connector", Level::INFO),
+                tracing::enabled!(target: "async_nats", Level::WARN),
+                tracing::enabled!(target: "agentforge_orchestrator::realtime", Level::INFO),
+            )
+        })
+    }
+
+    #[test]
+    fn async_nats_info_lines_are_filtered_unless_named() {
+        assert_eq!(enabled("info"), (false, true, true));
+        assert_eq!(enabled("debug"), (false, true, true));
+        assert_eq!(enabled("info,async_nats=info"), (true, true, true));
     }
 }

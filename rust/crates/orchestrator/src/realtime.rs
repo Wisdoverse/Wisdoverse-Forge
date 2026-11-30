@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -52,7 +52,9 @@ const RELAY_DROPPED: &str = "orchestrator_realtime_relay_dropped_total";
 /// `max_reconnects` stays unset (`options.rs:134`, `connector.rs:804-834`).
 #[derive(Clone, Copy, Debug)]
 struct RelayTimings {
-    /// One connection attempt, TCP connect plus handshake (crate default 5 s).
+    /// One TCP connect plus handshake to one resolved address (crate default 5 s). The crate
+    /// resolves DNS outside it and applies it per address (`connector.rs:978-1004`); with TLS
+    /// it may wait once more for an INFO after the first PONG (`connector.rs:1471-1509`).
     connect_timeout: Duration,
     /// Delay before the second retry; doubles per failed attempt up to `backoff_max`.
     backoff_min: Duration,
@@ -61,6 +63,9 @@ struct RelayTimings {
     ping_interval: Duration,
     /// Everything one publish may take.
     publish_timeout: Duration,
+    /// How often the recorded state is compared with the live one, in case the client's
+    /// event channel (128 slots, full = dropped, `lib.rs:1048`) lost a change.
+    reconcile_interval: Duration,
 }
 
 impl RelayTimings {
@@ -70,14 +75,24 @@ impl RelayTimings {
         backoff_max: Duration::from_secs(4),
         ping_interval: Duration::from_secs(5),
         publish_timeout: Duration::from_secs(1),
+        reconcile_interval: Duration::from_secs(5),
     };
 
     /// Longest time from "NATS is reachable" to "the relay is connected", once the old
-    /// connection is known to be gone: an attempt that started just before may still fail,
-    /// then one backoff wait, then an attempt that succeeds.
+    /// connection is known to be gone, for one configured server whose name resolves to
+    /// `addresses` addresses, DNS resolution not included: an attempt that started just
+    /// before may still fail, then one backoff wait, then an attempt that succeeds. Each
+    /// attempt tries every address with its own timeout, plus one more wait with TLS.
     #[cfg(test)]
-    fn recovery_bound(&self) -> Duration {
-        self.connect_timeout * 2 + self.backoff_max
+    fn recovery_bound(&self, addresses: u32, tls: bool) -> Duration {
+        let attempt = self.connect_timeout * (addresses + u32::from(tls));
+        attempt * 2 + self.backoff_max
+    }
+
+    /// Longest time for a connection that stops answering without closing to be dropped.
+    #[cfg(test)]
+    fn silent_detection_bound(&self) -> Duration {
+        self.ping_interval * 3
     }
 
     /// Delay before connection attempt `attempts` (1-based, reset on every success). The first
@@ -91,20 +106,34 @@ impl RelayTimings {
     }
 }
 
-/// The relay state last reported by [`on_relay_event`].
+/// The relay state last recorded by [`relay_monitor`].
 const UNKNOWN: u8 = 0;
 const CONNECTED: u8 = 1;
 const UNAVAILABLE: u8 = 2;
 
-/// Turns the NATS client's connection events into one log line, one counter step and the
-/// gauge per change of state. The client delivers events one at a time on its own task, so
-/// nothing here can block a publisher, and the counter and gauge are set before the line.
-async fn on_relay_event(reported: Arc<AtomicU8>, event: async_nats::Event) {
-    let (next, error) = match event {
-        async_nats::Event::Connected => (CONNECTED, None),
-        async_nats::Event::Disconnected => (UNAVAILABLE, None),
+/// Shared by the client's event callback and [`relay_monitor`].
+#[derive(Default)]
+struct RelayState {
+    /// Wakes the monitor; a wake while it is busy is kept as a permit.
+    wake: tokio::sync::Notify,
+    /// The last failed connection attempt's error, for the next "unavailable" line.
+    last_error: Mutex<Option<String>>,
+    /// Test hook: behave as if the client's event channel dropped every event.
+    #[cfg(test)]
+    ignore_events: std::sync::atomic::AtomicBool,
+}
+
+/// The client's event callback. It only wakes [`relay_monitor`], which records the live state,
+/// so an event that arrives late or never cannot make the recorded state wrong.
+async fn on_relay_event(state: Arc<RelayState>, event: async_nats::Event) {
+    match event {
+        async_nats::Event::Connected | async_nats::Event::Disconnected => {}
         // Raised only by a failed connection attempt (async-nats `connector.rs:819-829`).
-        async_nats::Event::ClientError(err) => (UNAVAILABLE, Some(err.to_string())),
+        async_nats::Event::ClientError(err) => {
+            let error = err.to_string();
+            tracing::debug!(error, "orchestrator realtime NATS relay connection attempt failed");
+            *state.last_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(error);
+        }
         async_nats::Event::ServerError(err) => {
             tracing::error!(%err, "orchestrator realtime NATS relay: server error (a publish to broadcast.> may have been rejected for this credential)");
             return;
@@ -113,23 +142,81 @@ async fn on_relay_event(reported: Arc<AtomicU8>, event: async_nats::Event) {
             tracing::debug!(event = ?other, "orchestrator realtime NATS relay connection event");
             return;
         }
-    };
-    if reported.swap(next, Ordering::SeqCst) == next {
-        if let Some(error) = error {
-            tracing::debug!(error, "orchestrator realtime NATS relay connection attempt failed");
-        }
+    }
+    #[cfg(test)]
+    if state.ignore_events.load(Ordering::SeqCst) {
         return;
     }
-    let connected = next == CONNECTED;
+    state.wake.notify_one();
+}
+
+fn is_connected(client: &async_nats::Client) -> bool {
+    client.connection_state() == async_nats::connection::State::Connected
+}
+
+/// Records one change of the relay state: counter and gauge first, so they never wait on
+/// the log writer, then one line.
+fn record_relay_change(connected: bool, error: Option<&str>) {
     metrics::counter!(RELAY_STATE_CHANGES, "state" => if connected { "connected" } else { "unavailable" }).increment(1);
     metrics::gauge!(RELAY_CONNECTED).set(if connected { 1.0 } else { 0.0 });
     if connected {
         tracing::info!("orchestrator realtime NATS relay connected");
     } else {
         tracing::warn!(
-            error = error.as_deref().unwrap_or("connection lost"),
+            error = error.unwrap_or("connection lost"),
             "orchestrator realtime NATS relay unavailable; realtime events are dropped until it reconnects (retrying in the background)"
         );
+    }
+}
+
+/// The only writer of the relay's state-change line, counter and gauge. Woken by every
+/// connection event and at least every `reconcile_interval`, it reads the live state rather
+/// than trusting events, so a lost or late event cannot make the record wrong or count a
+/// change twice. Connections are counted by the client itself (`Statistics::connects`,
+/// counted before the client is marked connected, `connector.rs:1031-1033`), so a loss and
+/// reconnect that happened between two wakes are still recorded, once each.
+async fn relay_monitor(state: Arc<RelayState>, client: async_nats::Client, reconcile_interval: Duration) {
+    let mut recorded = UNKNOWN;
+    // Connections already recorded as "connected".
+    let mut counted = 0;
+    loop {
+        // Waits first: right after startup the first connection attempt is still running.
+        tokio::select! {
+            () = tokio::time::sleep(reconcile_interval) => {}
+            () = state.wake.notified() => {}
+        }
+        let mut live = is_connected(&client);
+        let mut connects = client.statistics().connects.load(Ordering::SeqCst);
+        if !live && connects > counted {
+            // A connection counted but not yet marked connected; look once more.
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            live = is_connected(&client);
+            connects = client.statistics().connects.load(Ordering::SeqCst);
+        }
+        let error = state.last_error.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if !live {
+            if recorded != UNAVAILABLE {
+                recorded = UNAVAILABLE;
+                record_relay_change(false, error.as_deref());
+            }
+            continue;
+        }
+        // Read after the state, so the current connection is included.
+        let new = connects.saturating_sub(counted);
+        if new == 0 && recorded == CONNECTED {
+            continue;
+        }
+        // The connection recorded as connected was lost, and so was every new one but the last.
+        if recorded == CONNECTED {
+            record_relay_change(false, None);
+        }
+        for _ in 1..new {
+            record_relay_change(true, None);
+            record_relay_change(false, None);
+        }
+        record_relay_change(true, None);
+        recorded = CONNECTED;
+        counted = connects;
     }
 }
 
@@ -156,6 +243,18 @@ pub fn register_relay_metrics() {
 struct Relay {
     client: async_nats::Client,
     publish_timeout: Duration,
+    #[cfg(test)]
+    state: Arc<RelayState>,
+    monitor: tokio::task::JoinHandle<()>,
+    /// Test hook: while locked, spawned publishes wait before their connection check.
+    #[cfg(test)]
+    publish_gate: Option<Arc<tokio::sync::Mutex<()>>>,
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.monitor.abort();
+    }
 }
 
 pub struct Broadcaster {
@@ -184,16 +283,27 @@ impl Broadcaster {
     }
 
     async fn with_relay(url: &str, timings: RelayTimings) -> Self {
-        let reported = Arc::new(AtomicU8::new(UNKNOWN));
+        let state = Arc::new(RelayState::default());
+        let callback_state = state.clone();
         let options = async_nats::ConnectOptions::new()
             .retry_on_initial_connect()
             .connection_timeout(timings.connect_timeout)
             .ping_interval(timings.ping_interval)
             .reconnect_delay_callback(move |attempts| timings.backoff(attempts))
-            .event_callback(move |event| on_relay_event(reported.clone(), event));
+            .event_callback(move |event| on_relay_event(callback_state.clone(), event));
         match agentforge_infra::nats::connect_nats_with(url, options).await {
             Ok(client) => {
-                Self { nats: Some(Relay { client, publish_timeout: timings.publish_timeout }), ..Self::new() }
+                let monitor = tokio::spawn(relay_monitor(state.clone(), client.clone(), timings.reconcile_interval));
+                let relay = Relay {
+                    client,
+                    publish_timeout: timings.publish_timeout,
+                    #[cfg(test)]
+                    state,
+                    monitor,
+                    #[cfg(test)]
+                    publish_gate: None,
+                };
+                Self { nats: Some(relay), ..Self::new() }
             }
             Err(err) => {
                 tracing::warn!(error = %err, "orchestrator realtime NATS relay disabled: NATS URL not usable; running in-process-only");
@@ -206,7 +316,7 @@ impl Broadcaster {
     pub fn relay_status(&self) -> &'static str {
         match &self.nats {
             None => "disabled",
-            Some(relay) if relay.client.connection_state() == async_nats::connection::State::Connected => "connected",
+            Some(relay) if is_connected(&relay.client) => "connected",
             Some(_) => "unavailable",
         }
     }
@@ -262,9 +372,9 @@ impl Broadcaster {
     /// subject). `broadcast` is a synchronous method called from the WS fan-out
     /// AND the detached reapers, so it MUST NOT await NATS: while the relay is not
     /// connected the event is dropped and counted (the client would otherwise queue
-    /// it, and `publish` waits once its 2048-command queue is full, async-nats
-    /// `client.rs:443-463`, `options.rs:146`); otherwise it is published on a
-    /// detached task bounded by `publish_timeout`.
+    /// it, deliver it late after a reconnect, and make `publish` wait once its
+    /// 2048-command queue is full, async-nats `client.rs:443-463`, `options.rs:146`);
+    /// otherwise it is published on a detached task bounded by `publish_timeout`.
     fn relay_to_nats(&self, event: &Event) {
         let Some(relay) = &self.nats else {
             return;
@@ -272,7 +382,7 @@ impl Broadcaster {
         if event.org_id.is_empty() {
             return;
         }
-        if relay.client.connection_state() != async_nats::connection::State::Connected {
+        if !is_connected(&relay.client) {
             metrics::counter!(RELAY_DROPPED, "reason" => "unavailable").increment(1);
             return;
         }
@@ -291,7 +401,21 @@ impl Broadcaster {
         let client = relay.client.clone();
         let publish_timeout = relay.publish_timeout;
         let event_kind = event.kind.clone();
+        #[cfg(test)]
+        let gate = relay.publish_gate.clone();
         tokio::spawn(async move {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                drop(gate.lock().await);
+            }
+            // Checked again here: the connection may have dropped since `broadcast` checked.
+            // shortcut: a loss in the microseconds between this check and the enqueue still
+            // queues the event, which the client then sends after it reconnects; async-nats
+            // has no send-only-while-connected call.
+            if !is_connected(&client) {
+                metrics::counter!(RELAY_DROPPED, "reason" => "unavailable").increment(1);
+                return;
+            }
             let error = match tokio::time::timeout(publish_timeout, client.publish(subject, bytes.into())).await {
                 Ok(Ok(())) => return,
                 Ok(Err(err)) => err.to_string(),
@@ -479,7 +603,8 @@ mod tests {
         }
 
         impl FakeNats {
-            /// A local address nothing listens on (yet).
+            /// A local address nothing listens on (yet). Only the start-later test uses it: the
+            /// port is free again once released, so binding it later retries (see `bind`).
             pub fn unused_addr() -> SocketAddr {
                 let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
                 listener.local_addr().expect("addr")
@@ -489,8 +614,13 @@ mod tests {
                 format!("nats://{addr}")
             }
 
+            /// Listen on a fresh port, keeping the listener the kernel handed out.
             pub async fn start() -> Self {
-                Self::start_at(Self::unused_addr()).await
+                let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind fake NATS");
+                let addr = listener.local_addr().expect("addr");
+                let mut fake = Self { addr, shared: Arc::default(), server: None };
+                fake.serve_on(listener);
+                fake
             }
 
             pub async fn start_at(addr: SocketAddr) -> Self {
@@ -511,9 +641,14 @@ mod tests {
                 }
             }
 
+            /// Listen again on the same address.
             pub async fn restart(&mut self) {
                 self.stop().await;
-                let listener = TcpListener::bind(self.addr).await.expect("bind fake NATS");
+                let listener = bind(self.addr).await;
+                self.serve_on(listener);
+            }
+
+            fn serve_on(&mut self, listener: TcpListener) {
                 let shared = self.shared.clone();
                 self.server = Some(tokio::spawn(async move {
                     // Dropped with this task, which closes every connection.
@@ -544,6 +679,21 @@ mod tests {
             fn drop(&mut self) {
                 if let Some(server) = self.server.take() {
                     server.abort();
+                }
+            }
+        }
+
+        /// Bind an address this fake released (or reserved and released). Another test can take
+        /// the port in between, so `EADDRINUSE` is retried for a while instead of failing at once.
+        async fn bind(addr: SocketAddr) -> TcpListener {
+            let start = std::time::Instant::now();
+            loop {
+                match TcpListener::bind(addr).await {
+                    Ok(listener) => return listener,
+                    Err(err) if err.kind() == std::io::ErrorKind::AddrInUse && start.elapsed().as_secs() < 5 => {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                    Err(err) => panic!("bind fake NATS on {addr}: {err}"),
                 }
             }
         }
@@ -603,7 +753,12 @@ mod tests {
         backoff_max: Duration::from_millis(200),
         ping_interval: Duration::from_millis(100),
         publish_timeout: Duration::from_millis(300),
+        reconcile_interval: Duration::from_millis(100),
     };
+    /// FAST's recovery bound for the stand-in: one address, no TLS.
+    fn fast_bound() -> Duration {
+        FAST.recovery_bound(1, false)
+    }
     /// Scheduling headroom on a loaded CI host, added to every time bound below.
     const SLACK: Duration = Duration::from_secs(2);
     const ORG: &str = "11111111-2222-3333-4444-555555555555";
@@ -709,15 +864,42 @@ mod tests {
             .unwrap_or(0)
     }
 
-    /// The number quoted in `docs/guides/configuration.md` and the CHANGELOG.
+    /// Every metric this thread recorded since the last call (the recorder resets each value it
+    /// reports), keyed `name{label=value}`.
+    fn take_metrics(snapshotter: &metrics_util::debugging::Snapshotter) -> HashMap<String, f64> {
+        use metrics_util::debugging::DebugValue;
+        snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .map(|(key, _, _, value)| {
+                let labels: Vec<String> = key.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect();
+                let value = match value {
+                    DebugValue::Counter(count) => count as f64,
+                    DebugValue::Gauge(value) => value.0,
+                    DebugValue::Histogram(_) => f64::NAN,
+                };
+                (format!("{}{{{}}}", key.key().name(), labels.join(",")), value)
+            })
+            .collect()
+    }
+
+    /// The numbers quoted in `docs/guides/configuration.md` and the CHANGELOG.
     const DOCUMENTED_RECOVERY_BOUND: Duration = Duration::from_secs(8);
+    const DOCUMENTED_SILENT_DETECTION: Duration = Duration::from_secs(15);
 
     #[test]
-    fn default_recovery_bound_matches_the_documentation() {
+    fn default_bounds_match_the_documentation() {
         let t = RelayTimings::DEFAULT;
-        // An attempt that just failed, one capped wait, one successful attempt.
-        assert_eq!(t.recovery_bound(), t.connect_timeout * 2 + t.backoff_max);
-        assert_eq!(t.recovery_bound(), DOCUMENTED_RECOVERY_BOUND, "update the documented number");
+        // An attempt that just failed, one capped wait, one successful attempt; each attempt
+        // tries every resolved address with its own timeout, plus one more wait with TLS.
+        assert_eq!(t.recovery_bound(1, false), t.connect_timeout * 2 + t.backoff_max);
+        assert_eq!(t.recovery_bound(1, false), DOCUMENTED_RECOVERY_BOUND, "update the documented number");
+        assert_eq!(t.recovery_bound(2, false), Duration::from_secs(12), "each extra address adds 4 s");
+        assert_eq!(t.recovery_bound(1, true), Duration::from_secs(12), "TLS adds 4 s");
+        assert_eq!(t.ping_interval, Duration::from_secs(5));
+        assert_eq!(t.silent_detection_bound(), DOCUMENTED_SILENT_DETECTION, "update the documented number");
+        assert_eq!(t.reconcile_interval, Duration::from_secs(5));
         assert_eq!(t.backoff(1), Duration::ZERO, "the first attempt after a loss is immediate");
         for attempts in 2..80 {
             let delay = t.backoff(attempts);
@@ -735,10 +917,10 @@ mod tests {
         assert_eq!(broadcast_counting_drops(&broadcaster, 0..3), 3, "events while unreachable are dropped and counted");
         expect_lines(&logs, 0, 1).await;
         // Outlast many retries before NATS appears.
-        tokio::time::sleep(FAST.recovery_bound()).await;
+        tokio::time::sleep(fast_bound()).await;
 
         let fake = FakeNats::start_at(addr).await;
-        wait_status(&broadcaster, "connected", FAST.recovery_bound() + SLACK).await;
+        wait_status(&broadcaster, "connected", fast_bound() + SLACK).await;
         expect_delivered(&broadcaster, &fake, 10).await;
         assert!(fake.published(SUBJECT).iter().all(|e| e["payload"]["n"] == 10), "dropped events are never sent");
         expect_lines(&logs, 1, 1).await;
@@ -749,16 +931,16 @@ mod tests {
         let (logs, _guard) = Logs::capture();
         let mut fake = FakeNats::start().await;
         let broadcaster = Broadcaster::with_relay(&fake.url(), FAST).await;
-        wait_status(&broadcaster, "connected", FAST.recovery_bound() + SLACK).await;
+        wait_status(&broadcaster, "connected", fast_bound() + SLACK).await;
         expect_delivered(&broadcaster, &fake, 1).await;
 
-        for (n, outage) in [(20, Duration::ZERO), (21, FAST.recovery_bound())] {
+        for (n, outage) in [(20, Duration::ZERO), (21, fast_bound())] {
             fake.stop().await;
             wait_status(&broadcaster, "unavailable", SLACK).await;
             assert_eq!(broadcast_counting_drops(&broadcaster, 100..105), 5, "every event while down is counted");
             tokio::time::sleep(outage).await;
             fake.restart().await;
-            wait_status(&broadcaster, "connected", FAST.recovery_bound() + SLACK).await;
+            wait_status(&broadcaster, "connected", fast_bound() + SLACK).await;
             expect_delivered(&broadcaster, &fake, n).await;
         }
         assert!(!fake.published(SUBJECT).iter().any(|e| e["payload"]["n"] == 100), "dropped events are never sent");
@@ -766,15 +948,89 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn relay_recovers_when_the_old_connection_goes_silent() {
+    async fn relay_detects_a_silent_connection_within_three_pings() {
         let (logs, _guard) = Logs::capture();
+        let timings = RelayTimings { ping_interval: Duration::from_millis(300), ..FAST };
         let fake = FakeNats::start().await;
-        let broadcaster = Broadcaster::with_relay(&fake.url(), FAST).await;
-        wait_status(&broadcaster, "connected", FAST.recovery_bound() + SLACK).await;
+        let broadcaster = Broadcaster::with_relay(&fake.url(), timings).await;
+        wait_status(&broadcaster, "connected", fast_bound() + SLACK).await;
+        expect_lines(&logs, 1, 0).await;
+        let client = &broadcaster.nats.as_ref().expect("relay").client;
+        let connects = client.statistics().connects.load(Ordering::SeqCst);
+
         // The open connection never answers again and is never closed; new ones work.
         fake.silence_open_connections();
+        let silenced = Instant::now();
+        let limit = timings.silent_detection_bound() + Duration::from_millis(300);
+        // Detected = dropped and replaced (the reconnect itself takes milliseconds here).
+        while client.statistics().connects.load(Ordering::SeqCst) == connects {
+            assert!(silenced.elapsed() < limit, "silent connection not replaced within {limit:?}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         expect_lines(&logs, 2, 1).await;
-        wait_status(&broadcaster, "connected", FAST.ping_interval * 3 + FAST.recovery_bound() + SLACK).await;
         expect_delivered(&broadcaster, &fake, 7).await;
+    }
+
+    #[tokio::test]
+    async fn relay_state_converges_when_connection_events_are_lost() {
+        let (logs, _guard) = Logs::capture();
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        // Current-thread runtime: the relay's tasks record on this thread.
+        let _metrics = metrics::set_default_local_recorder(&recorder);
+        let timings = RelayTimings { reconcile_interval: Duration::from_millis(300), ..FAST };
+        let mut fake = FakeNats::start().await;
+        let broadcaster = Broadcaster::with_relay(&fake.url(), timings).await;
+        wait_status(&broadcaster, "connected", fast_bound() + SLACK).await;
+        expect_lines(&logs, 1, 0).await;
+        // From here no connection event reaches the relay, as if the client's channel were full.
+        broadcaster.nats.as_ref().expect("relay").state.ignore_events.store(true, Ordering::SeqCst);
+
+        fake.stop().await;
+        wait_status(&broadcaster, "unavailable", SLACK).await;
+        expect_lines(&logs, 1, 1).await;
+        let metrics = take_metrics(&snapshotter);
+        assert_eq!(metrics[&format!("{RELAY_STATE_CHANGES}{{state=connected}}")], 1.0);
+        assert_eq!(metrics[&format!("{RELAY_STATE_CHANGES}{{state=unavailable}}")], 1.0);
+        assert_eq!(metrics[&format!("{RELAY_CONNECTED}{{}}")], 0.0);
+
+        fake.restart().await;
+        wait_status(&broadcaster, "connected", fast_bound() + SLACK).await;
+        expect_lines(&logs, 2, 1).await;
+        let metrics = take_metrics(&snapshotter);
+        assert_eq!(metrics[&format!("{RELAY_STATE_CHANGES}{{state=connected}}")], 1.0, "counted once");
+        assert_eq!(metrics[&format!("{RELAY_STATE_CHANGES}{{state=unavailable}}")], 0.0, "nothing counted twice");
+        assert_eq!(metrics[&format!("{RELAY_CONNECTED}{{}}")], 1.0);
+    }
+
+    #[tokio::test]
+    async fn a_publish_racing_a_connection_loss_is_dropped_not_replayed() {
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _metrics = metrics::set_default_local_recorder(&recorder);
+        let mut fake = FakeNats::start().await;
+        let mut broadcaster = Broadcaster::with_relay(&fake.url(), FAST).await;
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        broadcaster.nats.as_mut().expect("relay").publish_gate = Some(gate.clone());
+        wait_status(&broadcaster, "connected", fast_bound() + SLACK).await;
+
+        // `broadcast` sees the relay connected; its publish task waits at the gate while the
+        // connection is lost, then runs.
+        let held = gate.lock().await;
+        broadcaster.broadcast(event(30));
+        fake.stop().await;
+        wait_status(&broadcaster, "unavailable", SLACK).await;
+        drop(held);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        fake.restart().await;
+        wait_status(&broadcaster, "connected", fast_bound() + SLACK).await;
+        expect_delivered(&broadcaster, &fake, 31).await;
+        assert!(
+            !fake.published(SUBJECT).iter().any(|e| e["payload"]["n"] == 30),
+            "the event was queued during the outage and sent after the reconnect"
+        );
+        let metrics = take_metrics(&snapshotter);
+        assert_eq!(metrics.get(&format!("{RELAY_DROPPED}{{reason=unavailable}}")), Some(&1.0), "the drop is counted");
     }
 }

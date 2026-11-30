@@ -410,8 +410,10 @@ optional: readiness (`/health/ready`) never depends on it.
 
 - The orchestrator connects to NATS in the background, also when NATS is
   unreachable at startup, and reconnects by itself after an outage. You do not
-  need to restart the orchestrator. The relay works again at most 8 seconds
-  after NATS is reachable.
+  need to restart the orchestrator. For a NATS URL whose host name resolves to
+  one address, without TLS, the relay works again at most 8 seconds after NATS
+  is reachable, not counting the time to resolve the name. See the numbers
+  below for more addresses and TLS.
 - While the relay is not connected, events are dropped, not queued, and
   counted. Browsers miss those events.
 - `/health` reports `realtimeRelay`: `connected`, `unavailable`, or `disabled`
@@ -423,6 +425,12 @@ What you see in the orchestrator log, once per change:
   unreachable at startup or the connection was lost.
 - `orchestrator realtime NATS relay connected` (info) when it connects.
 
+The NATS client library's own lines (one per connection attempt) are hidden
+below warnings. To see them, add `async_nats=info` to the log level, for
+example `ORCHESTRATOR_LOG_LEVEL=info,async_nats=info`. The default Compose file
+sets `ORCHESTRATOR_LOG_LEVEL` from `LOG_LEVEL`, which the API also reads; the
+`async_nats` rule applies to the orchestrator only.
+
 Metrics on the orchestrator's `/metrics`:
 
 - `orchestrator_realtime_relay_connected`: 1 while connected, else 0.
@@ -431,14 +439,27 @@ Metrics on the orchestrator's `/metrics`:
   events not relayed, because the relay was not connected or a publish failed
   or took longer than 1 second.
 
-Numbers behind the 8-second bound: each connection attempt times out after
-2 seconds. After a loss the first retry is immediate; later retries wait
-0.25 seconds, doubling up to 4 seconds, with random jitter. The bound is one
-attempt that was already failing, one 4-second wait, and one successful
-attempt. A connection that goes silent without closing (a firewall dropping
-packets) is noticed after three unanswered pings sent every 5 seconds, so at
-most 15 seconds, and then reconnects as above. Events published in that window
-can be lost without being counted.
+The log lines and metrics follow the live connection state. The orchestrator
+checks it after every connection event and at least every 5 seconds, so they
+catch up even if the client library dropped an event. A loss and reconnect
+between two checks is still recorded, once each.
+
+Numbers behind the 8-second bound: one connection attempt to one address
+times out after 2 seconds. After a loss the first retry is immediate; later
+retries wait 0.25 seconds, doubling up to 4 seconds, with random jitter. The
+bound is one attempt that was already failing, one 4-second wait, and one
+successful attempt. Each attempt tries every address the host name resolves
+to, with 2 seconds each, so every extra address adds 4 seconds to the bound.
+With TLS an attempt can wait 2 more seconds for the server's second greeting,
+which also adds 4 seconds. Resolving the host name is not covered by these
+timeouts. With a NATS cluster the client also tries the other servers it
+learned from the cluster, one attempt each.
+
+A connection that goes silent without closing (a firewall dropping packets) is
+noticed after three unanswered pings sent every 5 seconds, so at most
+15 seconds, and then reconnects as above. Events published in that window can
+be lost without being counted. An event accepted in the instant before a loss
+can still be sent late, after the reconnect.
 
 If the relay stays `unavailable`, check NATS itself (`docker compose logs nats`)
 and that the URL carries a backend credential.
