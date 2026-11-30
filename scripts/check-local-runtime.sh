@@ -43,6 +43,12 @@ env_or_file() {
   fi
   if [ -f "$ENV_FILE" ]; then
     value="$(sed -n "s/^${key}=//p" "$ENV_FILE" | tail -n 1 | tr -d '\r')"
+    # Dotenv values as Compose reads them: drop an inline comment, then one pair of quotes.
+    value="${value%%[[:space:]]#*}"
+    case "$value" in
+      \"*\") value="${value#\"}"; value="${value%\"}" ;;
+      \'*\') value="${value#\'}"; value="${value%\'}" ;;
+    esac
     if [ -n "$value" ]; then
       printf '%s' "$value"
       return

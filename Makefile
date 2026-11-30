@@ -538,7 +538,8 @@ restart: ## Restart agentforge container
 
 .PHONY: health
 health: ## Check container health
-	@docker inspect agentforge-server --format='{{.State.Health.Status}}' 2>/dev/null || echo "Container not running"
+	@id="$$($(COMPOSE) ps -q agentforge-server 2>/dev/null)"; \
+		if [ -n "$$id" ]; then docker inspect "$$id" --format='{{.State.Health.Status}}'; else echo "Container not running"; fi
 	@curl -sf http://localhost:4003/api/health && echo " - API ready" || echo "API not ready (see docs/guides/deployment.md#health-verification)"
 
 # =============================================================================
