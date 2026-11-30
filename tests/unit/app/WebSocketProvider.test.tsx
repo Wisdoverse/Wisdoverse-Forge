@@ -369,6 +369,7 @@ describe('WebSocketProvider', () => {
     const { authManager, refreshTokens, fireTokenChange } = createMockAuthManager()
     let issued = 0
     refreshTokens.mockImplementation(async () => {
+      await Promise.resolve() // a real refresh answers after the close handler returns
       const token = `fresh-${++issued}`
       localStorage.setItem('af:auth:access', token)
       fireTokenChange(token)
