@@ -811,8 +811,12 @@ impl GitCredentialEncryptionPolicy {
         ErrorKind::Internal(anyhow::anyhow!("encrypt git credential token failed: {err}"))
     }
 
+    /// The decoding error is logged, not returned (#1323).
     pub(crate) fn ciphertext_not_utf8(provider: &str, err: impl std::fmt::Display) -> ErrorKind {
-        ErrorKind::Validation(format!("stored {provider} git credential ciphertext is not UTF-8: {err}"))
+        crate::domain::dependency_error::log_dependency_failure("credential_store", "decode git credential", err);
+        ErrorKind::Validation(format!(
+            "stored {provider} git credential ciphertext is not UTF-8 - reconnect it in Settings"
+        ))
     }
 
     pub(crate) fn decrypt_failed(provider: &str) -> ErrorKind {
@@ -1694,6 +1698,17 @@ mod tests {
             format!("{}", GitCredentialEncryptionPolicy::ciphertext_not_utf8("github", "bad utf8"))
                 .contains("stored github git credential ciphertext is not UTF-8")
         );
+        {
+            use crate::domain::dependency_error::test_support::{capture_logs, dependency_error_with_secret};
+            let (store_error, host, secret) = dependency_error_with_secret();
+            let (kind, logs) =
+                capture_logs(|| GitCredentialEncryptionPolicy::ciphertext_not_utf8("github", &store_error));
+            let body = AppError::from(kind).to_string();
+            assert!(!body.contains(host), "client message must not carry the credential error (host marker)");
+            assert!(!body.contains(&secret), "client message must not carry the secret marker");
+            assert!(logs.contains(host), "log must keep the credential error (host marker)");
+            assert!(!logs.contains(&secret), "log must not carry the secret marker");
+        }
         assert!(
             format!("{}", GitCredentialEncryptionPolicy::decrypt_failed("gitlab"))
                 .contains("stored gitlab git credential cannot be decrypted")
