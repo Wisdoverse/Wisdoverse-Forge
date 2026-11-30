@@ -367,7 +367,7 @@ checklist stays advisory.
 | `ORCHESTRATOR_LOG_LEVEL`                     | `info`                                     | No                                | Tracing filter                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `ORCHESTRATOR_INTERNAL_TOKEN`                | none                                       | Recommended                       | Internal auth for live workflow and service-to-service calls                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `ORCHESTRATOR_JWT_SIGNING_KEY`               | none                                       | Optional                          | JWT auth mode signing key; if set, must be valid hex and decode to at least 32 bytes                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `ORCHESTRATOR_NATS_URL`                      | falls back to `NATS_URL`, else none        | Optional                          | NATS server URL that enables the realtime relay to the frontend. When set, the orchestrator also publishes its realtime events (`workflow:status`, `workflow:node_status`, `review.escalated`) to `broadcast.{org_id}`, which the Rust API forwards to browser clients. Without it the orchestrator runs in-process-only and the browser never sees these events. Must be a BACKEND NATS credential (same as the API/jobs publishers): `broadcast.>` publish is denied to per-agent sidecar credentials |
+| `ORCHESTRATOR_NATS_URL`                      | falls back to `NATS_URL`, else none        | Optional                          | NATS server URL that enables the realtime relay to the frontend. When set, the orchestrator also publishes its realtime events (`workflow:status`, `workflow:node_status`, `review.escalated`) to `broadcast.{org_id}`, which the Rust API forwards to browser clients. Without it the orchestrator runs in-process-only and the browser never sees these events. Must be a BACKEND NATS credential (same as the API/jobs publishers): `broadcast.>` publish is denied to per-agent sidecar credentials. NATS is optional: the orchestrator starts and stays ready without it and reconnects by itself, see [Realtime relay availability](#realtime-relay-availability) |
 | `ORCHESTRATOR_MCP_ENDPOINT`                  | `http://localhost:4003/mcp`                | No                                | Rust API MCP endpoint used by workflow activities                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `ORCHESTRATOR_MCP_TOKEN`                     | empty                                      | Required when Temporal is enabled | Shared token for internal MCP calls                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `ORCHESTRATOR_TEMPORAL_ENABLED`              | `false` in code, `true` in default Compose | No                                | Enables live Temporal runtime                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -389,7 +389,8 @@ checklist stays advisory.
 
 ### Orchestration readiness
 
-The orchestrator's public `/health` endpoint reports a `workflowRuntime` field so
+The orchestrator's public `/health` endpoint reports a `workflowRuntime` field (and
+`realtimeRelay`, see [Realtime relay availability](#realtime-relay-availability)) so
 operators can tell the difference between "API up, workflows running" and "API up,
 workflows down":
 
@@ -400,6 +401,47 @@ workflows down":
   `ORCHESTRATOR_TEMPORAL_CONNECT_TIMEOUT_SECS` at boot. The process keeps serving
   read paths instead of crash-looping; workflows are paused until Temporal recovers.
   Fix Temporal (host/namespace are logged at boot), then restart the orchestrator.
+
+### Realtime relay availability
+
+The realtime relay is how browsers see workflow and review events from the
+orchestrator. It needs `ORCHESTRATOR_NATS_URL` (or `NATS_URL`). NATS is
+optional: readiness (`/health/ready`) never depends on it.
+
+- The orchestrator connects to NATS in the background, also when NATS is
+  unreachable at startup, and reconnects by itself after an outage. You do not
+  need to restart the orchestrator. The relay works again at most 8 seconds
+  after NATS is reachable.
+- While the relay is not connected, events are dropped, not queued, and
+  counted. Browsers miss those events.
+- `/health` reports `realtimeRelay`: `connected`, `unavailable`, or `disabled`
+  (no NATS URL set).
+
+What you see in the orchestrator log, once per change:
+
+- `orchestrator realtime NATS relay unavailable` (warning) when NATS was
+  unreachable at startup or the connection was lost.
+- `orchestrator realtime NATS relay connected` (info) when it connects.
+
+Metrics on the orchestrator's `/metrics`:
+
+- `orchestrator_realtime_relay_connected`: 1 while connected, else 0.
+- `orchestrator_realtime_relay_state_changes_total{state="connected"|"unavailable"}`.
+- `orchestrator_realtime_relay_dropped_total{reason="unavailable"|"publish_failed"}`:
+  events not relayed, because the relay was not connected or a publish failed
+  or took longer than 1 second.
+
+Numbers behind the 8-second bound: each connection attempt times out after
+2 seconds. After a loss the first retry is immediate; later retries wait
+0.25 seconds, doubling up to 4 seconds, with random jitter. The bound is one
+attempt that was already failing, one 4-second wait, and one successful
+attempt. A connection that goes silent without closing (a firewall dropping
+packets) is noticed after three unanswered pings sent every 5 seconds, so at
+most 15 seconds, and then reconnects as above. Events published in that window
+can be lost without being counted.
+
+If the relay stays `unavailable`, check NATS itself (`docker compose logs nats`)
+and that the URL carries a backend credential.
 
 ## Internal MCP and Container Runtime Variables
 

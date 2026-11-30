@@ -312,7 +312,8 @@ impl AppState {
         // Single shared Broadcaster — also handed to WorkflowActivities and the
         // review escalation reaper below, so wiring the NATS relay here makes
         // BOTH workflow:* and review.escalated relay to the browser. Graceful:
-        // no NATS_URL (or an unreachable server) → in-process-only.
+        // no NATS_URL → in-process-only; an unreachable server → retried in the
+        // background, events dropped (counted) until it connects.
         let broadcaster = Arc::new(build_broadcaster(config.as_ref()).await);
         let (workflow_components, workflow_runtime) = build_workflow_runtime(
             config.as_ref(),
@@ -376,31 +377,23 @@ fn build_auth_services(config: &Config, pool: Option<&PgPool>) -> anyhow::Result
 }
 
 /// Build the shared realtime `Broadcaster`, wiring the NATS relay when
-/// `config.nats_url` is set and reachable. Graceful degradation: no URL, an
-/// unparseable URL, or a connection failure all fall back to an in-process-only
-/// `Broadcaster` (today's behavior) — the orchestrator must boot in
-/// environments without NATS, so this never errors.
+/// `config.nats_url` is set. Graceful degradation: no URL or an unusable URL
+/// falls back to an in-process-only `Broadcaster` (today's behavior) — the
+/// orchestrator must boot in environments without NATS, so this never errors.
+/// An unreachable server is not a fallback: the relay connects in the
+/// background and reconnects by itself (see `realtime::RelayTimings`).
 ///
-/// `connect_nats` connects with whatever credential is encoded in the URL. The
-/// operator MUST point this at a BACKEND NATS URL (same as the main API/jobs
-/// publishers), not a per-agent sidecar credential: `broadcast.>` publish is
-/// denied to sidecar JWTs by the NATS auth callout.
+/// The URL's credential is used as-is. The operator MUST point this at a
+/// BACKEND NATS URL (same as the main API/jobs publishers), not a per-agent
+/// sidecar credential: `broadcast.>` publish is denied to sidecar JWTs by the
+/// NATS auth callout.
 async fn build_broadcaster(config: &Config) -> Broadcaster {
+    crate::realtime::register_relay_metrics();
     let Some(url) = config.nats_url.as_deref() else {
         tracing::info!("orchestrator realtime NATS relay disabled (no NATS_URL); running in-process-only");
         return Broadcaster::new();
     };
-
-    match agentforge_infra::nats::connect_nats(url).await {
-        Ok(client) => {
-            tracing::info!("orchestrator realtime NATS relay enabled");
-            Broadcaster::with_nats(client)
-        }
-        Err(err) => {
-            tracing::warn!(error = %err, "orchestrator NATS connection failed; realtime relay disabled (in-process-only)");
-            Broadcaster::new()
-        }
-    }
+    Broadcaster::with_nats_url(url).await
 }
 
 fn build_mcp_server(config: &Config) -> Option<Arc<McpServer>> {
@@ -556,5 +549,6 @@ mod tests {
         let broadcaster = build_broadcaster(&config).await;
         // In-process fan-out still works with zero subscribers / no NATS.
         assert_eq!(broadcaster.client_count(), 0);
+        assert_eq!(broadcaster.relay_status(), "disabled");
     }
 }
