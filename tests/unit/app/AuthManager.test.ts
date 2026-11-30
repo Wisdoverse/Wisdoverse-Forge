@@ -266,3 +266,71 @@ describe('AuthManager.fetchMe platform-admin hydration (#881)', () => {
     manager.dispose()
   })
 })
+
+describe('AuthManager.refreshTokens failure handling (#1394)', () => {
+  // The refresh route answers 401 only for a session that is no longer valid.
+  // Anything else (5xx during a database outage, network error, timeout) must
+  // keep the current tokens so a WebSocket-triggered refresh cannot log users out.
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  })
+
+  const refreshCalls = (fetchSpy: ReturnType<typeof vi.fn>) =>
+    fetchSpy.mock.calls.filter(([url]) => String(url).endsWith('/auth/refresh')).length
+  const logoutCalls = (fetchSpy: ReturnType<typeof vi.fn>) =>
+    fetchSpy.mock.calls.filter(([url]) => String(url).endsWith('/auth/logout')).length
+
+  async function refreshWith(fetchSpy: ReturnType<typeof vi.fn>) {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', fetchSpy)
+    const manager = makeAuthedManager()
+    const token = manager.getAccessToken()
+    const result = manager.refreshTokens()
+    await vi.advanceTimersByTimeAsync(2000) // the built-in retry delay
+    const refreshed = await result
+    manager.dispose()
+    return { refreshed, token, manager }
+  }
+
+  it('logs out when the server rejects the session with 401', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue({
+      status: 401,
+      ok: false,
+      json: vi.fn().mockResolvedValue({ ok: false }),
+    })
+    const { refreshed, manager } = await refreshWith(fetchSpy)
+
+    expect(refreshed).toBe(false)
+    expect(manager.getAccessToken()).toBeNull()
+    expect(localStorage.getItem('af:auth:access')).toBeNull()
+    expect(logoutCalls(fetchSpy)).toBe(1)
+    expect(refreshCalls(fetchSpy)).toBe(1)
+  })
+
+  it('keeps the tokens and does not log out on a 500', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue({
+      status: 500,
+      ok: false,
+      json: vi.fn().mockResolvedValue({ ok: false }),
+    })
+    const { refreshed, token, manager } = await refreshWith(fetchSpy)
+
+    expect(refreshed).toBe(false)
+    expect(manager.getAccessToken()).toBe(token)
+    expect(localStorage.getItem('af:auth:access')).toBe(token)
+    expect(logoutCalls(fetchSpy)).toBe(0)
+    expect(refreshCalls(fetchSpy)).toBe(2) // one call, two bounded attempts
+  })
+
+  it('keeps the tokens and does not log out on a network error', async () => {
+    const fetchSpy = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
+    const { refreshed, token, manager } = await refreshWith(fetchSpy)
+
+    expect(refreshed).toBe(false)
+    expect(manager.getAccessToken()).toBe(token)
+    expect(localStorage.getItem('af:auth:access')).toBe(token)
+    expect(logoutCalls(fetchSpy)).toBe(0)
+  })
+})

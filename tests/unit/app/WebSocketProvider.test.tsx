@@ -6,7 +6,7 @@ import { useState, useEffect, type ReactNode } from 'react'
 import { WebSocketProvider } from '@app/providers/WebSocketProvider'
 import { useWebSocket } from '@app/shared/model/websocket.context'
 import { AuthContext } from '@app/shared/model/auth.context'
-import type { AuthManager } from '@app/shared/auth/AuthManager'
+import { AuthManager } from '@app/shared/auth/AuthManager'
 import { CONTROL_FRAME_FIXTURES } from '@app/hooks/wsFrameCoverage'
 
 function controlFixture(name: keyof typeof CONTROL_FRAME_FIXTURES): unknown {
@@ -313,6 +313,49 @@ describe('WebSocketProvider', () => {
     fireTokenChange('narrower-token')
     const latest = MockWebSocket.instances[MockWebSocket.instances.length - 1]
     expect(new URL(latest.url).searchParams.get('token')).toBe('narrower-token')
+  })
+
+  // #1394: a refused upgrade during a database outage (refresh answers 500)
+  // makes one refresh call, keeps the session and does not loop.
+  test('a refused upgrade during an outage refreshes once and does not log out', async () => {
+    vi.useFakeTimers()
+    const b64url = (obj: unknown) =>
+      btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const token = `${b64url({ alg: 'HS256' })}.${b64url({ exp: Math.floor(Date.now() / 1000) + 3600 })}.sig`
+    localStorage.setItem('af:auth:access', token)
+    const fetchSpy = vi.fn().mockResolvedValue({
+      status: 500,
+      ok: false,
+      json: vi.fn().mockResolvedValue({ ok: false }),
+    })
+    vi.stubGlobal('fetch', fetchSpy)
+    const authManager = new AuthManager('http://localhost:4003')
+    const refreshTokens = vi.spyOn(authManager, 'refreshTokens')
+    renderWithAuth(
+      authManager,
+      <WebSocketProvider url="ws://localhost:4003/ws">
+        <StatusDisplay />
+      </WebSocketProvider>
+    )
+
+    // Every upgrade is refused (closed before opening) for ~9 s, inside the
+    // 10 s refresh backoff a failed refresh schedules.
+    act(() => MockWebSocket.instances[0].simulateClose())
+    for (const wait of [3000, 6000]) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(wait)
+      })
+      act(() => MockWebSocket.instances[MockWebSocket.instances.length - 1].simulateClose())
+    }
+
+    expect(refreshTokens).toHaveBeenCalledTimes(1)
+    const urls = fetchSpy.mock.calls.map(([url]) => String(url))
+    expect(urls.filter((url) => url.endsWith('/auth/refresh'))).toHaveLength(2) // two bounded attempts
+    expect(urls.filter((url) => url.endsWith('/auth/logout'))).toHaveLength(0)
+    expect(authManager.getAccessToken()).toBe(token)
+    expect(localStorage.getItem('af:auth:access')).toBe(token)
+    expect(MockWebSocket.instances).toHaveLength(3) // backoff, not a tight loop
+    authManager.dispose()
   })
 
   test('an unchanged token does not rebuild the socket', () => {

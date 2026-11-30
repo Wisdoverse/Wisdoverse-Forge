@@ -38,6 +38,9 @@ export interface LoginResult {
 type AuthChangeCallback = (authenticated: boolean) => void
 type AccessTokenChangeCallback = (accessToken: string | null) => void
 
+/** A hung refresh request counts as a transient failure, not a stuck mutex. */
+const REFRESH_TIMEOUT_MS = 15_000
+
 const STORAGE_KEYS = {
   access: 'af:auth:access',
   user: 'af:auth:user',
@@ -333,13 +336,17 @@ export class AuthManager {
         const res = await fetch(`${this.apiUrl}/auth/refresh`, {
           method: 'POST',
           credentials: 'include',
+          signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
         })
-        const data = await res.json()
-        if (!data.ok) {
-          // Server explicitly rejected the refresh token — session is invalid
+        if (res.status === 401) {
+          // The refresh route answers 401 only when the session is no longer valid.
           this.logout()
           return false
         }
+        // 5xx (e.g. database outage) or an unexpected body: keep the current
+        // tokens and fall through to the retry/backoff below, never log out.
+        const data = res.ok ? await res.json() : null
+        if (!data?.ok) throw new Error(`refresh failed with HTTP ${res.status}`)
         this.accessToken = data.tokens.accessToken
         this.saveToStorage()
         this.scheduleRefresh(data.tokens.expiresIn)
@@ -349,10 +356,10 @@ export class AuthManager {
           await new Promise((r) => setTimeout(r, 2000))
           continue
         }
-        // Network error after retries — don't logout (tokens may still be valid).
-        // Schedule another refresh attempt so recovery is automatic when
-        // connectivity is restored.
-        this.scheduleRefresh(60) // retry in ~60s
+        // Network error, timeout or 5xx after retries — don't logout (tokens may
+        // still be valid). Schedule another refresh attempt so recovery is
+        // automatic when the server is reachable again.
+        this.scheduleRefresh(60) // retries in ~10s (scheduleRefresh's floor)
         return false
       }
     }
