@@ -443,7 +443,10 @@ Metrics on the orchestrator's `/metrics`:
 
 The log lines and metrics follow the live connection state. The orchestrator
 samples it after every connection event and at least every 5 seconds, so they
-catch up within 5 seconds even if the client library dropped an event. The
+catch up within 5 seconds even if the client library dropped an event. When a
+sample does not yet match the event (the library reports a new connection just
+before it marks itself connected), it samples again up to 3 times, 50
+milliseconds apart. The
 gauge always shows the last sample. A log line and a counter step are written
 only when a sample differs from the last recorded state. So the counter counts
 observed transitions; a flap shorter than the sampling interval may go
