@@ -4,9 +4,10 @@ import type { InboundServerMessage } from '@shared/types'
  * Golden-fixture coverage for every frame type the browser decodes (#1327).
  * `satisfies Record<...>` makes a new union member without an entry a compile
  * error; tests/unit/app/useWsDispatch.test.ts checks this table against the
- * files in tests/fixtures/ws-protocol/ and dispatches every fixture.
+ * files in tests/fixtures/ws-protocol/ and dispatches every fixture. Since
+ * #1366 every frame has a fixture, and a new one cannot be registered without.
  */
-export type FrameFixture = { fixture: string } | { noFixture: string }
+export type FrameFixture = { fixture: string }
 
 export const WS_FRAME_FIXTURES = {
   event: { fixture: 'event.json' },
@@ -17,34 +18,13 @@ export const WS_FRAME_FIXTURES = {
   'project_clone:status_update': { fixture: 'project_clone_status_update.json' },
   'orchestration:task_update': { fixture: 'orchestration_task_update.json' },
   'orchestration:participant_update': { fixture: 'orchestration_participant_update.json' },
-  'credential:status_update': {
-    noFixture: 'json! frame in rust/bins/server/src/main.rs publish_cli_credential_notifications',
-  },
-  'context_candidate.created': {
-    noFixture:
-      'json! frame in rust/crates/api/src/domain/context.rs ContextCandidateBroadcast::payload',
-  },
-  'context_candidate.approved': {
-    noFixture:
-      'json! frame in rust/crates/api/src/domain/context.rs ContextCandidateBroadcast::payload',
-  },
-  'context_candidate.rejected': {
-    noFixture:
-      'json! frame in rust/crates/api/src/domain/context.rs ContextCandidateBroadcast::payload',
-  },
-  'workflow:status': {
-    noFixture:
-      'realtime::Event in rust/crates/orchestrator/src/workflow/activities.rs emit_workflow_status',
-  },
-  'workflow:node_status': {
-    noFixture:
-      'realtime::Event in rust/crates/orchestrator/src/workflow/activities.rs emit_node_status',
-  },
-  'review.escalated': {
-    noFixture: 'realtime::Event in rust/crates/orchestrator/src/review_escalation_reaper.rs',
-  },
-  'context_application.recorded': { noFixture: 'no Rust producer exists' },
-  'context_feedback.submitted': { noFixture: 'no Rust producer exists' },
+  'credential:status_update': { fixture: 'credential_status_update.json' },
+  'context_candidate.created': { fixture: 'context_candidate.created.json' },
+  'context_candidate.approved': { fixture: 'context_candidate.approved.json' },
+  'context_candidate.rejected': { fixture: 'context_candidate.rejected.json' },
+  'workflow:status': { fixture: 'workflow_status.json' },
+  'workflow:node_status': { fixture: 'workflow_node_status.json' },
+  'review.escalated': { fixture: 'review.escalated.json' },
 } as const satisfies Record<InboundServerMessage['type'], FrameFixture>
 
 /** Gateway control frames consumed by WebSocketProvider. */

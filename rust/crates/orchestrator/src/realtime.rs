@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use agentforge_core::ws_protocol::ServerMessage;
 use axum::Router;
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
@@ -24,6 +25,20 @@ pub struct Event {
     #[serde(rename = "orgId", default, skip_serializing_if = "String::is_empty")]
     pub org_id: String,
     pub payload: Value,
+}
+
+impl Event {
+    /// Wraps a typed `{type, orgId, payload}` protocol frame, so the tag and
+    /// payload shape come from `ServerMessage` rather than a local literal.
+    pub fn from_frame(frame: &ServerMessage) -> Self {
+        // Serializing a fixed-shape frame cannot fail.
+        let mut value = frame.to_frame_value().expect("ServerMessage serialization is infallible");
+        let text_field = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        let kind = text_field("type");
+        let org_id = text_field("orgId");
+        let payload = value.get_mut("payload").map(Value::take).unwrap_or(Value::Null);
+        Self { kind, org_id, payload }
+    }
 }
 
 struct Client {

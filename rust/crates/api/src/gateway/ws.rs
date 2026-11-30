@@ -768,6 +768,160 @@ mod tests {
         proxy.abort();
     }
 
+    /// Minimal in-process NATS broker for literal subjects: INFO/PING/SUB/PUB,
+    /// delivering a PUB to every subscription whose subject is byte-identical,
+    /// which is NATS matching for wildcard-free subjects. A wildcard SUB panics,
+    /// so this fake cannot quietly stand in for semantics it does not model.
+    async fn start_literal_nats_broker() -> String {
+        type Subscriptions = Arc<std::sync::Mutex<Vec<(String, String, mpsc::UnboundedSender<Vec<u8>>)>>>;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("nats://{}", listener.local_addr().unwrap());
+        let subscriptions: Subscriptions = Arc::default();
+        tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let subscriptions = subscriptions.clone();
+                tokio::spawn(async move {
+                    let (read, mut write) = socket.into_split();
+                    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+                    tokio::spawn(async move {
+                        while let Some(bytes) = out_rx.recv().await {
+                            if write.write_all(&bytes).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                    out_tx.send(b"INFO {\"max_payload\":1048576}\r\n".to_vec()).unwrap();
+                    let mut lines = tokio::io::BufReader::new(read);
+                    let mut line = String::new();
+                    while lines.read_line(&mut line).await.unwrap_or(0) > 0 {
+                        let parts: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+                        line.clear();
+                        match parts.first().map(String::as_str) {
+                            Some("PING") => {
+                                let _ = out_tx.send(b"PONG\r\n".to_vec());
+                            }
+                            Some("SUB") => {
+                                let (subject, sid) = (&parts[1], parts.last().unwrap());
+                                assert!(!subject.contains(['*', '>']), "fake broker models literal subjects only");
+                                subscriptions.lock().unwrap().push((subject.clone(), sid.clone(), out_tx.clone()));
+                            }
+                            Some("PUB") => {
+                                let len: usize = parts.last().unwrap().parse().unwrap();
+                                let mut payload = vec![0u8; len + 2];
+                                tokio::io::AsyncReadExt::read_exact(&mut lines, &mut payload).await.unwrap();
+                                payload.truncate(len);
+                                for (subject, sid, tx) in subscriptions.lock().unwrap().iter() {
+                                    if *subject == parts[1] {
+                                        let mut frame = format!("MSG {subject} {sid} {len}\r\n").into_bytes();
+                                        frame.extend_from_slice(&payload);
+                                        frame.extend_from_slice(b"\r\n");
+                                        let _ = tx.send(frame);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    async fn ready_relay(url: &str, scope: &TenantScope) -> mpsc::Receiver<String> {
+        let (tx, mut rx) = mpsc::channel(16);
+        let outbound = OutboundTx { tx, close: Arc::new(tokio::sync::Notify::new()) };
+        let client = async_nats::connect(url).await.unwrap();
+        tokio::spawn(relay_nats(Some(client), subscription_subjects(scope), outbound));
+        assert_eq!(next_relay_frame(&mut rx).await, realtime_ready_frame());
+        rx
+    }
+
+    fn session_scope(org: Uuid, user: Uuid, workspace: Uuid) -> TenantScope {
+        TenantScope::with_axes(
+            OrgId::from(org),
+            UserId::from(user),
+            Some(WorkspaceId::from(workspace)),
+            Some(TeamId::from(Uuid::new_v4())),
+            Some(ProjectId::from(Uuid::new_v4())),
+        )
+    }
+
+    /// Asserts a session's next frame is a sentinel published after everything
+    /// else on its organization root, i.e. no earlier frame reached it.
+    async fn assert_received_nothing(
+        publisher: &async_nats::Client,
+        org: Uuid,
+        session: &mut mpsc::Receiver<String>,
+        label: &str,
+    ) {
+        let sentinel = format!("sentinel-{label}");
+        publisher.publish(format!("broadcast.{org}"), sentinel.clone().into()).await.unwrap();
+        assert_eq!(next_relay_frame(session).await, sentinel, "{label} received a frame meant for someone else");
+    }
+
+    /// #1366: a context candidate event reaches every session that can read the
+    /// candidate queue over REST (same organization, same active workspace) and
+    /// no session of another workspace or another organization.
+    #[tokio::test]
+    async fn context_candidate_events_reach_only_their_workspace_readers() {
+        use crate::domain::context::{ContextCandidateBroadcast, ContextCandidateBroadcastEvent};
+
+        let url = start_literal_nats_broker().await;
+        let (org_a, org_b, workspace, other_workspace) =
+            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let owner = Uuid::new_v4();
+        let mut owner_session = ready_relay(&url, &session_scope(org_a, owner, workspace)).await;
+        let mut reader = ready_relay(&url, &session_scope(org_a, Uuid::new_v4(), workspace)).await;
+        let mut other_workspace_member =
+            ready_relay(&url, &session_scope(org_a, Uuid::new_v4(), other_workspace)).await;
+        // Same user and workspace ids as the owner, but another organization.
+        let mut other_org = ready_relay(&url, &session_scope(org_b, owner, workspace)).await;
+        let publisher = async_nats::connect(&url).await.unwrap();
+
+        let broadcast = ContextCandidateBroadcast::new(
+            ContextCandidateBroadcastEvent::Created,
+            Uuid::new_v4(),
+            "memory",
+            "pending",
+            workspace,
+            chrono::Utc::now(),
+        );
+        let frame = broadcast.payload().to_string();
+        publisher.publish(broadcast.subject(org_a), frame.clone().into()).await.unwrap();
+
+        assert_eq!(next_relay_frame(&mut owner_session).await, frame, "the proposing owner missed the event");
+        assert_eq!(next_relay_frame(&mut reader).await, frame, "a second reader of the workspace missed the event");
+        assert_received_nothing(&publisher, org_a, &mut other_workspace_member, "other-workspace member").await;
+        assert_received_nothing(&publisher, org_b, &mut other_org, "other-organization session").await;
+    }
+
+    /// #1366: a revoked-credential frame reaches its owner's sessions and no
+    /// other member of the same organization.
+    #[tokio::test]
+    async fn credential_status_reaches_only_its_owner() {
+        use crate::domain::cli_auth_proxy::RevokedCliCredential;
+
+        let url = start_literal_nats_broker().await;
+        let (org, workspace, owner) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut owner_session = ready_relay(&url, &session_scope(org, owner, workspace)).await;
+        let mut member = ready_relay(&url, &session_scope(org, Uuid::new_v4(), workspace)).await;
+        let publisher = async_nats::connect(&url).await.unwrap();
+
+        let credential = RevokedCliCredential {
+            user_id: owner,
+            cli_tool: "codex".to_string(),
+            reason: "invalid_grant".to_string(),
+            revoked_at: chrono::Utc::now(),
+        };
+        let frame = credential.status_update_frame(Uuid::new_v4()).to_frame_string().unwrap();
+        publisher.publish(credential.status_update_subject(org), frame.clone().into()).await.unwrap();
+
+        assert_eq!(next_relay_frame(&mut owner_session).await, frame, "the credential owner missed the frame");
+        assert_received_nothing(&publisher, org, &mut member, "other member").await;
+    }
+
     #[test]
     fn ws_query_deserializes() {
         let query: WsQuery = serde_json::from_str(r#"{"token":"eyJhbGciOiJIUzI1NiJ9.test.sig"}"#).unwrap();

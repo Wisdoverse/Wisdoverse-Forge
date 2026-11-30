@@ -49,6 +49,19 @@ use super::runtime::WorkflowRuntime;
 use super::store::Store;
 
 pub const TASK_QUEUE: &str = "orchestrator-workflows";
+
+const TEMPORAL_WORKFLOW_ID_PREFIX: &str = "orchestrator-";
+
+/// The Temporal workflow id an orchestrator workflow runs under.
+pub(crate) fn temporal_workflow_id(workflow_id: &str) -> String {
+    format!("{TEMPORAL_WORKFLOW_ID_PREFIX}{workflow_id}")
+}
+
+/// The platform workflow id behind a Temporal workflow id built by
+/// [`temporal_workflow_id`].
+pub(crate) fn platform_workflow_id(temporal_workflow_id: &str) -> Option<&str> {
+    temporal_workflow_id.strip_prefix(TEMPORAL_WORKFLOW_ID_PREFIX).filter(|id| !id.is_empty())
+}
 pub const SIGNAL_HUMAN_REVIEW: &str = "human-review-decision";
 pub const ORCHESTRATOR_WORKFLOW_NAME: &str = "OrchestratorWorkflow";
 
@@ -273,7 +286,7 @@ impl WorkflowRuntime for TemporalWorkflowRuntime {
         nodes: &[WorkflowNode],
         layers: &[Vec<String>],
     ) -> WorkflowApiResult<()> {
-        let temporal_workflow_id = format!("orchestrator-{}", workflow.id);
+        let temporal_workflow_id = temporal_workflow_id(&workflow.id);
         // Recorded so a later "not found" can be proven to come from this same
         // Temporal (#1352). Unknown stays NULL: such rows are never reconciled
         // without the operator acknowledgment.
@@ -638,6 +651,7 @@ fn execute_node(
                             node_name: node.name.clone(),
                             config: node.config.clone(),
                             org_id: workflow_input.org_id.clone(),
+                            workflow_id: workflow_input.workflow_id.clone(),
                         },
                         standard_activity_options(),
                     )
@@ -657,6 +671,7 @@ fn execute_node(
                             config: node.config.clone(),
                             dep_results,
                             org_id: workflow_input.org_id.clone(),
+                            workflow_id: workflow_input.workflow_id.clone(),
                         },
                         standard_activity_options(),
                     )
@@ -677,6 +692,7 @@ fn execute_node(
                         config: node.config.clone(),
                         timeout_secs,
                         org_id: workflow_input.org_id.clone(),
+                        workflow_id: workflow_input.workflow_id.clone(),
                     },
                     human_review_activity_options(Duration::from_secs(timeout_secs)),
                 );

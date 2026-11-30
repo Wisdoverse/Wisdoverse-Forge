@@ -158,8 +158,7 @@ export function ApprovalQueueView() {
   const { subscribe } = useWebSocket()
   const { recoveryVersion } = useRealtimeDelivery()
   const pendingCandidateCount = useContextStore((s) => s.pendingCandidateCount)
-  const setPendingCandidateCount = useContextStore((s) => s.setPendingCandidateCount)
-  const decrementPendingCandidateCount = useContextStore((s) => s.decrementPendingCandidateCount)
+  const refreshPendingCandidateCount = useContextStore((s) => s.refreshPendingCandidateCount)
   const [stateFilter, setStateFilter] = useState<StateFilter>('pending')
   const [kindFilter, setKindFilter] = useState<KindFilter>('all')
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>('all')
@@ -175,24 +174,23 @@ export function ApprovalQueueView() {
     setLoading(true)
     setError(null)
     try {
-      const [queue, pending] = await Promise.all([
+      const [queue] = await Promise.all([
         orchestrationApi.listContextCandidates({
           state: stateFilter,
           itemKind: kindFilter,
           scopeKind: scopeFilter,
           limit: 100,
         }),
-        orchestrationApi.listContextCandidates({ state: 'pending', limit: 200 }),
+        refreshPendingCandidateCount(),
       ])
       if (loadRequest.current !== request) return
       setCandidates(queue)
-      setPendingCandidateCount(pending.length)
     } catch (err) {
       if (loadRequest.current === request) setError(approvalQueueErrorMessage('loadQueue', err))
     } finally {
       if (loadRequest.current === request) setLoading(false)
     }
-  }, [kindFilter, scopeFilter, setPendingCandidateCount, stateFilter])
+  }, [kindFilter, refreshPendingCandidateCount, scopeFilter, stateFilter])
 
   useEffect(() => {
     void loadCandidates()
@@ -236,9 +234,13 @@ export function ApprovalQueueView() {
               candidate.id === candidateId ? { ...candidate, state } : candidate
             )
       )
-      decrementPendingCandidateCount()
+      // One authoritative re-read: the realtime event for this decision may
+      // land before or after this response, and neither may subtract again.
+      refreshPendingCandidateCount().catch(() => {
+        // The badge keeps its last count; the realtime event re-reads it.
+      })
     },
-    [decrementPendingCandidateCount, stateFilter]
+    [refreshPendingCandidateCount, stateFilter]
   )
 
   async function submitApprove(candidate: ContextCandidateSummary, form: ApprovalFormState) {

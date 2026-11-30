@@ -21,6 +21,7 @@ export interface WorkflowStatusEvent {
 export interface WorkflowNodeStatusEvent {
   type: 'workflow:node_status'
   payload: {
+    workflowId: string
     nodeId: string
     nodeName: string
     status: string
@@ -94,15 +95,14 @@ function applyWorkflowNodeStatus(
   payload: Record<string, unknown> | null,
   options: OrchestrationHandlerOptions
 ) {
-  // node_status events carry a nodeId scoped to its parent workflow. The relay
-  // payload does not always include the workflowId, so fall back to a stable
-  // grouping key when absent rather than dropping the update.
+  // A node id is scoped to its parent workflow, so nodes are grouped by the
+  // workflowId the orchestrator sends (#1366); without it there is no group.
   const nodeId = stringField(payload?.nodeId ?? payload?.node_id)
-  if (!nodeId) {
-    logMalformed('workflow:node_status missing nodeId', options)
+  const workflowId = stringField(payload?.workflowId ?? payload?.workflow_id)
+  if (!nodeId || !workflowId) {
+    logMalformed('workflow:node_status missing nodeId or workflowId', options)
     return
   }
-  const workflowId = stringField(payload?.workflowId ?? payload?.workflow_id) ?? 'unknown'
   const nodeName = stringField(payload?.nodeName ?? payload?.node_name) ?? nodeId
   const status = stringField(payload?.status) ?? 'unknown'
   const detail = stringField(payload?.detail)

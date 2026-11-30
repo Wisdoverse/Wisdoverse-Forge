@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use agentforge_core::ws_protocol::{ServerMessage, WorkflowNodeStatusPayload, WorkflowStatusPayload};
 use anyhow::anyhow;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,11 +37,20 @@ impl WorkflowActivities {
         ctx: ActivityContext,
         input: ExecuteAgentTaskInput,
     ) -> Result<ExecuteAgentTaskOutput, ActivityError> {
+        let mut input = input;
+        input.workflow_id = node_workflow_id(std::mem::take(&mut input.workflow_id), &ctx);
         self.log_node_status_err(
             &input.node_id,
             self.store.update_node_status(&input.node_id, NodeStatus::Running, None, None).await,
         );
-        self.emit_node_status(&input.org_id, &input.node_id, &input.node_name, NodeStatus::Running, None);
+        self.emit_node_status(
+            &input.org_id,
+            &input.workflow_id,
+            &input.node_id,
+            &input.node_name,
+            NodeStatus::Running,
+            None,
+        );
 
         let project_id = config_string(input.config.as_ref(), "projectId").unwrap_or_default();
         let cli_tool = config_string(input.config.as_ref(), "cliTool").unwrap_or_else(|| "claude".to_string());
@@ -67,6 +77,7 @@ impl WorkflowActivities {
                 );
                 self.emit_node_status(
                     &input.org_id,
+                    &input.workflow_id,
                     &input.node_id,
                     &input.node_name,
                     NodeStatus::Failed,
@@ -84,7 +95,14 @@ impl WorkflowActivities {
                 &input.node_id,
                 self.store.update_node_status(&input.node_id, NodeStatus::Failed, Some(err_msg.clone()), None).await,
             );
-            self.emit_node_status(&input.org_id, &input.node_id, &input.node_name, NodeStatus::Failed, Some(&err_msg));
+            self.emit_node_status(
+                &input.org_id,
+                &input.workflow_id,
+                &input.node_id,
+                &input.node_name,
+                NodeStatus::Failed,
+                Some(&err_msg),
+            );
             return Err(anyhow!(err_msg).into());
         }
 
@@ -124,6 +142,7 @@ impl WorkflowActivities {
                 );
                 self.emit_node_status(
                     &input.org_id,
+                    &input.workflow_id,
                     &input.node_id,
                     &input.node_name,
                     NodeStatus::Failed,
@@ -141,6 +160,7 @@ impl WorkflowActivities {
                 tracing::warn!(node_id = %input.node_id, elapsed_secs, deadline_secs, "agent task running — 50% of max duration elapsed");
                 self.emit_node_status(
                     &input.org_id,
+                    &input.workflow_id,
                     &input.node_id,
                     &input.node_name,
                     NodeStatus::Running,
@@ -152,6 +172,7 @@ impl WorkflowActivities {
                 tracing::warn!(node_id = %input.node_id, elapsed_secs, deadline_secs, "agent task running — 90% of max duration elapsed");
                 self.emit_node_status(
                     &input.org_id,
+                    &input.workflow_id,
                     &input.node_id,
                     &input.node_name,
                     NodeStatus::Running,
@@ -178,6 +199,7 @@ impl WorkflowActivities {
                         );
                         self.emit_node_status(
                             &input.org_id,
+                            &input.workflow_id,
                             &input.node_id,
                             &input.node_name,
                             NodeStatus::Failed,
@@ -201,7 +223,14 @@ impl WorkflowActivities {
                             .update_node_status(&input.node_id, NodeStatus::Completed, None, Some(output.clone()))
                             .await,
                     );
-                    self.emit_node_status(&input.org_id, &input.node_id, &input.node_name, NodeStatus::Completed, None);
+                    self.emit_node_status(
+                        &input.org_id,
+                        &input.workflow_id,
+                        &input.node_id,
+                        &input.node_name,
+                        NodeStatus::Completed,
+                        None,
+                    );
                     return Ok(ExecuteAgentTaskOutput {
                         session_id: session.session_id().to_string(),
                         status: status.status,
@@ -217,6 +246,7 @@ impl WorkflowActivities {
                     );
                     self.emit_node_status(
                         &input.org_id,
+                        &input.workflow_id,
                         &input.node_id,
                         &input.node_name,
                         NodeStatus::Failed,
@@ -247,11 +277,20 @@ impl WorkflowActivities {
         ctx: ActivityContext,
         input: HumanReviewInput,
     ) -> Result<HumanReviewOutput, ActivityError> {
+        let mut input = input;
+        input.workflow_id = node_workflow_id(std::mem::take(&mut input.workflow_id), &ctx);
         self.log_node_status_err(
             &input.node_id,
             self.store.update_node_status(&input.node_id, NodeStatus::Running, None, None).await,
         );
-        self.emit_node_status(&input.org_id, &input.node_id, &input.node_name, NodeStatus::Running, None);
+        self.emit_node_status(
+            &input.org_id,
+            &input.workflow_id,
+            &input.node_id,
+            &input.node_name,
+            NodeStatus::Running,
+            None,
+        );
 
         let started_at = tokio::time::Instant::now();
         // Defensive floor: callers derive the deadline via `human_review_timeout_secs`
@@ -280,8 +319,7 @@ impl WorkflowActivities {
                             deadline_secs,
                             "human review pending — 50% of deadline elapsed"
                         );
-                        self.emit_node_status(
-                            &input.org_id,
+                        self.emit_node_status(&input.org_id, &input.workflow_id,
                             &input.node_id,
                             &input.node_name,
                             NodeStatus::Running,
@@ -297,8 +335,7 @@ impl WorkflowActivities {
                             deadline_secs,
                             "human review pending — 90% of deadline elapsed"
                         );
-                        self.emit_node_status(
-                            &input.org_id,
+                        self.emit_node_status(&input.org_id, &input.workflow_id,
                             &input.node_id,
                             &input.node_name,
                             NodeStatus::Running,
@@ -313,14 +350,23 @@ impl WorkflowActivities {
     #[activity(name = "EvaluateGate")]
     pub async fn evaluate_gate(
         self: Arc<Self>,
-        _ctx: ActivityContext,
+        ctx: ActivityContext,
         input: GateInput,
     ) -> Result<GateOutput, ActivityError> {
+        let mut input = input;
+        input.workflow_id = node_workflow_id(std::mem::take(&mut input.workflow_id), &ctx);
         self.log_node_status_err(
             &input.node_id,
             self.store.update_node_status(&input.node_id, NodeStatus::Running, None, None).await,
         );
-        self.emit_node_status(&input.org_id, &input.node_id, &input.node_name, NodeStatus::Running, None);
+        self.emit_node_status(
+            &input.org_id,
+            &input.workflow_id,
+            &input.node_id,
+            &input.node_name,
+            NodeStatus::Running,
+            None,
+        );
 
         let condition = config_string(input.config.as_ref(), "condition");
         let evaluation = evaluate_gate_condition(condition.as_deref(), &input.dep_results);
@@ -333,7 +379,14 @@ impl WorkflowActivities {
                 &input.node_id,
                 self.store.update_node_status(&input.node_id, NodeStatus::Completed, None, Some(output.clone())).await,
             );
-            self.emit_node_status(&input.org_id, &input.node_id, &input.node_name, NodeStatus::Completed, None);
+            self.emit_node_status(
+                &input.org_id,
+                &input.workflow_id,
+                &input.node_id,
+                &input.node_name,
+                NodeStatus::Completed,
+                None,
+            );
             return Ok(GateOutput { passed: true, reason: evaluation.reason });
         }
 
@@ -346,6 +399,7 @@ impl WorkflowActivities {
             );
             self.emit_node_status(
                 &input.org_id,
+                &input.workflow_id,
                 &input.node_id,
                 &input.node_name,
                 NodeStatus::Failed,
@@ -362,6 +416,7 @@ impl WorkflowActivities {
         );
         self.emit_node_status(
             &input.org_id,
+            &input.workflow_id,
             &input.node_id,
             &input.node_name,
             NodeStatus::Failed,
@@ -457,6 +512,21 @@ fn warn_no_identity(input: &FinalizeWorkflowStatusInput) {
     );
 }
 
+/// The platform workflow id for a node activity. Inputs scheduled before #1366
+/// lack it; the Temporal execution that scheduled the activity names it (as
+/// #1352 recovers an old finalizer's run from its scheduling run).
+fn node_workflow_id(input_workflow_id: String, ctx: &ActivityContext) -> String {
+    let scheduling = ctx.info().workflow_execution.as_ref().map(|execution| execution.workflow_id().to_string());
+    resolve_node_workflow_id(input_workflow_id, scheduling.as_deref())
+}
+
+fn resolve_node_workflow_id(input_workflow_id: String, scheduling_temporal_id: Option<&str>) -> String {
+    if !input_workflow_id.is_empty() {
+        return input_workflow_id;
+    }
+    scheduling_temporal_id.and_then(super::temporal::platform_workflow_id).map(str::to_string).unwrap_or_default()
+}
+
 impl WorkflowActivities {
     fn log_node_status_err(&self, node_id: &str, result: super::errors::Result<()>) {
         if let Err(err) = result {
@@ -464,31 +534,38 @@ impl WorkflowActivities {
         }
     }
 
-    fn emit_node_status(&self, org_id: &str, node_id: &str, node_name: &str, status: NodeStatus, detail: Option<&str>) {
+    fn emit_node_status(
+        &self,
+        org_id: &str,
+        workflow_id: &str,
+        node_id: &str,
+        node_name: &str,
+        status: NodeStatus,
+        detail: Option<&str>,
+    ) {
         if let Some(b) = &self.broadcaster {
-            b.broadcast(Event {
-                kind: "workflow:node_status".to_string(),
+            b.broadcast(Event::from_frame(&ServerMessage::WorkflowNodeStatus {
                 org_id: org_id.to_string(),
-                payload: json!({
-                    "nodeId": node_id,
-                    "nodeName": node_name,
-                    "status": status,
-                    "detail": detail,
-                }),
-            });
+                payload: WorkflowNodeStatusPayload {
+                    workflow_id: workflow_id.to_string(),
+                    node_id: node_id.to_string(),
+                    node_name: node_name.to_string(),
+                    status: status.as_str().to_string(),
+                    detail: detail.map(str::to_string),
+                },
+            }));
         }
     }
 
     fn emit_workflow_status(&self, org_id: &str, workflow_id: &str, status: WorkflowStatus) {
         if let Some(b) = &self.broadcaster {
-            b.broadcast(Event {
-                kind: "workflow:status".to_string(),
+            b.broadcast(Event::from_frame(&ServerMessage::WorkflowStatus {
                 org_id: org_id.to_string(),
-                payload: json!({
-                    "workflowId": workflow_id,
-                    "status": status,
-                }),
-            });
+                payload: WorkflowStatusPayload {
+                    workflow_id: workflow_id.to_string(),
+                    status: status.as_str().to_string(),
+                },
+            }));
         }
     }
 }
@@ -500,6 +577,10 @@ pub struct ExecuteAgentTaskInput {
     pub node_name: String,
     pub config: Option<Value>,
     pub org_id: String,
+    /// The platform workflow id, carried on `workflow:node_status`. Absent in
+    /// inputs scheduled before #1366.
+    #[serde(default)]
+    pub workflow_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -517,6 +598,10 @@ pub struct HumanReviewInput {
     pub config: Option<Value>,
     pub timeout_secs: u64,
     pub org_id: String,
+    /// The platform workflow id, carried on `workflow:node_status`. Absent in
+    /// inputs scheduled before #1366.
+    #[serde(default)]
+    pub workflow_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -535,6 +620,10 @@ pub struct GateInput {
     pub config: Option<Value>,
     pub dep_results: HashMap<String, NodeStatus>,
     pub org_id: String,
+    /// The platform workflow id, carried on `workflow:node_status`. Absent in
+    /// inputs scheduled before #1366.
+    #[serde(default)]
+    pub workflow_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -710,8 +799,8 @@ mod tests {
     fn emit_node_status_none_broadcaster_no_panic() {
         let activities = make_activities(None);
         // Must not panic when broadcaster is None.
-        activities.emit_node_status("org-1", "node-1", "Node A", NodeStatus::Running, None);
-        activities.emit_node_status("org-1", "node-1", "Node A", NodeStatus::Failed, Some("err"));
+        activities.emit_node_status("org-1", "wf-1", "node-1", "Node A", NodeStatus::Running, None);
+        activities.emit_node_status("org-1", "wf-1", "node-1", "Node A", NodeStatus::Failed, Some("err"));
     }
 
     #[test]
@@ -720,7 +809,7 @@ mod tests {
         let (_client_id, mut rx) = broadcaster.subscribe("org-1");
         let activities = make_activities(Some(broadcaster));
 
-        activities.emit_node_status("org-1", "node-42", "My Node", NodeStatus::Completed, None);
+        activities.emit_node_status("org-1", "wf-1", "node-42", "My Node", NodeStatus::Completed, None);
 
         let event = rx.try_recv().expect("expected an event on the channel");
         assert_eq!(event.kind, "workflow:node_status");
@@ -728,6 +817,67 @@ mod tests {
         assert_eq!(event.payload["nodeId"], "node-42");
         assert_eq!(event.payload["nodeName"], "My Node");
         assert_eq!(event.payload["status"], "completed");
+        assert_eq!(event.payload["workflowId"], "wf-1");
+    }
+
+    /// A node activity scheduled before #1366 has no `workflowId` in its input;
+    /// the scheduling execution's Temporal id supplies it, so the frame carries it.
+    #[test]
+    fn old_format_node_input_recovers_workflow_id_from_scheduling_execution() {
+        let old: ExecuteAgentTaskInput =
+            serde_json::from_value(json!({"nodeId": "node-1", "nodeName": "Build", "config": null, "orgId": "org-1"}))
+                .unwrap();
+        assert_eq!(old.workflow_id, "");
+        let workflow_id =
+            resolve_node_workflow_id(old.workflow_id, Some(&super::super::temporal::temporal_workflow_id("wf-7")));
+        assert_eq!(workflow_id, "wf-7");
+
+        let broadcaster = Arc::new(Broadcaster::new());
+        let (_client_id, mut rx) = broadcaster.subscribe("org-1");
+        make_activities(Some(broadcaster)).emit_node_status(
+            "org-1",
+            &workflow_id,
+            &old.node_id,
+            &old.node_name,
+            NodeStatus::Running,
+            None,
+        );
+        assert_eq!(rx.try_recv().expect("node status frame").payload["workflowId"], "wf-7");
+
+        // A current input keeps its own id; an unknown execution leaves it empty.
+        assert_eq!(resolve_node_workflow_id("wf-1".into(), Some("orchestrator-wf-2")), "wf-1");
+        assert_eq!(resolve_node_workflow_id(String::new(), Some("other-wf")), "");
+        assert_eq!(resolve_node_workflow_id(String::new(), None), "");
+    }
+
+    /// The relayed orchestrator frames are exactly the golden fixtures the
+    /// browser decoder is tested against.
+    #[test]
+    fn emitted_workflow_frames_equal_golden_fixtures() {
+        const ORG: &str = "00000000-0000-0000-0000-000000000051";
+        const WORKFLOW: &str = "00000000-0000-0000-0000-000000000052";
+        let broadcaster = Arc::new(Broadcaster::new());
+        let (_client_id, mut rx) = broadcaster.subscribe(ORG);
+        let activities = make_activities(Some(broadcaster));
+
+        activities.emit_node_status(
+            ORG,
+            WORKFLOW,
+            "00000000-0000-0000-0000-000000000053",
+            "Run tests",
+            NodeStatus::Failed,
+            Some("dependency failed"),
+        );
+        activities.emit_workflow_status(ORG, WORKFLOW, WorkflowStatus::Failed);
+
+        for fixture in [
+            include_str!("../../../../../tests/fixtures/ws-protocol/workflow_node_status.json"),
+            include_str!("../../../../../tests/fixtures/ws-protocol/workflow_status.json"),
+        ] {
+            let event = rx.try_recv().expect("expected a relayed workflow frame");
+            let fixture: Value = serde_json::from_str(fixture).unwrap();
+            assert_eq!(serde_json::to_value(&event).unwrap(), fixture);
+        }
     }
 
     #[test]
@@ -736,7 +886,7 @@ mod tests {
         let (_client_id, mut rx) = broadcaster.subscribe("org-1");
         let activities = make_activities(Some(broadcaster));
 
-        activities.emit_node_status("org-1", "node-1", "Gate", NodeStatus::Failed, Some("dep failed"));
+        activities.emit_node_status("org-1", "wf-1", "node-1", "Gate", NodeStatus::Failed, Some("dep failed"));
 
         let event = rx.try_recv().expect("expected an event");
         assert_eq!(event.payload["detail"], "dep failed");
@@ -748,7 +898,7 @@ mod tests {
         let (_client_id, mut rx_other) = broadcaster.subscribe("org-other");
         let activities = make_activities(Some(broadcaster));
 
-        activities.emit_node_status("org-1", "node-1", "Node", NodeStatus::Running, None);
+        activities.emit_node_status("org-1", "wf-1", "node-1", "Node", NodeStatus::Running, None);
 
         assert!(rx_other.try_recv().is_err(), "event should not be delivered to a different org");
     }

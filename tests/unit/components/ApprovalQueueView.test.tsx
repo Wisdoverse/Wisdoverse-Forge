@@ -253,4 +253,56 @@ describe('ApprovalQueueView', () => {
 
     expect(await screen.findByText('Realtime skill candidate')).toBeDefined()
   })
+
+  // #1366: a decision and its own realtime event both re-read the count from the
+  // server, so the badge ends at the server value whichever response lands first.
+  test.each(['event arrives first', 'response arrives first'] as const)(
+    'counts a rejection once when the %s',
+    async (order) => {
+      const second = candidate({
+        id: 'candidate-2',
+        proposed_preview: { title: 'Second memory', content_preview: 'Still pending.' },
+      })
+      let serverQueue = [candidate(), second]
+      listContextCandidatesMock.mockImplementation(() => Promise.resolve(serverQueue))
+      const response = Promise.withResolvers<unknown>()
+      rejectContextCandidateMock.mockReturnValue(response.promise)
+
+      render(<ApprovalQueueView />)
+      await screen.findByText('Prod deploy memory')
+      expect(useContextStore.getState().pendingCandidateCount).toBe(2)
+
+      await userEvent.setup().click(screen.getByTestId('context-reject-candidate-1'))
+      await userEvent.setup().click(screen.getByTestId('context-reject-submit'))
+      await waitFor(() => expect(rejectContextCandidateMock).toHaveBeenCalled())
+      serverQueue = [second]
+
+      const deliverEvent = async () => {
+        await act(async () => {
+          for (const handler of wsHandlers) {
+            handler({ type: 'context_candidate.rejected', candidateId: 'candidate-1' })
+          }
+        })
+        await waitFor(() => expect(useContextStore.getState().pendingCandidateCount).toBe(1))
+      }
+      const deliverResponse = async () => {
+        await act(async () => {
+          response.resolve({ candidate: { ...candidate(), state: 'rejected' } })
+          await response.promise
+        })
+        await waitFor(() => expect(screen.queryByText('Prod deploy memory')).toBeNull())
+      }
+
+      if (order === 'event arrives first') {
+        await deliverEvent()
+        await deliverResponse()
+      } else {
+        await deliverResponse()
+        await deliverEvent()
+      }
+
+      expect(useContextStore.getState().pendingCandidateCount).toBe(1)
+      expect(screen.getByText('1 item to check')).toBeDefined()
+    }
+  )
 })

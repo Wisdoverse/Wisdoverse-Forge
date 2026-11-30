@@ -155,8 +155,6 @@ test.describe('Approval queue', () => {
         candidateId: 'candidate-realtime',
         itemKind: 'skill',
         state: 'pending',
-        scopeKind: 'team',
-        scopeId: 'team-1',
         timestamp: '2026-01-01T00:00:00+00:00',
       })
     })

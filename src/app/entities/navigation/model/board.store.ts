@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { TaskContextCounts, TaskSummary } from '@app/shared/api/orchestration'
+import type { TaskSummary } from '@app/shared/api/orchestration'
 import type { ColumnId, ViewMode, GroupBy } from '@app/shared/model/board.types'
 
 interface BoardState {
@@ -21,16 +21,6 @@ interface BoardState {
   upsertTask: (task: TaskSummary) => void
   /** Realtime update: the selected group's tasks, or a task already cached (e.g. an open task detail). */
   applyTaskUpdate: (task: TaskSummary) => void
-  updateTaskContextCounts: (
-    taskId: string,
-    contextCounts: TaskContextCounts,
-    options?: { groupId?: string }
-  ) => void
-  incrementTaskContextCounts: (
-    taskId: string,
-    itemKind: 'memory' | 'skill',
-    options?: { groupId?: string }
-  ) => void
   setViewMode: (mode: ViewMode) => void
   setGroupBy: (group: GroupBy) => void
   setSelectedGroupId: (id: string | null) => void
@@ -178,48 +168,6 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     const known = currentTasks(columns).some((item) => item.id === task.id)
     if (known || (selectedGroupId && task.groupId === selectedGroupId)) upsertTask(task)
   },
-  updateTaskContextCounts: (taskId, contextCounts, options) => {
-    const { columns, selectedGroupId } = get()
-    if (selectedGroupId && options?.groupId && options.groupId !== selectedGroupId) return
-
-    let found = false
-    const newColumns = { ...columns }
-    for (const col of Object.keys(newColumns) as ColumnId[]) {
-      newColumns[col] = newColumns[col].map((task) => {
-        if (task.id !== taskId) return task
-        found = true
-        return { ...task, contextCounts: normalizeContextCounts(contextCounts) }
-      })
-    }
-
-    if (found) set({ columns: newColumns })
-  },
-  incrementTaskContextCounts: (taskId, itemKind, options) => {
-    const { columns, selectedGroupId } = get()
-    if (selectedGroupId && options?.groupId && options.groupId !== selectedGroupId) return
-
-    let found = false
-    const newColumns = { ...columns }
-    for (const col of Object.keys(newColumns) as ColumnId[]) {
-      newColumns[col] = newColumns[col].map((task) => {
-        if (task.id !== taskId) return task
-        found = true
-        const current = normalizeContextCounts(task.contextCounts)
-        const appliedMemories = current.appliedMemories + (itemKind === 'memory' ? 1 : 0)
-        const appliedSkills = current.appliedSkills + (itemKind === 'skill' ? 1 : 0)
-        return {
-          ...task,
-          contextCounts: {
-            appliedMemories,
-            appliedSkills,
-            total: appliedMemories + appliedSkills,
-          },
-        }
-      })
-    }
-
-    if (found) set({ columns: newColumns })
-  },
   setViewMode: (viewMode) => set({ viewMode }),
   setGroupBy: (groupBy) => set({ groupBy }),
   setSelectedGroupId: (selectedGroupId) =>
@@ -231,18 +179,3 @@ export const useBoardStore = create<BoardState>((set, get) => ({
   setError: (error) => set({ error }),
   reset: () => set(initialState),
 }))
-
-function normalizeContextCounts(counts?: Partial<TaskContextCounts> | null): TaskContextCounts {
-  const appliedMemories = nonNegativeCount(counts?.appliedMemories)
-  const appliedSkills = nonNegativeCount(counts?.appliedSkills)
-  return {
-    appliedMemories,
-    appliedSkills,
-    total: nonNegativeCount(counts?.total ?? appliedMemories + appliedSkills),
-  }
-}
-
-function nonNegativeCount(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return 0
-  return Math.max(0, Math.trunc(value))
-}

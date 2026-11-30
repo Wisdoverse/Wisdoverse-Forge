@@ -1,5 +1,6 @@
 //! CLI auth proxy response shapes.
 
+use agentforge_core::ws_protocol::{CredentialStatus, CredentialStatusPayload, ServerMessage};
 use agentforge_core::{AppResult, ErrorKind};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -69,6 +70,32 @@ pub struct RevokedCliCredential {
     pub cli_tool: String,
     pub reason: String,
     pub revoked_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl RevokedCliCredential {
+    /// The owner's own user subject in `org_id`: only the owner's sessions in
+    /// that organization subscribe to it, so other members never see the frame.
+    pub fn status_update_subject(&self, org_id: Uuid) -> String {
+        crate::domain::gateway::user_broadcast_subject(org_id, self.user_id)
+    }
+
+    /// The `credential:status_update` frame telling the owner's organizations
+    /// that this credential expired.
+    pub fn status_update_frame(&self, event_id: Uuid) -> ServerMessage {
+        ServerMessage::CredentialStatusUpdate {
+            payload: CredentialStatusPayload {
+                action: "credential.revoked".to_string(),
+                event_id,
+                credential: CredentialStatus {
+                    owner_user_id: self.user_id,
+                    cli_tool: self.cli_tool.clone(),
+                    status: "expired".to_string(),
+                    reason: self.reason.clone(),
+                    revoked_at: self.revoked_at.to_rfc3339(),
+                },
+            },
+        }
+    }
 }
 
 /// Aggregate result of one `refresh_stale` sweep. Logged by the worker loop.
@@ -466,6 +493,22 @@ mod tests {
     use secrecy::SecretString;
 
     use super::*;
+
+    #[test]
+    fn revoked_credential_frame_equals_golden_fixture() {
+        let credential = RevokedCliCredential {
+            user_id: Uuid::parse_str("00000000-0000-0000-0000-000000000031").unwrap(),
+            cli_tool: "claude".to_string(),
+            reason: "invalid_grant".to_string(),
+            revoked_at: Utc.with_ymd_and_hms(2026, 5, 18, 4, 0, 0).unwrap(),
+        };
+        let event_id = Uuid::parse_str("00000000-0000-0000-0000-000000000032").unwrap();
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/ws-protocol/credential_status_update.json"
+        ))
+        .unwrap();
+        assert_eq!(credential.status_update_frame(event_id).to_frame_value().unwrap(), fixture);
+    }
 
     #[test]
     fn token_file_map_owns_auth_json_shape() {

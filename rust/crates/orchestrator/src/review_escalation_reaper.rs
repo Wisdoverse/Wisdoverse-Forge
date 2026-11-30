@@ -28,8 +28,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
-use serde_json::json;
+use agentforge_core::ws_protocol::{ReviewEscalatedPayload, ServerMessage};
+use chrono::{DateTime, SecondsFormat, Utc};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -204,16 +204,7 @@ impl ReviewEscalationReaperWorker {
             // arm here is unreachable in practice but kept total rather than panic.
             let overdue_secs = review.due_at.map(|due| (now - due).num_seconds().max(0));
 
-            self.broadcaster.broadcast(Event {
-                kind: "review.escalated".into(),
-                org_id: review.org_id.clone(),
-                payload: json!({
-                    "reviewId": review.id,
-                    "taskId": review.task_id,
-                    "dueAt": review.due_at,
-                    "overdueSecs": overdue_secs,
-                }),
-            });
+            self.broadcaster.broadcast(escalation_event(review, overdue_secs));
 
             if let Some(store) = &self.audit_store {
                 let mut log = AuditLog {
@@ -246,9 +237,38 @@ impl ReviewEscalationReaperWorker {
     }
 }
 
+/// The `review.escalated` frame for one escalated review. `dueAt` keeps the
+/// RFC3339 form chrono's serde used before the frame was typed.
+fn escalation_event(review: &EscalatedReview, overdue_secs: Option<i64>) -> Event {
+    Event::from_frame(&ServerMessage::ReviewEscalated {
+        org_id: review.org_id.clone(),
+        payload: ReviewEscalatedPayload {
+            review_id: review.id,
+            task_id: review.task_id,
+            due_at: review.due_at.map(|due| due.to_rfc3339_opts(SecondsFormat::AutoSi, true)),
+            overdue_secs,
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::REAP_OVERDUE_REVIEWS_SQL;
+    use super::{EscalatedReview, REAP_OVERDUE_REVIEWS_SQL, escalation_event};
+    use chrono::{TimeZone, Utc};
+    use uuid::Uuid;
+
+    #[test]
+    fn escalation_event_equals_golden_fixture() {
+        let review = EscalatedReview {
+            id: Uuid::parse_str("00000000-0000-0000-0000-000000000061").unwrap(),
+            org_id: "00000000-0000-0000-0000-000000000051".to_string(),
+            task_id: Uuid::parse_str("00000000-0000-0000-0000-000000000062").unwrap(),
+            due_at: Some(Utc.with_ymd_and_hms(2026, 5, 18, 4, 0, 0).unwrap()),
+        };
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/ws-protocol/review.escalated.json")).unwrap();
+        assert_eq!(serde_json::to_value(escalation_event(&review, Some(3600))).unwrap(), fixture);
+    }
 
     /// Pin the SQL scope predicates so a future "simplification" that widens the
     /// WHERE clause (escalating terminal/approved rows), drops the TOCTOU
