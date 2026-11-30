@@ -85,10 +85,7 @@ export function dispatchWsMessage(data: unknown): WsDispatchOutcome {
       const task = msg.payload.task
       notifyTaskOwner(task)
 
-      const selectedGroupId = useBoardStore.getState().selectedGroupId
-      if (selectedGroupId && task.groupId === selectedGroupId) {
-        useBoardStore.getState().upsertTask(task)
-      }
+      useBoardStore.getState().applyTaskUpdate(task)
       return 'handled'
     }
 
