@@ -749,7 +749,8 @@ mod tests {
         use crate::domain::dependency_error::test_support::{capture_logs, dependency_error_with_secret};
         let (stripe_error, host, secret) = dependency_error_with_secret();
 
-        let cases: [(&str, fn(&str) -> ErrorKind); 6] = [
+        type Helper = fn(&str) -> ErrorKind;
+        let cases: [(&str, Helper); 6] = [
             ("request", |e| BillingStripeGatewayPolicy::api_request_failed(e)),
             ("read", |e| BillingStripeGatewayPolicy::api_response_read_failed(e)),
             ("decode", |e| BillingStripeGatewayPolicy::api_response_decode_failed(e)),

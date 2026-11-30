@@ -47,7 +47,11 @@ pub(crate) mod test_support {
             .with_writer(BufWriter(buf.clone()))
             .with_ansi(false)
             .finish();
-        let value = tracing::subscriber::with_default(subscriber, f);
+        let value = tracing::subscriber::with_default(subscriber, || {
+            // A parallel test may have cached the callsite as disabled before this subscriber existed.
+            tracing::callsite::rebuild_interest_cache();
+            f()
+        });
         let logs = String::from_utf8(buf.lock().expect("buf lock").clone()).expect("utf8 logs");
         (value, logs)
     }
