@@ -361,13 +361,19 @@ mod tests {
 
     #[tokio::test]
     async fn rate_limit_is_429_with_bounded_retry_after() {
+        let in_one_hour: &'static str = Box::leak(
+            httpdate::fmt_http_date(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
+                .into_boxed_str(),
+        );
         for (raw, expected) in [
             (None, None),
             (Some("30"), Some("30")),
             (Some("0"), Some("1")),
             (Some("86400"), Some("300")),
             (Some("123456789012345678901234567890"), Some("300")),
-            (Some("Wed, 21 Oct 2015 07:28:00 GMT"), None),
+            (Some(in_one_hour), Some("300")),
+            (Some("Wed, 21 Oct 2015 07:28:00 GMT"), None), // expired date
+            (Some("-1"), None),
         ] {
             let (status, retry_after, body) = provider_outcome(429, raw).await;
             assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "retry-after {raw:?}");

@@ -27,6 +27,7 @@ async-trait.workspace = true
 thiserror.workspace = true
 tower.workspace = true
 hex.workspace = true
+httpdate.workspace = true
 jsonwebtoken.workspace = true
 rand.workspace = true
 futures.workspace = true
