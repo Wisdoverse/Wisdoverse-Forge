@@ -1,5 +1,5 @@
 use agentforge_orchestrator::{AppState, Config};
-use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{EnvFilter, filter::LevelFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -129,12 +129,16 @@ async fn shutdown_signal() {
     }
 }
 
-/// `ORCHESTRATOR_LOG_LEVEL`, with async-nats at WARN unless the operator names it: the crate
-/// logs every connection event and failed attempt at INFO itself (async-nats 0.53.0
-/// `lib.rs:1111`, `connector.rs:1025`), and the realtime relay writes one line per change.
+/// `ORCHESTRATOR_LOG_LEVEL`, with async-nats lowered to WARN when the global level is more
+/// verbose than that and the operator did not name `async_nats`: the crate logs every
+/// connection event and failed attempt at INFO itself (async-nats 0.53.0 `lib.rs:1111`,
+/// `connector.rs:1025`), and the realtime relay writes one line per change. A stricter global
+/// level (`error`, `off`) is left alone.
 fn log_filter(level: &str) -> EnvFilter {
     let filter = EnvFilter::new(level);
-    if level.contains("async_nats") {
+    // The last bare level in the list is the global one; none means EnvFilter's ERROR default.
+    let global = level.split(',').rev().find_map(|directive| directive.trim().parse::<LevelFilter>().ok());
+    if level.contains("async_nats") || global.is_none_or(|global| global <= LevelFilter::WARN) {
         return filter;
     }
     filter.add_directive("async_nats=warn".parse().expect("static directive"))
@@ -145,11 +149,12 @@ mod tests {
     use super::*;
     use tracing::Level;
 
-    /// (async-nats INFO, async-nats WARN, orchestrator INFO) enabled under `level`.
-    fn enabled(level: &str) -> (bool, bool, bool) {
+    /// (async-nats DEBUG, async-nats INFO, async-nats WARN, orchestrator INFO) enabled under `level`.
+    fn enabled(level: &str) -> (bool, bool, bool, bool) {
         let subscriber = tracing_subscriber::registry().with(log_filter(level));
         tracing::subscriber::with_default(subscriber, || {
             (
+                tracing::enabled!(target: "async_nats::connector", Level::DEBUG),
                 tracing::enabled!(target: "async_nats::connector", Level::INFO),
                 tracing::enabled!(target: "async_nats", Level::WARN),
                 tracing::enabled!(target: "agentforge_orchestrator::realtime", Level::INFO),
@@ -158,9 +163,11 @@ mod tests {
     }
 
     #[test]
-    fn async_nats_info_lines_are_filtered_unless_named() {
-        assert_eq!(enabled("info"), (false, true, true));
-        assert_eq!(enabled("debug"), (false, true, true));
-        assert_eq!(enabled("info,async_nats=info"), (true, true, true));
+    fn async_nats_is_lowered_only_below_a_verbose_global_level() {
+        assert_eq!(enabled("off"), (false, false, false, false), "off stays off");
+        assert_eq!(enabled("error"), (false, false, false, false), "error is not widened to warn");
+        assert_eq!(enabled("info"), (false, false, true, true));
+        assert_eq!(enabled("debug"), (false, false, true, true));
+        assert_eq!(enabled("info,async_nats=debug"), (true, true, true, true), "an explicit rule wins");
     }
 }

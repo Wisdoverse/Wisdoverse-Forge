@@ -425,9 +425,11 @@ What you see in the orchestrator log, once per change:
   unreachable at startup or the connection was lost.
 - `orchestrator realtime NATS relay connected` (info) when it connects.
 
-The NATS client library's own lines (one per connection attempt) are hidden
-below warnings. To see them, add `async_nats=info` to the log level, for
-example `ORCHESTRATOR_LOG_LEVEL=info,async_nats=info`. The default Compose file
+With the log level at `info`, `debug` or `trace`, the NATS client library's
+own lines (one per connection attempt) are hidden below warnings. A stricter
+level such as `error` or `off` is kept as it is. To see the library's lines,
+name it in the log level, for example
+`ORCHESTRATOR_LOG_LEVEL=info,async_nats=info`. The default Compose file
 sets `ORCHESTRATOR_LOG_LEVEL` from `LOG_LEVEL`, which the API also reads; the
 `async_nats` rule applies to the orchestrator only.
 
@@ -440,9 +442,12 @@ Metrics on the orchestrator's `/metrics`:
   or took longer than 1 second.
 
 The log lines and metrics follow the live connection state. The orchestrator
-checks it after every connection event and at least every 5 seconds, so they
-catch up even if the client library dropped an event. A loss and reconnect
-between two checks is still recorded, once each.
+samples it after every connection event and at least every 5 seconds, so they
+catch up within 5 seconds even if the client library dropped an event. The
+gauge always shows the last sample. A log line and a counter step are written
+only when a sample differs from the last recorded state. So the counter counts
+observed transitions; a flap shorter than the sampling interval may go
+uncounted.
 
 Numbers behind the 8-second bound: one connection attempt to one address
 times out after 2 seconds. After a loss the first retry is immediate; later
@@ -450,8 +455,11 @@ retries wait 0.25 seconds, doubling up to 4 seconds, with random jitter. The
 bound is one attempt that was already failing, one 4-second wait, and one
 successful attempt. Each attempt tries every address the host name resolves
 to, with 2 seconds each, so every extra address adds 4 seconds to the bound.
-With TLS an attempt can wait 2 more seconds for the server's second greeting,
-which also adds 4 seconds. Resolving the host name is not covered by these
+With TLS each address can wait 2 more seconds for the server's second
+greeting, so TLS doubles the time per address. In general the bound is
+2 × (addresses × 2 seconds, × 2 with TLS) + 4 seconds: 8 seconds for one
+address, 12 seconds for two addresses or for one address with TLS, and
+20 seconds for two addresses with TLS. Resolving the host name is not covered by these
 timeouts. With a NATS cluster the client also tries the other servers it
 learned from the cluster, one attempt each.
 

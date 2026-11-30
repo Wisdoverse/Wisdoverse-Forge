@@ -54,7 +54,8 @@ const RELAY_DROPPED: &str = "orchestrator_realtime_relay_dropped_total";
 struct RelayTimings {
     /// One TCP connect plus handshake to one resolved address (crate default 5 s). The crate
     /// resolves DNS outside it and applies it per address (`connector.rs:978-1004`); with TLS
-    /// it may wait once more for an INFO after the first PONG (`connector.rs:1471-1509`).
+    /// each address may wait once more for an INFO after the first PONG, inside the same
+    /// per-address loop (`connector.rs:996-1004`, `:1492`).
     connect_timeout: Duration,
     /// Delay before the second retry; doubles per failed attempt up to `backoff_max`.
     backoff_min: Duration,
@@ -63,8 +64,8 @@ struct RelayTimings {
     ping_interval: Duration,
     /// Everything one publish may take.
     publish_timeout: Duration,
-    /// How often the recorded state is compared with the live one, in case the client's
-    /// event channel (128 slots, full = dropped, `lib.rs:1048`) lost a change.
+    /// Longest gap between two samples of the live state, in case the client's event channel
+    /// (128 slots, full = dropped, `lib.rs:1048`) lost the event that would have woken one.
     reconcile_interval: Duration,
 }
 
@@ -82,11 +83,12 @@ impl RelayTimings {
     /// connection is known to be gone, for one configured server whose name resolves to
     /// `addresses` addresses, DNS resolution not included: an attempt that started just
     /// before may still fail, then one backoff wait, then an attempt that succeeds. Each
-    /// attempt tries every address with its own timeout, plus one more wait with TLS.
+    /// attempt tries every address with its own timeout, and with TLS each address may wait
+    /// one more timeout for the INFO after the first PONG.
     #[cfg(test)]
     fn recovery_bound(&self, addresses: u32, tls: bool) -> Duration {
-        let attempt = self.connect_timeout * (addresses + u32::from(tls));
-        attempt * 2 + self.backoff_max
+        let per_address = self.connect_timeout * (1 + u32::from(tls));
+        per_address * addresses * 2 + self.backoff_max
     }
 
     /// Longest time for a connection that stops answering without closing to be dropped.
@@ -154,11 +156,18 @@ fn is_connected(client: &async_nats::Client) -> bool {
     client.connection_state() == async_nats::connection::State::Connected
 }
 
-/// Records one change of the relay state: counter and gauge first, so they never wait on
-/// the log writer, then one line.
-fn record_relay_change(connected: bool, error: Option<&str>) {
-    metrics::counter!(RELAY_STATE_CHANGES, "state" => if connected { "connected" } else { "unavailable" }).increment(1);
+/// One sample of the live connection state. The gauge always takes the sampled state; the
+/// counter and the log line move only when it differs from the last recorded one (counter
+/// first, so it never waits on the log writer). So the counter counts observed transitions;
+/// a flap shorter than the sampling interval may go uncounted.
+fn observe_relay_state(recorded: &mut u8, connected: bool, error: Option<&str>) {
     metrics::gauge!(RELAY_CONNECTED).set(if connected { 1.0 } else { 0.0 });
+    let sampled = if connected { CONNECTED } else { UNAVAILABLE };
+    if sampled == *recorded {
+        return;
+    }
+    *recorded = sampled;
+    metrics::counter!(RELAY_STATE_CHANGES, "state" => if connected { "connected" } else { "unavailable" }).increment(1);
     if connected {
         tracing::info!("orchestrator realtime NATS relay connected");
     } else {
@@ -169,54 +178,19 @@ fn record_relay_change(connected: bool, error: Option<&str>) {
     }
 }
 
-/// The only writer of the relay's state-change line, counter and gauge. Woken by every
-/// connection event and at least every `reconcile_interval`, it reads the live state rather
-/// than trusting events, so a lost or late event cannot make the record wrong or count a
-/// change twice. Connections are counted by the client itself (`Statistics::connects`,
-/// counted before the client is marked connected, `connector.rs:1031-1033`), so a loss and
-/// reconnect that happened between two wakes are still recorded, once each.
+/// The only writer of the relay's state-change line, counter and gauge. It samples the live
+/// connection state on every client connection event and at least every
+/// `reconcile_interval`, so a lost or late event delays the record by at most one interval.
 async fn relay_monitor(state: Arc<RelayState>, client: async_nats::Client, reconcile_interval: Duration) {
     let mut recorded = UNKNOWN;
-    // Connections already recorded as "connected".
-    let mut counted = 0;
     loop {
         // Waits first: right after startup the first connection attempt is still running.
         tokio::select! {
             () = tokio::time::sleep(reconcile_interval) => {}
             () = state.wake.notified() => {}
         }
-        let mut live = is_connected(&client);
-        let mut connects = client.statistics().connects.load(Ordering::SeqCst);
-        if !live && connects > counted {
-            // A connection counted but not yet marked connected; look once more.
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            live = is_connected(&client);
-            connects = client.statistics().connects.load(Ordering::SeqCst);
-        }
         let error = state.last_error.lock().unwrap_or_else(|p| p.into_inner()).take();
-        if !live {
-            if recorded != UNAVAILABLE {
-                recorded = UNAVAILABLE;
-                record_relay_change(false, error.as_deref());
-            }
-            continue;
-        }
-        // Read after the state, so the current connection is included.
-        let new = connects.saturating_sub(counted);
-        if new == 0 && recorded == CONNECTED {
-            continue;
-        }
-        // The connection recorded as connected was lost, and so was every new one but the last.
-        if recorded == CONNECTED {
-            record_relay_change(false, None);
-        }
-        for _ in 1..new {
-            record_relay_change(true, None);
-            record_relay_change(false, None);
-        }
-        record_relay_change(true, None);
-        recorded = CONNECTED;
-        counted = connects;
+        observe_relay_state(&mut recorded, is_connected(&client), error.as_deref());
     }
 }
 
@@ -225,7 +199,7 @@ pub fn register_relay_metrics() {
     metrics::describe_gauge!(RELAY_CONNECTED, "1 while the realtime NATS relay is connected, else 0.");
     metrics::describe_counter!(
         RELAY_STATE_CHANGES,
-        "Realtime NATS relay state changes, by state (connected/unavailable)."
+        "Observed realtime NATS relay state changes, by state (connected/unavailable); the state is sampled on every connection event and at least every 5 s, so a flap shorter than the sampling interval may go uncounted."
     );
     metrics::describe_counter!(
         RELAY_DROPPED,
@@ -892,11 +866,12 @@ mod tests {
     fn default_bounds_match_the_documentation() {
         let t = RelayTimings::DEFAULT;
         // An attempt that just failed, one capped wait, one successful attempt; each attempt
-        // tries every resolved address with its own timeout, plus one more wait with TLS.
+        // tries every resolved address with its own timeout, doubled per address with TLS.
         assert_eq!(t.recovery_bound(1, false), t.connect_timeout * 2 + t.backoff_max);
         assert_eq!(t.recovery_bound(1, false), DOCUMENTED_RECOVERY_BOUND, "update the documented number");
         assert_eq!(t.recovery_bound(2, false), Duration::from_secs(12), "each extra address adds 4 s");
-        assert_eq!(t.recovery_bound(1, true), Duration::from_secs(12), "TLS adds 4 s");
+        assert_eq!(t.recovery_bound(1, true), Duration::from_secs(12), "TLS adds 4 s per address");
+        assert_eq!(t.recovery_bound(2, true), Duration::from_secs(20), "TLS time is spent per address");
         assert_eq!(t.ping_interval, Duration::from_secs(5));
         assert_eq!(t.silent_detection_bound(), DOCUMENTED_SILENT_DETECTION, "update the documented number");
         assert_eq!(t.reconcile_interval, Duration::from_secs(5));
@@ -967,8 +942,27 @@ mod tests {
             assert!(silenced.elapsed() < limit, "silent connection not replaced within {limit:?}");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        expect_lines(&logs, 2, 1).await;
+        // No line count here: the reconnect is immediate, so the monitor may never sample the
+        // gap (observed transitions only, see `observe_relay_state`).
         expect_delivered(&broadcaster, &fake, 7).await;
+    }
+
+    #[test]
+    fn the_monitor_records_a_transition_only_when_the_sampled_state_changes() {
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let (logs, _guard) = Logs::capture();
+        let mut recorded = UNKNOWN;
+        metrics::with_local_recorder(&recorder, || {
+            for connected in [false, false, true, true, true, false, false, false] {
+                observe_relay_state(&mut recorded, connected, None);
+            }
+        });
+        let metrics = take_metrics(&snapshotter);
+        assert_eq!(metrics[&format!("{RELAY_STATE_CHANGES}{{state=connected}}")], 1.0);
+        assert_eq!(metrics[&format!("{RELAY_STATE_CHANGES}{{state=unavailable}}")], 2.0);
+        assert_eq!(metrics[&format!("{RELAY_CONNECTED}{{}}")], 0.0, "the gauge is the last sample");
+        assert_eq!((logs.count(CONNECTED_LINE), logs.count(UNAVAILABLE_LINE)), (1, 2));
     }
 
     #[tokio::test]
@@ -988,6 +982,13 @@ mod tests {
 
         fake.stop().await;
         wait_status(&broadcaster, "unavailable", SLACK).await;
+        let lost = Instant::now();
+        // Within one sampling interval, without any event.
+        while logs.count(UNAVAILABLE_LINE) == 0 {
+            let limit = timings.reconcile_interval + Duration::from_millis(300);
+            assert!(lost.elapsed() < limit, "no sample within {limit:?}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         expect_lines(&logs, 1, 1).await;
         let metrics = take_metrics(&snapshotter);
         assert_eq!(metrics[&format!("{RELAY_STATE_CHANGES}{{state=connected}}")], 1.0);
