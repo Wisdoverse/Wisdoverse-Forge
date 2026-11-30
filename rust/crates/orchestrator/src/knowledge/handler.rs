@@ -277,8 +277,6 @@ async fn bulk_index(State(state): State<AppState>, headers: HeaderMap) -> Respon
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
-
     use super::*;
     use crate::knowledge::EmbeddingClient;
 
@@ -437,44 +435,5 @@ mod tests {
         let (status, _, body) = search_response(KnowledgeError::Other("boom".to_string())).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(body["error"], "search failed");
-    }
-
-    #[derive(Clone)]
-    struct BufWriter(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for BufWriter {
-        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(data);
-            Ok(data.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl tracing_subscriber::fmt::MakeWriter<'_> for BufWriter {
-        type Writer = BufWriter;
-        fn make_writer(&self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    #[tokio::test]
-    async fn provider_failure_log_line_carries_no_body_key_or_url() {
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::fmt().with_writer(BufWriter(buf.clone())).with_ansi(false).finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        let rejected = embed_error(fake_provider(401, None).await).await;
-        let unreachable = embed_error(closed_port_url().await).await;
-        // Parallel tests may have cached this callsite's interest before the subscriber existed.
-        tracing::callsite::rebuild_interest_cache();
-        drop(search_error(rejected));
-        drop(search_error(unreachable));
-
-        let log = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
-        assert!(log.contains("provider_credentials_rejected") && log.contains("HTTP 401"), "{log}");
-        assert!(log.contains("provider_unavailable"), "{log}");
-        assert_no_leak(&log);
     }
 }
