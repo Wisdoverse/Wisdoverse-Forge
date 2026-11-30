@@ -42,6 +42,11 @@ pnpm-debug.log*
 .env.production
 .env.staging
 .env.test
+# Nested env files too (docker/.env holds the deploy secrets); keep the committed examples.
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.example.*
 
 # Data and uploads
 data
