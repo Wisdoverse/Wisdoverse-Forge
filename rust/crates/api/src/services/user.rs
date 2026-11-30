@@ -56,8 +56,9 @@ pub struct UserService {
 }
 
 impl UserService {
-    /// Revalidate durable account, session and organization authority for a
-    /// long-lived connection; the gateway enforces its bounded query timeout.
+    /// Revalidate durable account, session and organization authority, plus
+    /// every selected workspace/team/project axis (#1394), for a long-lived
+    /// connection; the gateway enforces its bounded query timeout.
     pub(crate) async fn websocket_session_valid(
         &self,
         scope: &TenantScope,
@@ -70,7 +71,8 @@ impl UserService {
         let membership = self.repo.find_membership_role(scope.user_id(), scope.org_id().as_uuid()).await?;
         Ok(
             matches!(floor, Some(value) if !agentforge_auth::session_token_revoked(claims.iat, value.map(|v| v.timestamp())))
-                && membership.as_deref() == Some(claims.role.as_str()),
+                && membership.as_deref() == Some(claims.role.as_str())
+                && self.repo.session_axes_readable(scope).await?,
         )
     }
 

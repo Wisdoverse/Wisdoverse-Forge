@@ -191,7 +191,7 @@ async fn handle_ws(socket: WebSocket, state: AppState, scope: TenantScope, claim
     tokio::select! {
     biased;
     _ = tokio::time::sleep_until(deadline) => {},
-    _ = monitor_websocket_authorization(&state, &scope, &claims) => {},
+    _ = monitor_websocket_authorization(&state, &scope, &claims, WS_AUTH_INTERVAL) => {},
     _ = async {
     loop {
         tokio::select! {
@@ -255,8 +255,16 @@ async fn websocket_session_valid(state: &AppState, scope: &TenantScope, claims: 
     )
 }
 
-async fn monitor_websocket_authorization(state: &AppState, scope: &TenantScope, claims: &agentforge_auth::Claims) {
-    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + WS_AUTH_INTERVAL, WS_AUTH_INTERVAL);
+/// Returns when authority or any subscribed scope axis is lost; the caller then
+/// drops the whole connection (no per-subject unsubscribe) and the browser
+/// reconnects through the upgrade-time check with its current token.
+async fn monitor_websocket_authorization(
+    state: &AppState,
+    scope: &TenantScope,
+    claims: &agentforge_auth::Claims,
+    interval: Duration,
+) {
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
     loop {
         tick.tick().await;
         if !websocket_session_valid(state, scope, claims).await {
@@ -658,6 +666,7 @@ async fn resize_container_tty(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::PgPool;
     use tokio::io::AsyncBufReadExt;
     use tokio::net::{TcpListener, TcpStream};
 
@@ -920,6 +929,192 @@ mod tests {
 
         assert_eq!(next_relay_frame(&mut owner_session).await, frame, "the credential owner missed the frame");
         assert_received_nothing(&publisher, org, &mut member, "other member").await;
+    }
+
+    /// Short stand-in for `WS_AUTH_INTERVAL` so the #1394 tests run fast.
+    const TEST_AUTH_INTERVAL: Duration = Duration::from_millis(100);
+
+    /// A realtime session over real PostgreSQL and the literal broker, wired as
+    /// `handle_ws` wires it: checked before subscribing, relay in a `JoinSet`,
+    /// and the authorization monitor running beside it.
+    struct AxisSession {
+        org: Uuid,
+        user: Uuid,
+        workspace: Uuid,
+        team: Uuid,
+        project: Uuid,
+        relay: JoinSet<()>,
+        rx: mpsc::Receiver<String>,
+        monitor: JoinHandle<()>,
+        publisher: async_nats::Client,
+    }
+
+    impl AxisSession {
+        fn team_subject(&self) -> String {
+            format!("broadcast.{}.scope.team.{}", self.org, self.team)
+        }
+
+        fn project_subject(&self) -> String {
+            format!("broadcast.{}.scope.project.{}", self.org, self.project)
+        }
+
+        fn workspace_subject(&self) -> String {
+            crate::domain::gateway::workspace_broadcast_subject(self.org, self.workspace)
+        }
+
+        async fn assert_delivers(&mut self, subject: String, label: &str) {
+            self.publisher.publish(subject, label.to_string().into()).await.unwrap();
+            assert_eq!(next_relay_frame(&mut self.rx).await, label, "a live session missed a {label} event");
+        }
+
+        /// The monitor ends within one check, the session is torn down as
+        /// `handle_ws` does, and a later event on `subject` never arrives.
+        async fn assert_closed_within_one_check(mut self, subject: String) {
+            tokio::time::timeout(TEST_AUTH_INTERVAL + WS_AUTH_TIMEOUT, self.monitor)
+                .await
+                .expect("the session outlived one authorization check after losing a scope axis")
+                .unwrap();
+            drop(self.relay);
+            self.publisher.publish(subject, "after-revocation".into()).await.unwrap();
+            self.publisher.flush().await.unwrap();
+            let next = tokio::time::timeout(Duration::from_secs(15), self.rx.recv()).await.unwrap();
+            assert_eq!(next, None, "a session that lost a scope axis received a further event");
+        }
+    }
+
+    async fn insert(pool: &PgPool, sql: &str, ids: &[Uuid]) {
+        let mut query = sqlx::query(sql);
+        for id in ids {
+            query = query.bind(id);
+        }
+        query.execute(pool).await.unwrap_or_else(|_| panic!("seed failed: {sql}"));
+    }
+
+    /// Seeds a member who belongs to the session's team and reads the session's
+    /// project only through project membership (the project sits in a team the
+    /// member is not in), then opens a realtime session over all three axes.
+    async fn open_axis_session(pool: PgPool) -> AxisSession {
+        let [org, user, workspace, team, project_team, project] = std::array::from_fn(|_| Uuid::new_v4());
+        insert(&pool, "INSERT INTO organizations (id, name, slug) VALUES ($1, 'Org', $1::text)", &[org]).await;
+        insert(&pool, "INSERT INTO workspaces (id, organization_id, name) VALUES ($1, $2, 'Main')", &[workspace, org])
+            .await;
+        insert(&pool, "INSERT INTO users (id, email) VALUES ($1, $1::text || '@example.com')", &[user]).await;
+        insert(
+            &pool,
+            "INSERT INTO organization_members (organization_id, user_id, role) VALUES ($1, $2, 'member')",
+            &[org, user],
+        )
+        .await;
+        for id in [team, project_team] {
+            insert(
+                &pool,
+                "INSERT INTO teams (id, organization_id, name, slug) VALUES ($1, $2, 'T', $1::text)",
+                &[id, org],
+            )
+            .await;
+        }
+        insert(&pool, "INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, 'maintainer')", &[team, user])
+            .await;
+        insert(
+            &pool,
+            "INSERT INTO projects (id, organization_id, workspace_id, team_id, name, slug)
+             VALUES ($1, $2, $3, $4, 'P', $1::text)",
+            &[project, org, workspace, project_team],
+        )
+        .await;
+        insert(
+            &pool,
+            "INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'maintainer')",
+            &[project, user],
+        )
+        .await;
+
+        let state = crate::test_support::app_state_with_mock_provider(pool, "mock", "ok").await;
+        let token = crate::test_support::mint_test_jwt_with_axes(
+            org,
+            user,
+            "member",
+            Some(workspace),
+            Some(team),
+            Some(project),
+        );
+        let claims = state.jwt.verify_token(&token).unwrap();
+        let scope =
+            crate::test_support::tenant_scope_for_ids_with_axes(org, user, Some(workspace), Some(team), Some(project));
+        assert!(websocket_session_valid(&state, &scope, &claims).await, "the pre-subscribe check rejected valid axes");
+
+        let url = start_literal_nats_broker().await;
+        let (tx, mut rx) = mpsc::channel(16);
+        let outbound = OutboundTx { tx, close: Arc::new(tokio::sync::Notify::new()) };
+        let mut relay = JoinSet::new();
+        relay.spawn(relay_nats(
+            Some(async_nats::connect(&url).await.unwrap()),
+            subscription_subjects(&scope),
+            outbound,
+        ));
+        assert_eq!(next_relay_frame(&mut rx).await, realtime_ready_frame());
+        let monitor = tokio::spawn(async move {
+            monitor_websocket_authorization(&state, &scope, &claims, TEST_AUTH_INTERVAL).await;
+        });
+        let publisher = async_nats::connect(&url).await.unwrap();
+        let mut session = AxisSession { org, user, workspace, team, project, relay, rx, monitor, publisher };
+        for (subject, label) in [
+            (session.team_subject(), "team"),
+            (session.project_subject(), "project"),
+            (session.workspace_subject(), "workspace"),
+        ] {
+            session.assert_delivers(subject, label).await;
+        }
+        session
+    }
+
+    /// #1394: a session whose axes all stay valid survives repeated checks.
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn session_with_valid_axes_keeps_receiving_scope_events(pool: PgPool) {
+        let mut session = open_axis_session(pool).await;
+        tokio::time::sleep(TEST_AUTH_INTERVAL * 5).await;
+        assert!(!session.monitor.is_finished(), "a session with valid axes was closed");
+        for (subject, label) in [
+            (session.team_subject(), "team"),
+            (session.project_subject(), "project"),
+            (session.workspace_subject(), "workspace"),
+        ] {
+            session.assert_delivers(subject, label).await;
+        }
+        session.monitor.abort();
+    }
+
+    /// #1394: removing the member from the session's team closes the session.
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn session_closes_when_member_is_removed_from_team(pool: PgPool) {
+        let session = open_axis_session(pool.clone()).await;
+        insert(&pool, "DELETE FROM team_members WHERE team_id = $1 AND user_id = $2", &[session.team, session.user])
+            .await;
+        let subject = session.team_subject();
+        session.assert_closed_within_one_check(subject).await;
+    }
+
+    /// #1394: removing the member from the session's project closes the session.
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn session_closes_when_member_is_removed_from_project(pool: PgPool) {
+        let session = open_axis_session(pool.clone()).await;
+        insert(
+            &pool,
+            "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2",
+            &[session.project, session.user],
+        )
+        .await;
+        let subject = session.project_subject();
+        session.assert_closed_within_one_check(subject).await;
+    }
+
+    /// #1394: deleting the session's workspace closes the session.
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn session_closes_when_workspace_is_deleted(pool: PgPool) {
+        let session = open_axis_session(pool.clone()).await;
+        insert(&pool, "UPDATE workspaces SET deleted_at = NOW() WHERE id = $1", &[session.workspace]).await;
+        let subject = session.workspace_subject();
+        session.assert_closed_within_one_check(subject).await;
     }
 
     #[test]

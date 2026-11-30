@@ -83,6 +83,20 @@ The trust boundaries this document covers:
   invalid.
 - The `Origin` header is validated against the configured CORS allow-list.
   Arbitrary origins are refused.
+- A session subscribes to realtime events for the organization, the user and
+  every workspace, team and project selected in its token. Before it
+  subscribes, and every 25 seconds while it is open, the gateway checks that
+  the account and session are still valid, the organization membership and
+  role are unchanged, the workspace still exists in the organization, the user
+  is still a member of the team, and the user can still read the project (the
+  same rules as a context switch). If any check fails, the gateway closes the
+  whole connection; the browser reconnects and must pass the same check again.
+- Exposure window: a user removed from a team or project, or whose workspace
+  was deleted, can receive that scope's events until the next check: at most
+  one 25-second interval plus the check itself, which is bounded by a 5-second
+  timeout (a check that times out also closes the connection).
+- Cost per open session: three indexed point queries every 25 seconds (session
+  floor, organization role, and one query for all scope axes).
 
 ### Cross-Site
 

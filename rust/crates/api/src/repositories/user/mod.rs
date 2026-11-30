@@ -508,76 +508,50 @@ impl UserRepository {
         Ok(result.rows_affected())
     }
 
-    pub async fn workspace_exists_in_org(&self, org_id: uuid::Uuid, workspace_id: uuid::Uuid) -> AppResult<bool> {
+    /// One query: every scope axis a session selected is still readable under
+    /// the context-switch rules (`AuthService::authorize_axes`): the workspace is
+    /// live in the organization, the user is a member of the live team, and the
+    /// user can read the live project in that workspace (as a project member or
+    /// a member of the project's team). Absent axes pass; a project without a
+    /// workspace fails, as `SwitchContextAxes` forbids it. All lookups hit
+    /// primary keys or the unique `(team_id, user_id)`/`(project_id, user_id)`
+    /// membership indexes.
+    pub async fn session_axes_readable(&self, scope: &TenantScope) -> AppResult<bool> {
         sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS (
-                   SELECT 1 FROM workspaces
-                    WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL
-               )"#,
+            r#"SELECT ($3::uuid IS NULL OR EXISTS (
+                       SELECT 1 FROM workspaces
+                        WHERE id = $3 AND organization_id = $1 AND deleted_at IS NULL))
+                  AND ($4::uuid IS NULL OR EXISTS (
+                       SELECT 1
+                         FROM teams t
+                         JOIN team_members tm ON tm.team_id = t.id
+                        WHERE t.id = $4
+                          AND t.organization_id = $1
+                          AND t.deleted_at IS NULL
+                          AND tm.user_id = $2))
+                  AND ($5::uuid IS NULL OR EXISTS (
+                       SELECT 1
+                         FROM projects p
+                        WHERE p.id = $5
+                          AND p.organization_id = $1
+                          AND p.workspace_id = $3
+                          AND p.deleted_at IS NULL
+                          AND (
+                              EXISTS (
+                                  SELECT 1 FROM project_members pm
+                                   WHERE pm.project_id = p.id AND pm.user_id = $2
+                              )
+                              OR EXISTS (
+                                  SELECT 1 FROM team_members tm
+                                   WHERE tm.team_id = p.team_id AND tm.user_id = $2
+                              )
+                          )))"#,
         )
-        .bind(workspace_id)
-        .bind(org_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(Into::into)
-    }
-
-    pub async fn user_can_read_team(
-        &self,
-        user_id: UserId,
-        org_id: uuid::Uuid,
-        team_id: uuid::Uuid,
-    ) -> AppResult<bool> {
-        sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS (
-                   SELECT 1
-                     FROM teams t
-                     JOIN team_members tm ON tm.team_id = t.id
-                    WHERE t.id = $1
-                      AND t.organization_id = $2
-                      AND t.deleted_at IS NULL
-                      AND tm.user_id = $3
-               )"#,
-        )
-        .bind(team_id)
-        .bind(org_id)
-        .bind(user_id.as_uuid())
-        .fetch_one(&self.pool)
-        .await
-        .map_err(Into::into)
-    }
-
-    pub async fn user_can_read_project(
-        &self,
-        user_id: UserId,
-        org_id: uuid::Uuid,
-        project_id: uuid::Uuid,
-        workspace_id: uuid::Uuid,
-    ) -> AppResult<bool> {
-        sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS (
-                   SELECT 1
-                     FROM projects p
-                    WHERE p.id = $1
-                      AND p.organization_id = $2
-                      AND p.workspace_id = $3
-                      AND p.deleted_at IS NULL
-                      AND (
-                          EXISTS (
-                              SELECT 1 FROM project_members pm
-                               WHERE pm.project_id = p.id AND pm.user_id = $4
-                          )
-                          OR EXISTS (
-                              SELECT 1 FROM team_members tm
-                               WHERE tm.team_id = p.team_id AND tm.user_id = $4
-                          )
-                      )
-               )"#,
-        )
-        .bind(project_id)
-        .bind(org_id)
-        .bind(workspace_id)
-        .bind(user_id.as_uuid())
+        .bind(scope.org_id().as_uuid())
+        .bind(scope.user_id().as_uuid())
+        .bind(scope.workspace_id().map(|id| id.as_uuid()))
+        .bind(scope.team_id().map(|id| id.as_uuid()))
+        .bind(scope.project_id().map(|id| id.as_uuid()))
         .fetch_one(&self.pool)
         .await
         .map_err(Into::into)
