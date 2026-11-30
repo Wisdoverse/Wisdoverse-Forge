@@ -47,8 +47,9 @@ export const WS_FRAME_FIXTURES = {
   'context_feedback.submitted': { noFixture: 'no Rust producer exists' },
 } as const satisfies Record<InboundServerMessage['type'], FrameFixture>
 
-/** Gateway `{ ok: false, error }` control frames (no `type`), by fixture name. */
-export const CONTROL_FRAME_FIXTURES = [
-  'realtime_unavailable.json',
-  'realtime_disconnected.json',
-] as const
+/** Gateway control frames consumed by WebSocketProvider. */
+export const CONTROL_FRAME_FIXTURES = {
+  'realtime_unavailable.json': 'pause',
+  'realtime_disconnected.json': 'pause',
+  'realtime_ready.json': 'ready',
+} as const

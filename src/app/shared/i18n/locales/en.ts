@@ -897,6 +897,8 @@ export const en = {
       'Forge is trying to reconnect. Keep this page open; refresh only if updates do not return.',
     reconnecting: 'Still reconnecting. Keep this page open.',
     reconnected: 'Live updates are back. New progress will appear here again.',
+    realtimePaused:
+      'Live updates are paused. Some information may be out of date. Keep this page open. If updates stay paused, ask an owner to check Forge.',
     agentError:
       'Try this step again, then check the agent status if it repeats. The agent could not finish this step.',
     fileError: 'Check the file, then try again. Forge could not handle it.',

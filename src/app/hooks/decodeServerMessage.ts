@@ -278,13 +278,25 @@ function message(type: string, f: Record<string, unknown>): InboundServerMessage
   }
 }
 
+export function decodeRealtimeControlFrame(data: unknown): RealtimeControlFrame | null {
+  if (!isRecord(data) || data.type !== undefined) return null
+  if (data.ok === true && data.realtime === 'ready') return { ok: true, realtime: 'ready' }
+  if (
+    data.ok === false &&
+    (data.error === 'real-time updates unavailable' ||
+      data.error === 'real-time updates disconnected')
+  ) {
+    return { ok: false, error: data.error }
+  }
+  return null
+}
+
 export function decodeServerMessage(data: unknown): DecodedFrame {
   if (!isRecord(data)) return { kind: 'unrecognized', key: '(not a JSON object)' }
   const type = data.type
   if (type === undefined) {
-    return data.ok === false && typeof data.error === 'string'
-      ? { kind: 'control', frame: { ok: false, error: data.error } }
-      : { kind: 'unrecognized', key: '(no type)' }
+    const frame = decodeRealtimeControlFrame(data)
+    return frame ? { kind: 'control', frame } : { kind: 'unrecognized', key: '(no type)' }
   }
   if (typeof type !== 'string') return { kind: 'unrecognized', key: '(non-string type)' }
   try {

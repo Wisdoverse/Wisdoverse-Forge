@@ -13,7 +13,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@app/shared/lib/utils'
 import { uiStyles } from '@app/shared/lib/uiStyles'
-import { type Turn, useChatStore } from './model/chat.store'
+import { type Turn, useChatStore, useChatTranscript } from './model/chat.store'
 import { agentAiServiceLabel, useAgentsStore } from '@app/entities/agent'
 import type { AgentMessageRow } from '@shared/types'
 import { TurnItem } from './TurnItem'
@@ -151,12 +151,7 @@ function conversationFilterEmptyCopy(
 
 export function ChatView({ agentId }: ChatViewProps) {
   const conversationSearchHelpId = useId()
-  const turns = useChatStore((s) => s.turns)
-  const messages = useChatStore((s) => s.messages)
-  const loading = useChatStore((s) => s.loading)
-  const messagesLoading = useChatStore((s) => s.messagesLoading)
-  const streaming = useChatStore((s) => s.streaming)
-  const error = useChatStore((s) => s.error)
+  const { turns, messages, loading, messagesLoading, streaming, error } = useChatTranscript(agentId)
   const fetchEvents = useChatStore((s) => s.fetchEvents)
   const loadMessages = useChatStore((s) => s.loadMessages)
   const clearMessages = useChatStore((s) => s.clearMessages)
@@ -192,6 +187,7 @@ export function ChatView({ agentId }: ChatViewProps) {
   const [conversationFilter, setConversationFilter] = useState<ConversationFilter>('all')
   const [conversationSearch, setConversationSearch] = useState('')
   const bottomRef = useRef<HTMLDivElement>(null)
+  const followLatest = useRef(true)
   const { send, abort } = useChatStream(agentId)
 
   useEffect(() => {
@@ -204,13 +200,16 @@ export function ChatView({ agentId }: ChatViewProps) {
   }, [agentId, isProviderAgent, loadMessages, fetchEvents, reset])
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [turns, messages])
-
-  useEffect(() => {
+    followLatest.current = true
     setConversationFilter('all')
     setConversationSearch('')
   }, [agentId])
+
+  useEffect(() => {
+    if (isProviderAgent || followLatest.current) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    }
+  }, [isProviderAgent, turns, messages])
 
   const currentLoading = isProviderAgent ? messagesLoading : loading
   const transcriptStats = useMemo(
@@ -279,24 +278,23 @@ export function ChatView({ agentId }: ChatViewProps) {
     )
   }
 
-  if (error && !isProviderAgent) {
-    return (
-      <ChatErrorNotice
-        message={error}
-        actionLabel="Check conversation again"
-        onAction={() => void fetchEvents(agentId)}
-      />
-    )
-  }
-
-  const banner =
-    isProviderAgent && error ? (
-      <ChatErrorNotice
-        message={error}
-        actionLabel={error.includes('context') ? 'Clear chat' : undefined}
-        onAction={error.includes('context') ? () => void clearMessages(agentId) : undefined}
-      />
-    ) : null
+  const canClear = isProviderAgent && error?.includes('context')
+  const banner = error ? (
+    <ChatErrorNotice
+      message={error}
+      actionLabel={
+        isProviderAgent ? (canClear ? 'Clear chat' : undefined) : 'Check conversation again'
+      }
+      onAction={
+        isProviderAgent
+          ? canClear
+            ? () => void clearMessages(agentId)
+            : undefined
+          : () => void fetchEvents(agentId)
+      }
+    />
+  ) : null
+  if (error && !isProviderAgent && turns.length === 0) return banner
 
   const modelServiceName = agent ? agentAiServiceLabel(agent.provider) : 'your saved AI service'
   const providerAgentBanner = isProviderAgent ? (
@@ -432,7 +430,13 @@ export function ChatView({ agentId }: ChatViewProps) {
         </p>
       </div>
 
-      <div className={cn(uiStyles.card, 'max-h-[60vh] overflow-y-auto')}>
+      <div
+        className={cn(uiStyles.card, 'max-h-[60vh] overflow-y-auto')}
+        onScroll={({ currentTarget }) => {
+          const { scrollHeight, clientHeight, scrollTop } = currentTarget
+          followLatest.current = scrollHeight - clientHeight - scrollTop < 32
+        }}
+      >
         <div className="flex flex-col gap-4 p-4">
           {isProviderAgent ? (
             messages.length === 0 ? (

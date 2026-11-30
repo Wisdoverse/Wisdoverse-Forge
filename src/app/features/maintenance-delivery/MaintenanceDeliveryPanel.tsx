@@ -41,6 +41,7 @@ function Panel({ taskId }: { taskId: string }) {
   }, [taskId, version])
   if (state.status === 'ready' && state.data === null) return null
   const data = state.status === 'ready' ? state.data : null
+  const bridge = data?.recovery.bridge
   const current = (report: MaintenanceDelivery['reports'][number]) =>
     report.revision === data?.currentRevision && report.runId === data.latestRunId
   const latest = data?.reports[0] && current(data.reports[0]) ? data.reports[0] : undefined
@@ -107,18 +108,6 @@ function Panel({ taskId }: { taskId: string }) {
             <p>
               Merge attempts: {data.recovery.mergeAttempts} / {data.recovery.mergeLimit}
             </p>
-            {data.recovery.bridge && (
-              <p>
-                PR preparation: {data.recovery.bridge.state} · failed attempts{' '}
-                {data.recovery.bridge.attempts} / {data.recovery.bridge.limit}
-                {data.recovery.bridge.nextAttemptAt && (
-                  <>
-                    {' '}
-                    · next eligible attempt <Timestamp value={data.recovery.bridge.nextAttemptAt} />
-                  </>
-                )}
-              </p>
-            )}
             <p className={uiStyles.sectionDescription}>
               {data.recovery.manualRetryAllowed
                 ? 'Use Retry in task controls to request another execution after checking the blocker.'
@@ -126,6 +115,32 @@ function Panel({ taskId }: { taskId: string }) {
               Stored reports and handoffs remain available after retries. A retry can create a new
               run and revision requiring a new report.
             </p>
+            {bridge && (
+              <p>
+                {bridge.failure && bridge.state === 'dead'
+                  ? 'Pull request preparation stopped'
+                  : `PR preparation: ${bridge.state}`}{' '}
+                · failed attempts {bridge.attempts} / {bridge.limit}
+                {bridge.nextAttemptAt && (
+                  <>
+                    {' '}
+                    · next eligible attempt <Timestamp value={bridge.nextAttemptAt} />
+                  </>
+                )}
+              </p>
+            )}
+            {bridge?.failure && (
+              <div className="space-y-1" role="status">
+                <h4 className="font-medium">
+                  Last pull request preparation failure requiring action
+                </h4>
+                <p>{bridge.failure.message}</p>
+                <p className={uiStyles.sectionDescription}>
+                  Share the reported cause with the Forge administrator or repository maintainer.
+                  Record the next action in a handoff.
+                </p>
+              </div>
+            )}
           </div>
           <ReportForm data={data} onSaved={saved} />
           {latest ? (

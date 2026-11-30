@@ -6,21 +6,23 @@
 //! in real time.
 //!
 //! If NATS is unavailable, the WebSocket still upgrades but sends a warning
-//! message indicating real-time updates are not available.
+//! message until the relay establishes its subscriptions.
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{Query, State, WebSocketUpgrade};
 use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use bollard::query_parameters::{AttachContainerOptions, ResizeContainerTTYOptions};
-use futures::{SinkExt, StreamExt};
+use futures::{SinkExt, StreamExt, future, stream};
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use uuid::Uuid;
 
 use agentforge_core::{AppError, OrgId, ProjectId, TeamId, TenantScope, UserId, WorkspaceId};
@@ -29,8 +31,8 @@ use agentforge_platform::DockerClient;
 use crate::domain::gateway::{
     ClientMessage, GatewayTerminalAttachTarget, WebSocketOriginPolicy, WebSocketOriginRejection,
     admin_subscription_subjects, docker_unavailable_message, parse_gateway_client_message, realtime_disconnected_frame,
-    realtime_unavailable_frame, subscription_subjects, terminal_error_frame, terminal_output_frame,
-    websocket_unauthorized_error,
+    realtime_ready_frame, realtime_unavailable_frame, subscription_subjects, terminal_error_frame,
+    terminal_output_frame, websocket_unauthorized_error,
 };
 use crate::health::AppState;
 
@@ -56,6 +58,9 @@ const MAX_TERMINAL_INPUT_BYTES: usize = 64 * 1024;
 const WS_SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const WS_AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const WS_AUTH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
+const REALTIME_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const REALTIME_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+const REALTIME_RETRY_MAX: Duration = Duration::from_secs(10);
 
 /// Max concurrent terminal attach sessions per WebSocket connection (F061), so a
 /// single client cannot exhaust Docker connections / fds / tokio tasks.
@@ -174,7 +179,9 @@ async fn handle_ws(socket: WebSocket, state: AppState, scope: TenantScope, claim
     // tears down the whole connection so the client reconnects with fresh state.
     let close = Arc::new(tokio::sync::Notify::new());
     let outbound_tx = OutboundTx { tx: outbound_tx, close: close.clone() };
-    let nats_tasks = spawn_nats_forwarders(&state, &scope, &role, outbound_tx.clone());
+    let subjects = subscription_subjects(&scope).into_iter().chain(admin_subscription_subjects(&role)).collect();
+    let mut nats_relay = JoinSet::new();
+    nats_relay.spawn(relay_nats(state.nats.client().cloned(), subjects, outbound_tx.clone()));
     let mut terminals: HashMap<Uuid, TerminalSession> = HashMap::new();
     let remaining = claims.exp.saturating_mul(1000).saturating_sub(chrono::Utc::now().timestamp_millis().max(0) as u64);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(remaining);
@@ -233,9 +240,7 @@ async fn handle_ws(socket: WebSocket, state: AppState, scope: TenantScope, claim
     } => {},
     }
 
-    for task in nats_tasks {
-        task.abort();
-    }
+    drop(nats_relay);
     for (_, session) in terminals {
         session.task.abort();
     }
@@ -260,44 +265,86 @@ async fn monitor_websocket_authorization(state: &AppState, scope: &TenantScope, 
     }
 }
 
-fn spawn_nats_forwarders(
-    state: &AppState,
-    scope: &TenantScope,
-    role: &str,
-    outbound_tx: OutboundTx,
-) -> Vec<JoinHandle<()>> {
-    let Some(client) = state.nats.client().cloned() else {
+async fn relay_nats(client: Option<async_nats::Client>, subjects: Vec<String>, outbound_tx: OutboundTx) {
+    let Some(client) = client else {
         let _ = outbound_tx.send(realtime_unavailable_frame());
-        return Vec::new();
+        return;
     };
+    let mut first_attempt = true;
+    let mut retry = REALTIME_CHECK_INTERVAL;
 
-    subscription_subjects(scope)
-        .into_iter()
-        .chain(admin_subscription_subjects(role))
-        .map(|subject| {
-            let client = client.clone();
-            let outbound_tx = outbound_tx.clone();
-            let org_id = scope.org_id().as_uuid();
-            tokio::spawn(async move {
-                match client.subscribe(subject.clone()).await {
-                    Ok(mut subscriber) => {
-                        while let Some(nats_msg) = subscriber.next().await {
-                            let text = String::from_utf8_lossy(&nats_msg.payload).into_owned();
-                            if outbound_tx.send(text).is_err() {
-                                break;
-                            }
+    loop {
+        let subscriptions = tokio::time::timeout(REALTIME_PROBE_TIMEOUT, subscribe_nats(&client, &subjects)).await;
+        if let Ok(Some((generation, subscribers))) = subscriptions {
+            if outbound_tx.send(realtime_ready_frame()).is_err() {
+                return;
+            }
+
+            // An individual subscription can end while the other subjects keep delivering messages.
+            let mut messages = stream::select_all(
+                subscribers.into_iter().map(|subscriber| subscriber.map(Some).chain(stream::once(future::ready(None)))),
+            );
+            let mut check = tokio::time::interval(REALTIME_CHECK_INTERVAL);
+            check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = check.tick() => {
+                        if nats_generation(&client) != Some(generation) {
+                            break;
                         }
-                        tracing::warn!(org_id = %org_id, subject, "NATS subscription ended unexpectedly");
-                        let _ = outbound_tx.send(realtime_disconnected_frame());
                     }
-                    Err(err) => {
-                        tracing::warn!(error = %err, subject, "Failed to subscribe to NATS");
-                        let _ = outbound_tx.send(realtime_unavailable_frame());
+                    message = messages.next() => {
+                        let Some(Some(message)) = message else {
+                            break;
+                        };
+                        let text = String::from_utf8_lossy(&message.payload).into_owned();
+                        if outbound_tx.send(text).is_err() {
+                            return;
+                        }
                     }
                 }
-            })
-        })
-        .collect()
+            }
+            drop(messages);
+            if outbound_tx.send(realtime_disconnected_frame()).is_err() {
+                return;
+            }
+            retry = REALTIME_CHECK_INTERVAL;
+        } else if first_attempt && outbound_tx.send(realtime_unavailable_frame()).is_err() {
+            return;
+        }
+        first_attempt = false;
+        tokio::time::sleep(retry).await;
+        retry = (retry * 2).min(REALTIME_RETRY_MAX);
+    }
+}
+
+fn nats_generation(client: &async_nats::Client) -> Option<u64> {
+    if client.connection_state() != async_nats::connection::State::Connected {
+        return None;
+    }
+    // The count also changes if a short outage ends between checks.
+    Some(client.statistics().connects.load(Ordering::Relaxed))
+}
+
+async fn subscribe_nats(
+    client: &async_nats::Client,
+    subjects: &[String],
+) -> Option<(u64, Vec<async_nats::Subscriber>)> {
+    let generation = nats_generation(client)?;
+    let mut subscribers = Vec::with_capacity(subjects.len());
+    for subject in subjects {
+        subscribers.push(client.subscribe(subject.clone()).await.ok()?);
+    }
+
+    // async-nats flush writes to the transport. The private inbox echo confirms that
+    // the broker processed preceding SUB commands on the configured backend connection.
+    let inbox = format!("{}.{}", client.new_inbox(), Uuid::new_v4().simple());
+    let mut echo = client.subscribe(inbox.clone()).await.ok()?;
+    client.publish(inbox, Default::default()).await.ok()?;
+    echo.next().await?;
+
+    (nats_generation(client) == Some(generation)).then_some((generation, subscribers))
 }
 
 async fn handle_client_message(
@@ -611,6 +658,115 @@ async fn resize_container_tty(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncBufReadExt;
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn next_relay_frame(rx: &mut mpsc::Receiver<String>) -> String {
+        tokio::time::timeout(Duration::from_secs(15), rx.recv()).await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn realtime_without_initialized_client_reports_unavailable() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let outbound = OutboundTx { tx, close: Arc::new(tokio::sync::Notify::new()) };
+        relay_nats(None, vec!["broadcast.example".into()], outbound).await;
+        assert_eq!(next_relay_frame(&mut rx).await, realtime_unavailable_frame());
+        assert_eq!(rx.recv().await, None);
+    }
+
+    #[tokio::test]
+    async fn realtime_probe_without_broker_echo_stays_unavailable() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("nats://{}", listener.local_addr().unwrap());
+        let (probe_tx, probe_rx) = tokio::sync::oneshot::channel();
+        let broker = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let (read, mut write) = socket.into_split();
+            write.write_all(b"INFO {\"max_payload\":1024}\r\n").await.unwrap();
+            let mut lines = tokio::io::BufReader::new(read).lines();
+            let mut probe_tx = Some(probe_tx);
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line == "PING" {
+                    write.write_all(b"PONG\r\n").await.unwrap();
+                } else if line.starts_with("PUB _INBOX.")
+                    && let Some(probe_tx) = probe_tx.take()
+                {
+                    probe_tx.send(()).unwrap();
+                }
+            }
+        });
+        let client = async_nats::connect(url).await.unwrap();
+        let (tx, mut rx) = mpsc::channel(4);
+        let outbound = OutboundTx { tx, close: Arc::new(tokio::sync::Notify::new()) };
+        let relay = tokio::spawn(relay_nats(Some(client), vec!["broadcast.example".into()], outbound));
+
+        tokio::time::timeout(Duration::from_secs(5), probe_rx).await.unwrap().unwrap();
+        tokio::time::pause();
+        tokio::time::advance(REALTIME_PROBE_TIMEOUT).await;
+        assert_eq!(next_relay_frame(&mut rx).await, realtime_unavailable_frame());
+        assert!(rx.try_recv().is_err());
+        relay.abort();
+        broker.abort();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NATS daemon at FORGE_WS_TEST_NATS_ADDR"]
+    async fn realtime_relay_recovers_after_broker_connection_loss() {
+        let broker = std::env::var("FORGE_WS_TEST_NATS_ADDR").expect("set the isolated NATS host:port");
+        let publisher = async_nats::connect(format!("nats://{broker}")).await.unwrap();
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let url = format!("nats://{}", listener.local_addr().unwrap());
+        let scope = TenantScope::with_axes(
+            OrgId::from(Uuid::new_v4()),
+            UserId::from(Uuid::new_v4()),
+            Some(WorkspaceId::from(Uuid::new_v4())),
+            Some(TeamId::from(Uuid::new_v4())),
+            Some(ProjectId::from(Uuid::new_v4())),
+        );
+        let subjects: Vec<_> =
+            subscription_subjects(&scope).into_iter().chain(admin_subscription_subjects("owner")).collect();
+        let (tx, mut rx) = mpsc::channel(16);
+        let outbound = OutboundTx { tx, close: Arc::new(tokio::sync::Notify::new()) };
+
+        // The bound listener accepts only when the proxy is running. Aborting the
+        // proxy drops the TCP session without disturbing the publisher or broker.
+        let start_proxy = || {
+            let listener = listener.clone();
+            let broker = broker.clone();
+            tokio::spawn(async move {
+                loop {
+                    let (mut downstream, _) = listener.accept().await.unwrap();
+                    let mut upstream = TcpStream::connect(&broker).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut downstream, &mut upstream).await;
+                }
+            })
+        };
+
+        let proxy = start_proxy();
+        let client = async_nats::connect(url).await.unwrap();
+        proxy.abort();
+        let _ = proxy.await;
+        let relay = tokio::spawn(relay_nats(Some(client), subjects.clone(), outbound));
+        assert_eq!(next_relay_frame(&mut rx).await, realtime_unavailable_frame());
+        let proxy = start_proxy();
+        assert_eq!(next_relay_frame(&mut rx).await, realtime_ready_frame());
+        publisher.publish(subjects[0].clone(), "before-loss".into()).await.unwrap();
+        assert_eq!(next_relay_frame(&mut rx).await, "before-loss");
+
+        proxy.abort();
+        let _ = proxy.await;
+        assert_eq!(next_relay_frame(&mut rx).await, realtime_disconnected_frame());
+        assert!(tokio::time::timeout(REALTIME_CHECK_INTERVAL, rx.recv()).await.is_err());
+        let proxy = start_proxy();
+        assert_eq!(next_relay_frame(&mut rx).await, realtime_ready_frame());
+        publisher.publish("broadcast.other-tenant", "out of scope".into()).await.unwrap();
+        for (index, subject) in subjects.into_iter().enumerate() {
+            publisher.publish(subject, format!("after-recovery-{index}").into()).await.unwrap();
+            assert_eq!(next_relay_frame(&mut rx).await, format!("after-recovery-{index}"));
+        }
+        relay.abort();
+        proxy.abort();
+    }
 
     #[test]
     fn ws_query_deserializes() {

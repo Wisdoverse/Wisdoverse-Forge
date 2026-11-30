@@ -5,5 +5,6 @@ export {
   CLONE_STATUS_WS_TYPE,
   handleCloneStatusWsMessage,
   parseCloneStatusUpdate,
+  refreshActiveProjectClones,
   type CloneStatusWsMessage,
 } from './model/cloneRealtime'

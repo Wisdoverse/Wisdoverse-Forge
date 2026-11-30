@@ -10,6 +10,13 @@ interface BoardState {
   loading: boolean
   error: string | null
   setTasks: (tasks: TaskSummary[]) => void
+  /** Use only for an unfiltered, complete group response. */
+  reconcileGroupTasks: (
+    groupId: string,
+    tasks: TaskSummary[],
+    before: BoardState['columns']
+  ) => void
+  removeTask: (taskId: string) => void
   clearTasks: () => void
   upsertTask: (task: TaskSummary) => void
   updateTaskContextCounts: (
@@ -96,6 +103,15 @@ function currentTasks(columns: Record<ColumnId, TaskSummary[]>): TaskSummary[] {
   return Object.values(columns).flat()
 }
 
+function mergeTasks(current: TaskSummary[], incoming: TaskSummary[]) {
+  const newest = new Map(current.map((task) => [task.id, task]))
+  for (const task of incoming) {
+    const cached = newest.get(task.id)
+    if (!cached || !isOlderTask(task, cached)) newest.set(task.id, task)
+  }
+  return distributeToColumns([...newest.values()])
+}
+
 const initialState = {
   columns: {
     backlog: [],
@@ -116,14 +132,23 @@ const initialState = {
 export const useBoardStore = create<BoardState>((set, get) => ({
   ...initialState,
   setTasks: (tasks) =>
+    set((state) => ({ columns: mergeTasks(currentTasks(state.columns), tasks) })),
+  reconcileGroupTasks: (groupId, tasks, before) =>
     set((state) => {
-      const newest = new Map(currentTasks(state.columns).map((task) => [task.id, task]))
-      for (const task of tasks) {
-        const current = newest.get(task.id)
-        if (!current || !isOlderTask(task, current)) newest.set(task.id, task)
-      }
-      return { columns: distributeToColumns([...newest.values()]) }
+      if (state.selectedGroupId !== groupId) return state
+      const existing = new Set(currentTasks(before))
+      const returned = new Set(tasks.map((task) => task.id))
+      const retained = currentTasks(state.columns).filter(
+        (task) => task.groupId !== groupId || returned.has(task.id) || !existing.has(task)
+      )
+      return { columns: mergeTasks(retained, tasks) }
     }),
+  removeTask: (taskId) =>
+    set((state) => ({
+      columns: distributeToColumns(
+        currentTasks(state.columns).filter((task) => task.id !== taskId)
+      ),
+    })),
   clearTasks: () => set({ columns: distributeToColumns([]) }),
   upsertTask: (task) => {
     const { columns } = get()
