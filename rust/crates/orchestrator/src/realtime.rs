@@ -135,6 +135,8 @@ struct RelayState {
     wake: tokio::sync::Notify,
     /// The last failed connection attempt's error, for the next "unavailable" line.
     last_error: Mutex<Option<String>>,
+    /// The state the latest connection event implies (`UNKNOWN` once the monitor took it).
+    implied: std::sync::atomic::AtomicU8,
     /// Test hook: behave as if the client's event channel dropped every event.
     #[cfg(test)]
     ignore_events: std::sync::atomic::AtomicBool,
@@ -143,13 +145,15 @@ struct RelayState {
 /// The client's event callback. It only wakes [`relay_monitor`], which records the live state,
 /// so an event that arrives late or never cannot make the recorded state wrong.
 async fn on_relay_event(state: Arc<RelayState>, event: async_nats::Event) {
-    match event {
-        async_nats::Event::Connected | async_nats::Event::Disconnected => {}
+    let implied = match event {
+        async_nats::Event::Connected => CONNECTED,
+        async_nats::Event::Disconnected => UNAVAILABLE,
         // Raised only by a failed connection attempt (async-nats `connector.rs:819-829`).
         async_nats::Event::ClientError(err) => {
             let error = err.to_string();
             tracing::debug!(error, "orchestrator realtime NATS relay connection attempt failed");
             *state.last_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(error);
+            UNAVAILABLE
         }
         async_nats::Event::ServerError(err) => {
             tracing::error!(%err, "orchestrator realtime NATS relay: server error (a publish to broadcast.> may have been rejected for this credential)");
@@ -159,11 +163,12 @@ async fn on_relay_event(state: Arc<RelayState>, event: async_nats::Event) {
             tracing::debug!(event = ?other, "orchestrator realtime NATS relay connection event");
             return;
         }
-    }
+    };
     #[cfg(test)]
     if state.ignore_events.load(Ordering::SeqCst) {
         return;
     }
+    state.implied.store(implied, Ordering::SeqCst);
     state.wake.notify_one();
 }
 
@@ -193,10 +198,17 @@ fn observe_relay_state(recorded: &mut u8, connected: bool, error: Option<&str>) 
     }
 }
 
+/// Follow-up samples after a client event the first sample disagrees with: async-nats
+/// reports `Connected` just before it marks the client connected (`connector.rs:1032-1033`).
+const FOLLOW_UP_DELAY: Duration = Duration::from_millis(50);
+const FOLLOW_UPS: usize = 3;
+
 /// The only writer of the relay's state-change line, counter and gauge. It samples the live
-/// connection state on every client connection event and at least every
+/// connection state (`sample`) on every client connection event and at least every
 /// `reconcile_interval`, so a lost or late event delays the record by at most one interval.
-async fn relay_monitor(state: Arc<RelayState>, client: async_nats::Client, reconcile_interval: Duration) {
+/// When a sample disagrees with the event that woke it, it samples again up to `FOLLOW_UPS`
+/// times, `FOLLOW_UP_DELAY` apart, and records only the last sample.
+async fn relay_monitor(state: Arc<RelayState>, sample: impl Fn() -> bool, reconcile_interval: Duration) {
     let mut recorded = UNKNOWN;
     loop {
         // Waits first: right after startup the first connection attempt is still running.
@@ -204,8 +216,17 @@ async fn relay_monitor(state: Arc<RelayState>, client: async_nats::Client, recon
             () = tokio::time::sleep(reconcile_interval) => {}
             () = state.wake.notified() => {}
         }
+        let implied = state.implied.swap(UNKNOWN, Ordering::SeqCst);
+        let mut connected = sample();
+        for _ in 0..FOLLOW_UPS {
+            if implied == UNKNOWN || (implied == CONNECTED) == connected {
+                break;
+            }
+            tokio::time::sleep(FOLLOW_UP_DELAY).await;
+            connected = sample();
+        }
         let error = state.last_error.lock().unwrap_or_else(|p| p.into_inner()).take();
-        observe_relay_state(&mut recorded, is_connected(&client), error.as_deref());
+        observe_relay_state(&mut recorded, connected, error.as_deref());
     }
 }
 
@@ -282,7 +303,9 @@ impl Broadcaster {
             .event_callback(move |event| on_relay_event(callback_state.clone(), event));
         match agentforge_infra::nats::connect_nats_with(url, options).await {
             Ok(client) => {
-                let monitor = tokio::spawn(relay_monitor(state.clone(), client.clone(), timings.reconcile_interval));
+                let sampled = client.clone();
+                let sample = move || is_connected(&sampled);
+                let monitor = tokio::spawn(relay_monitor(state.clone(), sample, timings.reconcile_interval));
                 let relay = Relay {
                     client,
                     publish_timeout: timings.publish_timeout,
@@ -1037,7 +1060,14 @@ mod tests {
         fake.stop().await;
         wait_status(&broadcaster, "unavailable", SLACK).await;
         drop(held);
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let dropped_key = format!("{RELAY_DROPPED}{{reason=unavailable}}");
+        let start = Instant::now();
+        let mut dropped = 0.0;
+        while dropped < 1.0 {
+            assert!(start.elapsed() < SLACK, "the held publish was never dropped");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            dropped += take_metrics(&snapshotter).get(&dropped_key).copied().unwrap_or(0.0);
+        }
 
         fake.restart().await;
         wait_status(&broadcaster, "connected", fast_bound() + SLACK).await;
@@ -1046,7 +1076,29 @@ mod tests {
             !fake.published(SUBJECT).iter().any(|e| e["payload"]["n"] == 30),
             "the event was queued during the outage and sent after the reconnect"
         );
-        let metrics = take_metrics(&snapshotter);
-        assert_eq!(metrics.get(&format!("{RELAY_DROPPED}{{reason=unavailable}}")), Some(&1.0), "the drop is counted");
+        dropped += take_metrics(&snapshotter).get(&dropped_key).copied().unwrap_or(0.0);
+        assert_eq!(dropped, 1.0, "the drop is counted once");
+    }
+
+    #[tokio::test]
+    async fn a_connected_event_ahead_of_the_client_state_is_recorded_once_and_promptly() {
+        let (logs, _guard) = Logs::capture();
+        let state = Arc::new(RelayState::default());
+        let samples = Arc::new(AtomicU64::new(0));
+        let taken = samples.clone();
+        // The first sample after the event still sees "not connected", as when async-nats has
+        // sent `Connected` but not yet marked the client connected; later samples see it.
+        let sample = move || taken.fetch_add(1, Ordering::SeqCst) > 0;
+        // A reconcile far away: only the follow-up sample can record the change in time.
+        let monitor = tokio::spawn(relay_monitor(state.clone(), sample, Duration::from_secs(3600)));
+
+        let woken = Instant::now();
+        on_relay_event(state.clone(), async_nats::Event::Connected).await;
+        // Exact counts: a spurious "unavailable" from the first sample would fail this.
+        expect_lines(&logs, 1, 0).await;
+        let limit = FOLLOW_UP_DELAY * FOLLOW_UPS as u32 + Duration::from_millis(500);
+        assert!(woken.elapsed() < limit, "connected line took {:?}, limit {limit:?}", woken.elapsed());
+        assert_eq!(samples.load(Ordering::SeqCst), 2, "one follow-up sample");
+        monitor.abort();
     }
 }
