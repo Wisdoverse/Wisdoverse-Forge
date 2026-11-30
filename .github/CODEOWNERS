@@ -32,6 +32,17 @@
 /*.md                       @Wisdoverse/docs
 /CHANGELOG.md               @Wisdoverse/maintainers
 
+# Deploy and container inputs (issue #1319); after /docs/ and /rust/ so they win
+/Jenkinsfile                @Wisdoverse/devops
+/scripts/                   @Wisdoverse/devops
+/rust/Makefile              @Wisdoverse/devops
+/.dockerignore              @Wisdoverse/devops
+/rust/.dockerignore         @Wisdoverse/devops
+Dockerfile                  @Wisdoverse/devops
+Dockerfile.*                @Wisdoverse/devops
+/rust/crates/orchestrator/migrations/ @Wisdoverse/devops
+/docs/runbooks/boe-deploy.md @Wisdoverse/devops
+
 # Security-sensitive files
 /rust/crates/auth/          @Wisdoverse/security
 /rust/crates/api/src/middleware.rs @Wisdoverse/security

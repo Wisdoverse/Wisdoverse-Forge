@@ -13,8 +13,12 @@ use uuid::Uuid;
 // review reaper, both composition roots (`state_services.rs`, the server
 // binary), the files that declare the modules holding that code, the auth
 // middleware, and the dependency and build manifests (`Cargo.toml`,
-// `Cargo.lock`, `build.rs`, toolchain files, `package.json`, `.cargo/`) and
-// the vendored dependency source under `rust/third_party/`.
+// `Cargo.lock`, `build.rs`, toolchain files, `package.json`, `.cargo/`), the
+// vendored dependency source under `rust/third_party/`, and the deploy
+// and container inputs (`docker/`, `scripts/`, the `Jenkinsfile`, the root and
+// `rust/` Makefiles and `.dockerignore` files, every `Dockerfile` and
+// `Dockerfile.*`, and the orchestrator migrations), because a change there
+// decides what is built and deployed.
 // Configurable safety limits are bounded in listed files, so configuration
 // alone cannot remove them: the merge-attempt cap (1..=10,
 // `services/self_fix/mod.rs`) and the review deadline (1 hour to 30 days,
@@ -22,11 +26,10 @@ use uuid::Uuid;
 // budget are constants in this file. Outside the lists: shared row types, the
 // database pool, the error and HTTP framework types, the shared
 // `repositories/orchestration/mod.rs` (it declares `self_fix_delivery`; an
-// accident-level guard test pins that declaration), and deploy and container
-// inputs (`docker/`, `scripts/`, Makefiles, Dockerfiles), which the deployment
-// work under issue #1319 adds. That residual risk is accepted because every
-// self-fix change still needs an explicit administrator approval. The lists
-// are a tripwire that sends a change to a human, not the only layer.
+// accident-level guard test pins that declaration). That residual risk is
+// accepted because every self-fix change still needs an explicit
+// administrator approval. The lists are a tripwire that sends a change to a
+// human, not the only layer.
 
 /// Glob-prefix directories whose ANY descendant is sensitive.
 #[allow(dead_code)]
@@ -46,6 +49,10 @@ const SENSITIVE_DIR_PREFIXES: &[&str] = &[
     // Vendored dependency source (path dependencies of the workspace): changing it changes
     // what the gate's own calls do, with no manifest change.
     "rust/third_party/",
+    // Deploy and container inputs (#1319): what is built, how it runs, and the orchestrator schema.
+    "docker/",
+    "scripts/",
+    "rust/crates/orchestrator/migrations/",
 ];
 
 /// Basenames sensitive wherever they appear.
@@ -105,6 +112,12 @@ const SENSITIVE_EXACT: &[&str] = &[
     "rust/crates/api/src/routes/mod.rs",
     "rust/crates/api/src/repositories/mod.rs",
     "rust/crates/jobs/src/lib.rs",
+    // Deploy and container inputs (#1319): the pipeline definition, build targets and build contexts.
+    "Jenkinsfile",
+    "Makefile",
+    "rust/Makefile",
+    ".dockerignore",
+    "rust/.dockerignore",
 ];
 
 #[allow(dead_code)]
@@ -126,7 +139,8 @@ impl SensitivePathPolicy {
             return true;
         }
         let basename = path.rsplit('/').next().unwrap_or(path);
-        SENSITIVE_BASENAMES.contains(&basename)
+        // Every Dockerfile wherever it lives, including variants such as `Dockerfile.orchestrator`.
+        SENSITIVE_BASENAMES.contains(&basename) || basename == "Dockerfile" || basename.starts_with("Dockerfile.")
     }
 }
 
@@ -766,6 +780,55 @@ mod tests {
         assert!(!blocked(&["docs/third_party/notes.md"]));
         // A file that merely contains one of the names is not a manifest.
         for path in ["docs/Cargo.toml.md", "my-package.json.bak", "notes/build.rs.txt", "src/cargo/config.ts"] {
+            assert!(!blocked(&[path]), "{path} must not be sensitive");
+        }
+    }
+
+    #[test]
+    fn deploy_and_container_inputs_are_sensitive() {
+        for path in [
+            "docker/compose.yml",
+            "docker/compose.external.yml",
+            "docker/nats.conf",
+            "docker/scripts/deploy-test.sh",
+            "scripts/deploy.sh",
+            "scripts/deploy-release.mjs",
+            "scripts/lib/deploy-release/state.mjs",
+            "rust/crates/orchestrator/migrations/014_x.sql",
+            "Jenkinsfile",
+            "Makefile",
+            "rust/Makefile",
+            ".dockerignore",
+            "rust/.dockerignore",
+            "Dockerfile",
+            "rust/Dockerfile",
+            "rust/Dockerfile.orchestrator",
+            "rust/Dockerfile.sidecar",
+            "docker/Dockerfile.deploy-runner",
+            "tools/new-image/Dockerfile",
+            "tools/new-image/Dockerfile.dockerignore",
+        ] {
+            assert!(blocked(&[path]), "{path} must be sensitive");
+        }
+        // Look-alikes: the prefixes anchor at the repository root, the exact names are exact,
+        // and the Dockerfile rule needs the exact basename or the `Dockerfile.` prefix.
+        for path in [
+            "src/app/features/docker/Panel.tsx",
+            "src/app/shared/scripts/run.ts",
+            "docs/scripts.md",
+            "dockerfiles/notes.txt",
+            "rust/crates/orchestrator/src/migrations.rs",
+            "rust/crates/orchestrator/migrations_old/001.sql",
+            "Jenkinsfile.md",
+            "docs/Makefile.md",
+            "rust/Makefile.bak",
+            ".dockerignore.bak",
+            "src/dockerignore.ts",
+            "docs/Dockerfiles.md",
+            "docs/Dockerfile-guide.md",
+            "src/MyDockerfile",
+            "src/app/dockerfile.ts",
+        ] {
             assert!(!blocked(&[path]), "{path} must not be sensitive");
         }
     }
