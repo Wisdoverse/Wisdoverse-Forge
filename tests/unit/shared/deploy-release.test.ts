@@ -41,6 +41,7 @@ import { loadImageVolumes, loadVolumeClasses } from '../../../scripts/deploy-rel
 import {
   atomicWrite,
   createExecutor,
+  isVolumeNotFound,
   ensureDir,
 } from '../../../scripts/lib/deploy-release/effects.js'
 import { EXIT, deploy, recover } from '../../../scripts/lib/deploy-release/engine.js'
@@ -1974,6 +1975,30 @@ describe('round 10 review: a published port range on a probed binding', () => {
 })
 
 describe("rehearsal pass 2: the daemon's real not-found answer for a volume", () => {
+  it('only the whole not-found message for exactly this name means absent', () => {
+    expect(isVolumeNotFound('Error response from daemon: volume v29 not found\n', 'v29')).toBe(true)
+    expect(isVolumeNotFound('Error: No such volume: old', 'old')).toBe(true)
+    expect(isVolumeNotFound('Error response from daemon: get a.b: no such volume', 'a.b')).toBe(
+      true
+    )
+    // A regex metacharacter in the name is literal.
+    expect(isVolumeNotFound('Error response from daemon: volume axb not found', 'a.b')).toBe(false)
+    // Extra text around the phrase (a proxy, a timeout) is an error, never "absent".
+    expect(
+      isVolumeNotFound(
+        'proxy: volume data not found in upstream cache; context deadline exceeded',
+        'data'
+      )
+    ).toBe(false)
+    expect(
+      isVolumeNotFound(
+        'Error response from daemon: volume data not found\ncontext deadline exceeded',
+        'data'
+      )
+    ).toBe(false)
+    expect(isVolumeNotFound('Error response from daemon: network v29 not found', 'v29')).toBe(false)
+  })
+
   it('"volume <name> not found" (Docker 29) and "No such volume" mean absent; anything else is an error', () => {
     const tmp = tmpDir()
     const bin = path.join(tmp, 'bin')

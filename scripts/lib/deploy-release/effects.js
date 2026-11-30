@@ -145,6 +145,19 @@ async function fetchJson(url) {
   }
 }
 
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** True only when stderr is exactly a "this volume does not exist" answer for `name`. */
+export function isVolumeNotFound(stderr, name) {
+  const msg = String(stderr ?? '').trim()
+  const n = escapeRegExp(name)
+  return [
+    new RegExp(`^Error response from daemon: volume ${n} not found$`),
+    new RegExp(`^Error response from daemon: get ${n}: no such volume$`),
+    new RegExp(`^Error: No such volume: ${n}$`),
+  ].some((re) => re.test(msg))
+}
+
 export function createExecutor(cfg, log) {
   const run = (cmd, args, { env = {}, allowFail = false, inherit = false, input } = {}) => {
     const r = spawnSync(cmd, args, {
@@ -347,8 +360,9 @@ export function createExecutor(cfg, log) {
     if (r.status !== 0) {
       const err = r.stderr ?? ''
       // The daemon answers a missing volume with 404 "volume <name> not found" (Docker 29); older
-      // CLIs print "No such volume". Only these two mean absent.
-      if (/no such volume/i.test(err) || err.includes(`volume ${name} not found`)) {
+      // daemons and CLIs say "no such volume". Only the WHOLE message in one of these exact forms,
+      // for exactly this name, means absent; any extra text (a proxy, a timeout) is an error.
+      if (isVolumeNotFound(err, name)) {
         return { exists: false, driver: null }
       }
       const cls = /permission denied/i.test(err)
