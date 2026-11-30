@@ -18,7 +18,10 @@
 // on any drift in the unified `ServerMessage` enum: a variant added, removed, or
 // renamed without a matching fixture + LIVE_SERVER entry (§3b). Since PR-E the
 // enum owns ALL live server frames — the two `orchestration:*` producers were
-// reconciled onto one adapter and folded in, retiring the literal anchor.
+// reconciled onto one adapter and folded in, retiring the literal anchor. Since
+// #1366 the frames once hand-built as `json!` and relayed over NATS (credential,
+// context candidate, workflow, review escalation) are enum variants too, so the
+// separate relayed registry from #1327 is gone.
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -42,6 +45,14 @@ const LIVE_SERVER = [
   { type: 'project_clone:status_update', fixture: 'project_clone_status_update.json' },
   { type: 'orchestration:participant_update', fixture: 'orchestration_participant_update.json' },
   { type: 'orchestration:task_update', fixture: 'orchestration_task_update.json' },
+  // Formerly hand-built `json!` frames relayed over NATS; typed in #1366.
+  { type: 'credential:status_update', fixture: 'credential_status_update.json' },
+  { type: 'context_candidate.created', fixture: 'context_candidate.created.json' },
+  { type: 'context_candidate.approved', fixture: 'context_candidate.approved.json' },
+  { type: 'context_candidate.rejected', fixture: 'context_candidate.rejected.json' },
+  { type: 'workflow:status', fixture: 'workflow_status.json' },
+  { type: 'workflow:node_status', fixture: 'workflow_node_status.json' },
+  { type: 'review.escalated', fixture: 'review.escalated.json' },
 ]
 
 // Out-of-band control frames the Rust WS handler emits that are NOT part of the
@@ -120,6 +131,13 @@ const ENUM_BACKED = new Set([
   'terminal_error',
   'orchestration:task_update',
   'orchestration:participant_update',
+  'credential:status_update',
+  'context_candidate.created',
+  'context_candidate.approved',
+  'context_candidate.rejected',
+  'workflow:status',
+  'workflow:node_status',
+  'review.escalated',
 ])
 const wsProtocolRel = 'rust/crates/core/src/ws_protocol.rs'
 const wsProtocolAbs = path.join(repoRoot, wsProtocolRel)
@@ -181,7 +199,12 @@ const tsSource = fs.readFileSync(protocolTs, 'utf8')
 const serverStart = tsSource.indexOf('export type ServerMessage')
 const clientStart = tsSource.indexOf('export type ClientMessage')
 const serverBlock = tsSource.slice(serverStart, clientStart >= 0 ? clientStart : undefined)
-const tsServerTypes = new Set([...serverBlock.matchAll(/type:\s*'([a-z_.:]+)'/g)].map((m) => m[1]))
+// `type:` may carry a union of literals, possibly wrapped onto the next line.
+const tsServerTypes = new Set(
+  [...serverBlock.matchAll(/\btype:\s*((?:'[a-z_.:]+'\s*\|?\s*)+)/g)].flatMap((m) =>
+    [...m[1].matchAll(/'([a-z_.:]+)'/g)].map((t) => t[1])
+  )
+)
 
 const liveTypes = new Set(LIVE_SERVER.map((m) => m.type))
 // Dead: declared in TS but not a live Rust producer (legacy TS-server frames).
@@ -202,70 +225,6 @@ notes.push(
 notes.push(
   `  Rust-only-missing-from-TS (${rustOnly.length}, PR-A adds): ${rustOnly.join(', ') || '(none — done)'}`
 )
-
-// --- 4b. Relayed frames: hand-built `json!` / orchestrator frames (#1327) ---
-// `RelayedServerMessage` in protocol.ts lists frames that are NOT Rust enum
-// variants, so §3b cannot see them. Each tag is registered here with the file
-// of its Rust producer (which must still contain the tag literal). Their golden
-// fixtures are deferred until a Rust-side test can lock them (#1366).
-const RELAYED_SERVER = [
-  { type: 'credential:status_update', producer: 'rust/bins/server/src/main.rs' },
-  { type: 'context_candidate.created', producer: 'rust/crates/api/src/domain/context.rs' },
-  { type: 'context_candidate.approved', producer: 'rust/crates/api/src/domain/context.rs' },
-  { type: 'context_candidate.rejected', producer: 'rust/crates/api/src/domain/context.rs' },
-  { type: 'workflow:status', producer: 'rust/crates/orchestrator/src/workflow/activities.rs' },
-  { type: 'workflow:node_status', producer: 'rust/crates/orchestrator/src/workflow/activities.rs' },
-  {
-    type: 'review.escalated',
-    producer: 'rust/crates/orchestrator/src/review_escalation_reaper.rs',
-  },
-]
-// Routed by the browser, but no Rust producer exists (see #1366).
-const RELAYED_NO_PRODUCER = ['context_application.recorded', 'context_feedback.submitted']
-
-const relayedStart = tsSource.indexOf('export type RelayedServerMessage')
-const relayedEnd = tsSource.search(/export (?:interface|type) RealtimeControlFrame\b/)
-if (relayedStart < 0 || relayedEnd < 0) {
-  errors.push(
-    'RelayedServerMessage union (or RealtimeControlFrame after it) missing from protocol.ts'
-  )
-} else {
-  const relayedBlock = tsSource
-    .slice(relayedStart, relayedEnd)
-    .split('\n')
-    .filter((line) => !line.trim().startsWith('//') && !line.trim().startsWith('*'))
-    .join('\n')
-  // `type:` may carry a union of literals, possibly wrapped onto the next line.
-  const relayedTypes = new Set(
-    [...relayedBlock.matchAll(/\btype:\s*((?:'[a-z_.:]+'\s*\|?\s*)+)/g)].flatMap((m) =>
-      [...m[1].matchAll(/'([a-z_.:]+)'/g)].map((t) => t[1])
-    )
-  )
-  const registered = new Set([...RELAYED_SERVER.map((r) => r.type), ...RELAYED_NO_PRODUCER])
-  for (const tag of relayedTypes) {
-    if (!registered.has(tag)) {
-      errors.push(
-        `RelayedServerMessage tag '${tag}' is not in RELAYED_SERVER / RELAYED_NO_PRODUCER — register its Rust producer`
-      )
-    }
-  }
-  for (const tag of registered) {
-    if (!relayedTypes.has(tag)) {
-      errors.push(`relayed registry tag '${tag}' is no longer in the RelayedServerMessage union`)
-    }
-  }
-  for (const { type, producer } of RELAYED_SERVER) {
-    const abs = path.join(repoRoot, producer)
-    if (!fs.existsSync(abs)) {
-      errors.push(`relayed producer ${producer} for '${type}' does not exist`)
-    } else if (!fs.readFileSync(abs, 'utf8').includes(`"${type}"`)) {
-      errors.push(`relayed producer ${producer} no longer contains the tag "${type}"`)
-    }
-  }
-  notes.push(
-    `  relayed (non-enum) frames: ${RELAYED_SERVER.length} with producer anchors, ${RELAYED_NO_PRODUCER.length} with no producer (fixtures deferred, #1366)`
-  )
-}
 
 // --- 5. PROTOCOL_VERSION parity (Rust <-> TS) ---
 // Both sides declare the wire-contract version; a bump must land in the same PR.

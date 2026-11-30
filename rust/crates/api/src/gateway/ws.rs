@@ -768,6 +768,122 @@ mod tests {
         proxy.abort();
     }
 
+    /// Minimal in-process NATS broker for literal subjects: INFO/PING/SUB/PUB,
+    /// delivering a PUB to every subscription whose subject is byte-identical,
+    /// which is NATS matching for wildcard-free subjects. A wildcard SUB panics,
+    /// so this fake cannot quietly stand in for semantics it does not model.
+    async fn start_literal_nats_broker() -> String {
+        type Subscriptions = Arc<std::sync::Mutex<Vec<(String, String, mpsc::UnboundedSender<Vec<u8>>)>>>;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("nats://{}", listener.local_addr().unwrap());
+        let subscriptions: Subscriptions = Arc::default();
+        tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let subscriptions = subscriptions.clone();
+                tokio::spawn(async move {
+                    let (read, mut write) = socket.into_split();
+                    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+                    tokio::spawn(async move {
+                        while let Some(bytes) = out_rx.recv().await {
+                            if write.write_all(&bytes).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                    out_tx.send(b"INFO {\"max_payload\":1048576}\r\n".to_vec()).unwrap();
+                    let mut lines = tokio::io::BufReader::new(read);
+                    let mut line = String::new();
+                    while lines.read_line(&mut line).await.unwrap_or(0) > 0 {
+                        let parts: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+                        line.clear();
+                        match parts.first().map(String::as_str) {
+                            Some("PING") => {
+                                let _ = out_tx.send(b"PONG\r\n".to_vec());
+                            }
+                            Some("SUB") => {
+                                let (subject, sid) = (&parts[1], parts.last().unwrap());
+                                assert!(!subject.contains(['*', '>']), "fake broker models literal subjects only");
+                                subscriptions.lock().unwrap().push((subject.clone(), sid.clone(), out_tx.clone()));
+                            }
+                            Some("PUB") => {
+                                let len: usize = parts.last().unwrap().parse().unwrap();
+                                let mut payload = vec![0u8; len + 2];
+                                tokio::io::AsyncReadExt::read_exact(&mut lines, &mut payload).await.unwrap();
+                                payload.truncate(len);
+                                for (subject, sid, tx) in subscriptions.lock().unwrap().iter() {
+                                    if *subject == parts[1] {
+                                        let mut frame = format!("MSG {subject} {sid} {len}\r\n").into_bytes();
+                                        frame.extend_from_slice(&payload);
+                                        frame.extend_from_slice(b"\r\n");
+                                        let _ = tx.send(frame);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    async fn ready_relay(url: &str, scope: &TenantScope) -> mpsc::Receiver<String> {
+        let (tx, mut rx) = mpsc::channel(16);
+        let outbound = OutboundTx { tx, close: Arc::new(tokio::sync::Notify::new()) };
+        let client = async_nats::connect(url).await.unwrap();
+        tokio::spawn(relay_nats(Some(client), subscription_subjects(scope), outbound));
+        assert_eq!(next_relay_frame(&mut rx).await, realtime_ready_frame());
+        rx
+    }
+
+    /// #1366: a context candidate event published for org A reaches org A's
+    /// browser session for every scope kind, and never org B's session — even
+    /// when org B's session has the same user/team/project ids.
+    #[tokio::test]
+    async fn context_candidate_events_reach_only_their_organizations_sessions() {
+        use crate::domain::context::{ContextCandidateBroadcast, ContextCandidateBroadcastEvent};
+
+        let url = start_literal_nats_broker().await;
+        let (user, team, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let scope_in = |org: Uuid| {
+            TenantScope::with_axes(
+                OrgId::from(org),
+                UserId::from(user),
+                Some(WorkspaceId::from(Uuid::new_v4())),
+                Some(TeamId::from(team)),
+                Some(ProjectId::from(project)),
+            )
+        };
+        let (org_a, org_b) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut session_a = ready_relay(&url, &scope_in(org_a)).await;
+        let mut session_b = ready_relay(&url, &scope_in(org_b)).await;
+        let publisher = async_nats::connect(&url).await.unwrap();
+
+        for (scope_kind, scope_id) in [("user", user), ("team", team), ("project", project), ("org", org_a)] {
+            let broadcast = ContextCandidateBroadcast::new(
+                ContextCandidateBroadcastEvent::Created,
+                Uuid::new_v4(),
+                "memory",
+                "pending",
+                scope_kind,
+                scope_id,
+            );
+            let frame = broadcast.payload().to_string();
+            publisher.publish(broadcast.subject(org_a), frame.clone().into()).await.unwrap();
+            let sentinel = format!("sentinel-a-{scope_kind}");
+            publisher.publish(format!("broadcast.{org_a}"), sentinel.clone().into()).await.unwrap();
+            // The candidate frame must arrive before the sentinel published after it.
+            assert_eq!(next_relay_frame(&mut session_a).await, frame, "{scope_kind}-scoped candidate missed org A");
+            assert_eq!(next_relay_frame(&mut session_a).await, sentinel);
+        }
+
+        // Org B's first frame is its own sentinel: none of org A's events reached it.
+        publisher.publish(format!("broadcast.{org_b}"), "sentinel-b".into()).await.unwrap();
+        assert_eq!(next_relay_frame(&mut session_b).await, "sentinel-b", "org B received another org's event");
+    }
+
     #[test]
     fn ws_query_deserializes() {
         let query: WsQuery = serde_json::from_str(r#"{"token":"eyJhbGciOiJIUzI1NiJ9.test.sig"}"#).unwrap();

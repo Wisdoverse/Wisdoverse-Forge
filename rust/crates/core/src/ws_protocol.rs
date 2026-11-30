@@ -22,7 +22,9 @@
 //! `orchestration:task_update` producers onto one adapter
 //! (`jobs::orchestration_realtime::task_summary`) and folded
 //! `orchestration:task_update` + `orchestration:participant_update` into this
-//! enum — it now owns EVERY live server frame.
+//! enum. #1366 folded in the frames that used to be hand-built `json!` relayed
+//! over NATS (credential status, context candidate, workflow status/node status,
+//! review escalation) — the enum owns EVERY live server frame.
 //!
 //! Byte note: internal tagging emits `type` first, then fields in declaration
 //! order; some legacy `json!` producers emitted `payload` first (a
@@ -99,6 +101,46 @@ pub enum ServerMessage {
     /// `jobs::participant_liveness::publish_participant_update`.
     #[serde(rename = "orchestration:participant_update")]
     OrchestrationParticipantUpdate { payload: OrchestrationParticipantUpdatePayload },
+    /// A member's CLI credential was revoked. Producer:
+    /// `api` `domain::cli_auth_proxy::RevokedCliCredential::status_update_frame`,
+    /// published on `broadcast.{org}` for every organization of the owner.
+    #[serde(rename = "credential:status_update")]
+    CredentialStatusUpdate { payload: CredentialStatusPayload },
+    /// A context candidate was proposed. FLAT on the wire like `event`. Producer:
+    /// `api` `domain::context::ContextCandidateBroadcast`, published on the
+    /// candidate scope's gateway subject.
+    #[serde(rename = "context_candidate.created")]
+    ContextCandidateCreated(ContextCandidateFrame),
+    /// A context candidate was approved (same producer and subject rule).
+    #[serde(rename = "context_candidate.approved")]
+    ContextCandidateApproved(ContextCandidateFrame),
+    /// A context candidate was rejected (same producer and subject rule).
+    #[serde(rename = "context_candidate.rejected")]
+    ContextCandidateRejected(ContextCandidateFrame),
+    /// A workflow reached a final status. Producer: the orchestrator's
+    /// `WorkflowActivities::emit_workflow_status`, relayed on `broadcast.{org}`.
+    #[serde(rename = "workflow:status")]
+    WorkflowStatus {
+        #[serde(rename = "orgId")]
+        org_id: String,
+        payload: WorkflowStatusPayload,
+    },
+    /// A workflow node changed status. Producer: the orchestrator's
+    /// `WorkflowActivities::emit_node_status`, relayed on `broadcast.{org}`.
+    #[serde(rename = "workflow:node_status")]
+    WorkflowNodeStatus {
+        #[serde(rename = "orgId")]
+        org_id: String,
+        payload: WorkflowNodeStatusPayload,
+    },
+    /// A review passed its deadline. Producer: the orchestrator's
+    /// `review_escalation_reaper`, relayed on `broadcast.{org}`.
+    #[serde(rename = "review.escalated")]
+    ReviewEscalated {
+        #[serde(rename = "orgId")]
+        org_id: String,
+        payload: ReviewEscalatedPayload,
+    },
 }
 
 impl ServerMessage {
@@ -302,6 +344,80 @@ impl TaskContextCounts {
     }
 }
 
+/// Payload of [`ServerMessage::CredentialStatusUpdate`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CredentialStatusPayload {
+    pub action: String,
+    #[serde(rename = "eventId")]
+    pub event_id: Uuid,
+    pub credential: CredentialStatus,
+}
+
+/// The credential snapshot inside [`CredentialStatusPayload`]. `revoked_at` is
+/// RFC3339 text, formatted by the producer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CredentialStatus {
+    #[serde(rename = "ownerUserId")]
+    pub owner_user_id: Uuid,
+    #[serde(rename = "cliTool")]
+    pub cli_tool: String,
+    pub status: String,
+    pub reason: String,
+    #[serde(rename = "revokedAt")]
+    pub revoked_at: String,
+}
+
+/// Body of the three `context_candidate.*` frames. `timestamp` is RFC3339 text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextCandidateFrame {
+    #[serde(rename = "candidateId")]
+    pub candidate_id: Uuid,
+    #[serde(rename = "itemKind")]
+    pub item_kind: String,
+    pub state: String,
+    #[serde(rename = "scopeKind")]
+    pub scope_kind: String,
+    #[serde(rename = "scopeId")]
+    pub scope_id: Uuid,
+    pub timestamp: String,
+}
+
+/// Payload of [`ServerMessage::WorkflowStatus`]. `status` is the orchestrator's
+/// snake_case `WorkflowStatus`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowStatusPayload {
+    #[serde(rename = "workflowId")]
+    pub workflow_id: String,
+    pub status: String,
+}
+
+/// Payload of [`ServerMessage::WorkflowNodeStatus`]. `workflow_id` names the
+/// workflow the node belongs to, so the browser groups nodes by workflow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowNodeStatusPayload {
+    #[serde(rename = "workflowId")]
+    pub workflow_id: String,
+    #[serde(rename = "nodeId")]
+    pub node_id: String,
+    #[serde(rename = "nodeName")]
+    pub node_name: String,
+    pub status: String,
+    pub detail: Option<String>,
+}
+
+/// Payload of [`ServerMessage::ReviewEscalated`]. `due_at` is RFC3339 text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReviewEscalatedPayload {
+    #[serde(rename = "reviewId")]
+    pub review_id: Uuid,
+    #[serde(rename = "taskId")]
+    pub task_id: Uuid,
+    #[serde(rename = "dueAt")]
+    pub due_at: Option<String>,
+    #[serde(rename = "overdueSecs")]
+    pub overdue_secs: Option<i64>,
+}
+
 /// `params.task` + `params.message` shape the legacy/A2A clients send.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskParams {
@@ -323,7 +439,7 @@ mod tests {
     #[test]
     fn server_message_roundtrips_every_fixture() {
         // Paths are relative to THIS source file: src → core → crates → rust → repo root.
-        let fixtures: [(&str, &str); 8] = [
+        let fixtures: [(&str, &str); 15] = [
             ("event", include_str!("../../../../tests/fixtures/ws-protocol/event.json")),
             ("turn_invalidate", include_str!("../../../../tests/fixtures/ws-protocol/turn_invalidate.json")),
             ("cli_image.updated", include_str!("../../../../tests/fixtures/ws-protocol/cli_image.updated.json")),
@@ -341,6 +457,25 @@ mod tests {
                 "orchestration:participant_update",
                 include_str!("../../../../tests/fixtures/ws-protocol/orchestration_participant_update.json"),
             ),
+            (
+                "credential:status_update",
+                include_str!("../../../../tests/fixtures/ws-protocol/credential_status_update.json"),
+            ),
+            (
+                "context_candidate.created",
+                include_str!("../../../../tests/fixtures/ws-protocol/context_candidate.created.json"),
+            ),
+            (
+                "context_candidate.approved",
+                include_str!("../../../../tests/fixtures/ws-protocol/context_candidate.approved.json"),
+            ),
+            (
+                "context_candidate.rejected",
+                include_str!("../../../../tests/fixtures/ws-protocol/context_candidate.rejected.json"),
+            ),
+            ("workflow:status", include_str!("../../../../tests/fixtures/ws-protocol/workflow_status.json")),
+            ("workflow:node_status", include_str!("../../../../tests/fixtures/ws-protocol/workflow_node_status.json")),
+            ("review.escalated", include_str!("../../../../tests/fixtures/ws-protocol/review.escalated.json")),
         ];
 
         for (tag, raw) in fixtures {

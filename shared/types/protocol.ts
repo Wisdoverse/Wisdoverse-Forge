@@ -83,26 +83,8 @@ export type ServerMessage =
         details: Record<string, unknown>
       }
     }
-
-/** Client -> Server messages. Only the terminal_* tags are parsed by the Rust
- * `handle_client_message` (ws.rs); the old subscribe/voice/ping/permission tags
- * were removed in MS-3 PR-A (never handled server-side). */
-export type ClientMessage =
-  | { type: 'terminal_input'; payload: { agentId: string; keys: string[] } }
-  | { type: 'terminal_attach'; payload: { agentId: string; cols: number; rows: number } }
-  | { type: 'terminal_detach'; payload: { agentId: string } }
-  | { type: 'terminal_data'; payload: { agentId: string; data: string } }
-  | { type: 'terminal_resize'; payload: { agentId: string; cols: number; rows: number } }
-
-/**
- * Server -> Client frames that are NOT variants of the Rust `ServerMessage` enum:
- * hand-built `json!` frames relayed verbatim from NATS `broadcast.*` by the
- * gateway. They have no golden fixture yet (locking them needs a Rust-side
- * test); `src/app/hooks/wsFrameCoverage.ts` lists each with its emitter.
- * Kept out of `ServerMessage` so the drift gate's enum mirror stays exact.
- */
-export type RelayedServerMessage =
-  // rust/bins/server/src/main.rs (`publish_cli_credential_notifications`).
+  // rust/crates/api/src/domain/cli_auth_proxy.rs (`status_update_frame`),
+  // published on `broadcast.{org}` for each organization of the owner.
   | {
       type: 'credential:status_update'
       payload: {
@@ -117,8 +99,8 @@ export type RelayedServerMessage =
         }
       }
     }
-  // FLAT frame from `ContextCandidateBroadcast::payload`
-  // (rust/crates/api/src/domain/context.rs).
+  // FLAT frame from `ContextCandidateBroadcast` (rust/crates/api/src/domain/context.rs),
+  // published on the candidate scope's gateway subject.
   | {
       type:
         'context_candidate.created' | 'context_candidate.approved' | 'context_candidate.rejected'
@@ -139,7 +121,13 @@ export type RelayedServerMessage =
   | {
       type: 'workflow:node_status'
       orgId: string
-      payload: { nodeId: string; nodeName: string; status: string; detail: string | null }
+      payload: {
+        workflowId: string
+        nodeId: string
+        nodeName: string
+        status: string
+        detail: string | null
+      }
     }
   | {
       type: 'review.escalated'
@@ -151,12 +139,16 @@ export type RelayedServerMessage =
         overdueSecs: number | null
       }
     }
-  // No Rust producer exists for these two tags; the browser still routes them to
-  // the context reducer, which accepts either a `payload` object or flat fields.
-  | {
-      type: 'context_application.recorded' | 'context_feedback.submitted'
-      [key: string]: unknown
-    }
+
+/** Client -> Server messages. Only the terminal_* tags are parsed by the Rust
+ * `handle_client_message` (ws.rs); the old subscribe/voice/ping/permission tags
+ * were removed in MS-3 PR-A (never handled server-side). */
+export type ClientMessage =
+  | { type: 'terminal_input'; payload: { agentId: string; keys: string[] } }
+  | { type: 'terminal_attach'; payload: { agentId: string; cols: number; rows: number } }
+  | { type: 'terminal_detach'; payload: { agentId: string } }
+  | { type: 'terminal_data'; payload: { agentId: string; data: string } }
+  | { type: 'terminal_resize'; payload: { agentId: string; cols: number; rows: number } }
 
 /**
  * Out-of-band gateway control frames (no `type`). Readiness reports the
@@ -167,7 +159,7 @@ export type RealtimeControlFrame =
   | { ok: false; error: 'real-time updates unavailable' | 'real-time updates disconnected' }
 
 /** Every frame the browser socket can receive and decode by `type`. */
-export type InboundServerMessage = ServerMessage | RelayedServerMessage
+export type InboundServerMessage = ServerMessage
 
 // ============================================================================
 // REST: GET /api/v1/me

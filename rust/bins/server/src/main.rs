@@ -1158,21 +1158,7 @@ async fn publish_cli_credential_notifications(
             continue;
         }
 
-        let event_id = sqlx::types::Uuid::now_v7();
-        let message = serde_json::json!({
-            "type": "credential:status_update",
-            "payload": {
-                "action": "credential.revoked",
-                "eventId": event_id,
-                "credential": {
-                    "ownerUserId": credential.user_id,
-                    "cliTool": credential.cli_tool,
-                    "status": "expired",
-                    "reason": credential.reason,
-                    "revokedAt": credential.revoked_at.to_rfc3339(),
-                },
-            },
-        });
+        let message = credential.status_update_frame(sqlx::types::Uuid::now_v7());
         let payload = match serde_json::to_vec(&message) {
             Ok(payload) => payload,
             Err(err) => {

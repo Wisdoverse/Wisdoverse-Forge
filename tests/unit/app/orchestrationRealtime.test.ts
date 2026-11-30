@@ -80,16 +80,29 @@ describe('handleOrchestrationWsMessage', () => {
     expect(node).toEqual({ name: 'Build', status: 'running', detail: 'compiling' })
   })
 
-  it('workflow:node_status without a workflowId falls back to an "unknown" group', () => {
+  it('workflow:node_status groups the same node id under each of its workflows', () => {
+    for (const workflowId of ['wf-1', 'wf-2']) {
+      handleOrchestrationWsMessage({
+        type: 'workflow:node_status',
+        payload: { workflowId, nodeId: 'node-x', status: `done-in-${workflowId}` },
+      })
+    }
+
+    const { workflows } = useWorkflowStore.getState()
+    expect(Object.keys(workflows).sort()).toEqual(['wf-1', 'wf-2'])
+    expect(workflows['wf-1']?.['node-x']?.status).toBe('done-in-wf-1')
+    expect(workflows['wf-2']?.['node-x']?.status).toBe('done-in-wf-2')
+    // nodeName falls back to the nodeId when absent.
+    expect(workflows['wf-1']?.['node-x']?.name).toBe('node-x')
+  })
+
+  it('drops a workflow:node_status without a workflowId instead of inventing a group', () => {
     handleOrchestrationWsMessage({
       type: 'workflow:node_status',
       payload: { nodeId: 'node-x', status: 'completed' },
     })
 
-    const node = useWorkflowStore.getState().workflows.unknown?.['node-x']
-    expect(node?.status).toBe('completed')
-    // nodeName falls back to the nodeId when absent.
-    expect(node?.name).toBe('node-x')
+    expect(useWorkflowStore.getState().workflows).toEqual({})
   })
 
   it('ignores a malformed workflow:status frame without throwing', () => {
@@ -171,10 +184,15 @@ describe('dispatchWsMessage routes orchestration events to the handler', () => {
     dispatchWsMessage({
       type: 'workflow:node_status',
       orgId: 'org-1',
-      // Wire shape of emit_node_status (orchestrator workflow/activities.rs): it
-      // carries no workflowId, so the reducer files the node under 'unknown'.
-      payload: { nodeId: 'n1', nodeName: 'Test', status: 'running', detail: null },
+      // Wire shape of emit_node_status (orchestrator workflow/activities.rs).
+      payload: {
+        workflowId: 'wf-9',
+        nodeId: 'n1',
+        nodeName: 'Test',
+        status: 'running',
+        detail: null,
+      },
     })
-    expect(useWorkflowStore.getState().workflows.unknown?.n1?.status).toBe('running')
+    expect(useWorkflowStore.getState().workflows['wf-9']?.n1?.status).toBe('running')
   })
 })

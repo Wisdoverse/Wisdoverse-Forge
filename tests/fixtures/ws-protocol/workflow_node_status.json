@@ -1,0 +1,11 @@
+{
+  "orgId": "00000000-0000-0000-0000-000000000051",
+  "payload": {
+    "detail": "dependency failed",
+    "nodeId": "00000000-0000-0000-0000-000000000053",
+    "nodeName": "Run tests",
+    "status": "failed",
+    "workflowId": "00000000-0000-0000-0000-000000000052"
+  },
+  "type": "workflow:node_status"
+}

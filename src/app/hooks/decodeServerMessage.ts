@@ -69,10 +69,6 @@ const CONTEXT_CANDIDATE_TYPES = [
   'context_candidate.approved',
   'context_candidate.rejected',
 ] as const
-const UNPRODUCED_CONTEXT_TYPES = [
-  'context_application.recorded',
-  'context_feedback.submitted',
-] as const
 
 function taskSummary(v: unknown): TaskSummary {
   const t = obj(v)
@@ -135,8 +131,6 @@ function message(type: string, f: Record<string, unknown>): InboundServerMessage
       timestamp: str(f.timestamp),
     }
   }
-  const unproduced = UNPRODUCED_CONTEXT_TYPES.find((t) => t === type)
-  if (unproduced) return { ...f, type: unproduced }
 
   switch (type) {
     case 'event':
@@ -253,6 +247,7 @@ function message(type: string, f: Record<string, unknown>): InboundServerMessage
         type,
         orgId: str(f.orgId),
         payload: {
+          workflowId: str(p.workflowId),
           nodeId: str(p.nodeId),
           nodeName: str(p.nodeName),
           status: str(p.status),

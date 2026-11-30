@@ -15,6 +15,7 @@ import {
 import { CONTROL_FRAME_FIXTURES, WS_FRAME_FIXTURES } from '@app/hooks/wsFrameCoverage'
 import { useNavigationStore } from '@app/entities/navigation'
 import { resetContextHandlerDedupeForTests } from '@app/features/context/model/contextRealtime'
+import { useWorkflowStore } from '@app/features/orchestration/model/workflowStore'
 
 beforeEach(() => {
   useBoardStore.getState().reset()
@@ -267,36 +268,6 @@ describe('dispatchWsMessage', () => {
     // Counted every time, logged once per type.
     expect(unknownWsFrameCount('unknown_thing')).toBe(2)
     expect(warn).toHaveBeenCalledTimes(3)
-  })
-
-  it('dispatches context_application.recorded to task context counts', () => {
-    useBoardStore.getState().setSelectedGroupId('g1')
-    useBoardStore.getState().setTasks([
-      {
-        id: 'task-context-ws',
-        groupId: 'g1',
-        state: 'working',
-        method: 'code',
-        params: { task: 'Use approved context', message: '' },
-        priority: 'normal',
-        progress: 0,
-        createdAt: '2026-04-03T00:00:00Z',
-        updatedAt: '2026-04-03T00:00:00Z',
-      },
-    ])
-
-    dispatchWsMessage({
-      type: 'context_application.recorded',
-      payload: {
-        eventId: 'context-ws-1',
-        taskId: 'task-context-ws',
-        groupId: 'g1',
-        contextCounts: { appliedMemories: 1, appliedSkills: 2, total: 3 },
-      },
-    })
-
-    const all = Object.values(useBoardStore.getState().columns).flat()
-    expect(all[0].contextCounts).toEqual({ appliedMemories: 1, appliedSkills: 2, total: 3 })
   })
 
   it('dispatches context candidate events to the approval queue count', () => {
@@ -1244,6 +1215,69 @@ const FIXTURE_EFFECTS: Record<
           id: 'task-owner:00000000-0000-0000-0000-000000000021:blocked',
           taskTitle: 'Deploy staging',
           ownerUserId: '00000000-0000-0000-0000-000000000023',
+        }),
+      ])
+    },
+  },
+  'credential:status_update': {
+    seed: () => {
+      localStorage.setItem(
+        'af:auth:user',
+        JSON.stringify({ id: '00000000-0000-0000-0000-000000000031' })
+      )
+    },
+    check: () => {
+      expect(useFeedStore.getState().notifications).toEqual([
+        expect.objectContaining({
+          id: 'credential-owner:00000000-0000-0000-0000-000000000031:claude:expired:00000000-0000-0000-0000-000000000032',
+          type: 'credential_expired',
+          timestamp: Date.parse('2026-05-18T04:00:00+00:00'),
+        }),
+      ])
+    },
+  },
+  'context_candidate.created': {
+    check: () => expect(useContextStore.getState().pendingCandidateCount).toBe(1),
+  },
+  'context_candidate.approved': {
+    seed: () => useContextStore.getState().incrementPendingCandidateCount(),
+    check: () => expect(useContextStore.getState().pendingCandidateCount).toBe(0),
+  },
+  'context_candidate.rejected': {
+    seed: () => useContextStore.getState().incrementPendingCandidateCount(),
+    check: () => expect(useContextStore.getState().pendingCandidateCount).toBe(0),
+  },
+  'workflow:status': {
+    check: () => {
+      expect(useFeedStore.getState().feedItems).toEqual([
+        expect.objectContaining({
+          type: 'workflow_status',
+          taskTitle: 'Background work 00000000 failed',
+        }),
+      ])
+    },
+  },
+  'workflow:node_status': {
+    seed: () => useWorkflowStore.getState().reset(),
+    check: () => {
+      expect(useWorkflowStore.getState().workflows).toEqual({
+        '00000000-0000-0000-0000-000000000052': {
+          '00000000-0000-0000-0000-000000000053': {
+            name: 'Run tests',
+            status: 'failed',
+            detail: 'dependency failed',
+          },
+        },
+      })
+    },
+  },
+  'review.escalated': {
+    check: () => {
+      expect(useFeedStore.getState().notifications).toEqual([
+        expect.objectContaining({
+          id: 'review-escalated:00000000-0000-0000-0000-000000000061',
+          type: 'review_escalated',
+          taskId: '00000000-0000-0000-0000-000000000062',
         }),
       ])
     },
