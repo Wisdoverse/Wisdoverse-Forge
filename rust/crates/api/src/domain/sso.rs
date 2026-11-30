@@ -58,8 +58,13 @@ impl SsoPolicy {
         ErrorKind::Validation("This sign-in link has expired. Start sign-in again from the login page.".into())
     }
 
+    /// `detail` is provider or HTTP client text: logged, not shown (#1323).
     pub fn authorization_failed(detail: impl Into<String>) -> ErrorKind {
-        ErrorKind::Validation(format!("The single sign-on provider did not sign you in: {}", detail.into()))
+        crate::domain::dependency_error::log_dependency_failure("oidc_provider", "sign in", detail.into());
+        ErrorKind::Validation(
+            "The single sign-on provider did not sign you in. Start sign-in again; if it keeps failing, ask your administrator to check the sign-in provider settings."
+                .into(),
+        )
     }
 
     pub fn missing_email() -> ErrorKind {
@@ -160,6 +165,21 @@ mod tests {
         assert!(SsoPolicy::missing_email().to_string().contains("email address"));
         let discovery = SsoPolicy::discovery_failed("connection refused").to_string();
         assert!(discovery.contains("single sign-on provider settings"), "got: {discovery}");
+    }
+
+    #[test]
+    fn provider_error_stays_off_the_login_page_and_secret_out_of_logs() {
+        use crate::domain::dependency_error::test_support::{capture_logs, dependency_error_with_secret};
+        let (provider_error, host, secret) = dependency_error_with_secret();
+
+        let (kind, logs) = capture_logs(|| SsoPolicy::authorization_failed(provider_error.clone()));
+        let shown = SsoPolicy::start_over_message(&kind.into());
+
+        assert!(shown.contains("did not sign you in"), "login page must explain the failure");
+        assert!(!shown.contains(host), "login page must not carry the provider error (host marker)");
+        assert!(!shown.contains(&secret), "login page must not carry the secret marker");
+        assert!(logs.contains(host), "log must keep the provider error (host marker)");
+        assert!(!logs.contains(&secret), "log must not carry the secret marker");
     }
 
     #[test]
