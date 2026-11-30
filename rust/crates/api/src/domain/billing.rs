@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::domain::dependency_error::log_dependency_failure;
+
 /// Valid subscription statuses.
 const VALID_STATUSES: &[&str] =
     &["active", "past_due", "canceled", "trialing", "unpaid", "incomplete", "incomplete_expired", "paused"];
@@ -368,25 +370,37 @@ impl BillingStripeGatewayPolicy {
         )
     }
 
+    // Stripe and HTTP client error text is logged, never returned (#1323).
     pub(crate) fn api_request_failed(err: impl std::fmt::Display) -> ErrorKind {
-        ErrorKind::Unavailable(format!("Stripe API request failed: {err}"))
+        log_dependency_failure("stripe", "send request", err);
+        ErrorKind::Unavailable("Stripe API request failed; try again in a few minutes".to_string())
     }
 
     pub(crate) fn api_response_read_failed(err: impl std::fmt::Display) -> ErrorKind {
-        ErrorKind::Unavailable(format!("failed to read Stripe API response: {err}"))
+        log_dependency_failure("stripe", "read response", err);
+        ErrorKind::Unavailable("failed to read Stripe API response; try again in a few minutes".to_string())
     }
 
     pub(crate) fn api_response_decode_failed(err: impl std::fmt::Display) -> ErrorKind {
-        ErrorKind::Unavailable(format!("failed to decode Stripe API response: {err}"))
+        log_dependency_failure("stripe", "decode response", err);
+        ErrorKind::Unavailable("failed to decode Stripe API response; try again in a few minutes".to_string())
     }
 
+    /// `message` is Stripe's own error text: logged, not returned.
     pub(crate) fn api_error_from_status(status: u16, message: String) -> ErrorKind {
+        log_dependency_failure("stripe", &format!("HTTP {status}"), message);
         match status {
-            400 => ErrorKind::Validation(message),
+            400 => ErrorKind::Validation(
+                "Stripe rejected the billing request; check the plan and payment details, then try again".to_string(),
+            ),
             401 | 403 => ErrorKind::Unavailable("Stripe credentials rejected".to_string()),
-            409 => ErrorKind::Conflict(message),
-            429 | 500 | 502 | 503 | 504 => ErrorKind::Unavailable(format!("Stripe API unavailable: {message}")),
-            _ => ErrorKind::Unavailable(message),
+            409 => ErrorKind::Conflict(
+                "Stripe reported a conflicting billing change; refresh the billing page, then try again".to_string(),
+            ),
+            429 | 500 | 502 | 503 | 504 => {
+                ErrorKind::Unavailable("Stripe API unavailable; try again in a few minutes".to_string())
+            }
+            _ => ErrorKind::Unavailable(format!("Stripe API returned HTTP {status}")),
         }
     }
 
@@ -728,6 +742,29 @@ mod tests {
             format!("{}", BillingStripeGatewayPolicy::api_error_from_status(503, "down".into()))
                 .contains("unavailable")
         );
+    }
+
+    #[test]
+    fn stripe_errors_stay_out_of_client_messages_and_secrets_out_of_logs() {
+        use crate::domain::dependency_error::test_support::{capture_logs, dependency_error_with_secret};
+        let (stripe_error, host, secret) = dependency_error_with_secret();
+
+        let cases: [(&str, fn(&str) -> ErrorKind); 6] = [
+            ("request", |e| BillingStripeGatewayPolicy::api_request_failed(e)),
+            ("read", |e| BillingStripeGatewayPolicy::api_response_read_failed(e)),
+            ("decode", |e| BillingStripeGatewayPolicy::api_response_decode_failed(e)),
+            ("status 400", |e| BillingStripeGatewayPolicy::api_error_from_status(400, e.to_string())),
+            ("status 409", |e| BillingStripeGatewayPolicy::api_error_from_status(409, e.to_string())),
+            ("status 503", |e| BillingStripeGatewayPolicy::api_error_from_status(503, e.to_string())),
+        ];
+        for (label, helper) in cases {
+            let (kind, logs) = capture_logs(|| helper(&stripe_error));
+            let body = AppError::from(kind).to_string();
+            assert!(!body.contains(host), "{label}: client message must not carry the Stripe error (host marker)");
+            assert!(!body.contains(&secret), "{label}: client message must not carry the secret marker");
+            assert!(logs.contains(host), "{label}: log must keep the Stripe error (host marker)");
+            assert!(!logs.contains(&secret), "{label}: log must not carry the secret marker");
+        }
     }
 
     #[test]
