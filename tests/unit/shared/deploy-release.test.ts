@@ -23,6 +23,7 @@ import {
   parseEnvFile,
   parseMigrations,
   preflightFindings,
+  probeProblems,
   probeTargets,
   provenanceLabels,
   provenanceProblem,
@@ -1925,6 +1926,49 @@ describe('round 9 review: every release is probed on its own frozen bindings', (
       oldSrv.close()
       newSrv.close()
       fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('round 10 review: a published port range on a probed binding', () => {
+  it('is refused before any mutation, naming service and binding (target and running release)', async () => {
+    const ranged = {
+      services: {
+        'agentforge-server': {
+          ports: [{ target: 4003, published: '14003-14004', host_ip: '127.0.0.1' }],
+        },
+      },
+    }
+    expect(probeProblems(ranged, 'the target release')).toEqual([
+      'the target release: service agentforge-server publishes container port 4003 as the range 127.0.0.1:14003-14004; a probed binding must publish exactly one port',
+    ])
+    expect(probeTargets(ranged).api).toBeNull()
+    for (const key of ['rendered', 'prevRendered']) {
+      const world = createWorld()
+      const before = world.stateJson
+      const ctx = ctxFor(world, {})
+      const preflight = ctx.exec.preflight
+      ctx.exec.preflight = () => {
+        const o = preflight()
+        const r = JSON.parse(JSON.stringify(o[key]))
+        r.services.api.ports = [{ target: 4003, published: '14003-14004' }]
+        r.services['agentforge-server'] = { ...r.services.api, container_name: 'forge-api' }
+        delete r.services.api
+        return {
+          ...o,
+          [key]: {
+            ...o[key],
+            services: { ...o[key].services, 'agentforge-server': r.services['agentforge-server'] },
+          },
+        }
+      }
+      const messages: string[] = []
+      expect(await deploy({ ...ctx, log: (m: string) => messages.push(m) })).toBe(
+        EXIT.PREFLIGHT_REFUSED
+      )
+      expect(messages.join('\n')).toMatch(/publishes container port 4003 as the range 14003-14004/)
+      expect(world.stateJson).toBe(before)
+      expect(ctx.exec.calls()).toBe(0)
     }
   })
 })

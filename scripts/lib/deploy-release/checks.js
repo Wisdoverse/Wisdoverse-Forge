@@ -414,13 +414,24 @@ const PROBES = {
   orchestrator: ['orchestrator', 4010],
   natsMonitor: ['nats', 8222],
 }
+const probedPort = (rendered, service, port) =>
+  (rendered?.services?.[service]?.ports ?? []).find((x) => Number(x.target) === port && x.published)
+// Round 10 review: a probed binding must publish ONE port; a range cannot be probed.
+export function probeProblems(rendered, which) {
+  return Object.entries(PROBES)
+    .map(([, [service, port]]) => [service, port, probedPort(rendered, service, port)])
+    .filter(([, , p]) => p && !/^[0-9]{1,5}$/.test(String(p.published)))
+    .map(
+      ([service, port, p]) =>
+        `${which}: service ${service} publishes container port ${port} as the range ${p.host_ip ? `${p.host_ip}:` : ''}${p.published}; a probed binding must publish exactly one port`
+    )
+}
+
 export function probeTargets(rendered) {
   return Object.fromEntries(
     Object.entries(PROBES).map(([key, [service, port]]) => {
-      const p = (rendered?.services?.[service]?.ports ?? []).find(
-        (x) => Number(x.target) === port && x.published
-      )
-      if (!p) {
+      const p = probedPort(rendered, service, port)
+      if (!p || !/^[0-9]{1,5}$/.test(String(p.published))) {
         return [key, null]
       }
       const ip = p.host_ip ?? ''
@@ -575,6 +586,8 @@ export function preflightFindings(config, state, o) {
   out.push(...identityFindings(config.project, o.rendered, o.containers, o.prevRendered))
   out.push(...volumeFindings(config.volumeClasses ?? {}, o, state, config.imageVolumes ?? {}))
   out.push(...(o.provenanceProblems ?? []))
+  out.push(...probeProblems(o.rendered, 'the target release'))
+  out.push(...(o.prevRendered ? probeProblems(o.prevRendered, 'the running release') : []))
   out.push(...databaseFindings(config.databases, o.databases))
   out.push(...agentContainerFindings(o.agentContainers))
   out.push(...o.captureProblems)
