@@ -23,6 +23,7 @@ futures.workspace = true
 tokio.workspace = true
 bytes = "1"
 percent-encoding = "2"
+httpdate.workspace = true
 
 [dev-dependencies]
 wiremock = "0.6"

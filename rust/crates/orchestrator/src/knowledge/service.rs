@@ -26,6 +26,15 @@ impl KnowledgeService {
         Self { store, search, indexer, embedder: None }
     }
 
+    /// In-memory service whose semantic search calls `embedder`.
+    pub fn test_with_embedder(embedder: EmbeddingClient) -> Self {
+        let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
+        let search: Arc<dyn SearchEngine> = Arc::new(MemorySearchEngine::new());
+        let embedder = Some(Arc::new(embedder));
+        let indexer = Indexer::new(Arc::clone(&store), Arc::clone(&search), embedder.clone());
+        Self { store, search, indexer, embedder }
+    }
+
     pub async fn live(pool: sqlx::PgPool, config: &Config) -> Result<Self> {
         let store: Arc<dyn Store> = Arc::new(PgKnowledgeStore::new(pool.clone()));
         let search: Arc<dyn SearchEngine> = if config.opensearch_enabled {
@@ -40,7 +49,7 @@ impl KnowledgeService {
                 config.embedding_api_url.clone(),
                 config.embedding_api_key.clone(),
                 config.embedding_model.clone(),
-            )))
+            )?))
         };
         let indexer = Indexer::new(Arc::clone(&store), Arc::clone(&search), embedder.clone());
         Ok(Self { store, search, indexer, embedder })

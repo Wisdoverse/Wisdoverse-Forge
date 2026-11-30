@@ -48,7 +48,7 @@ fn retry_after<T>(result: Result<T, LlmError>) -> Option<u64> {
 }
 
 #[tokio::test]
-async fn rate_limit_keeps_only_delta_seconds_retry_after() {
+async fn rate_limit_keeps_only_a_usable_retry_after() {
     let server = MockServer::start().await;
     for (header, expected) in [(Some("17"), Some(17)), (Some("Wed, 21 Oct 2015 07:28:00 GMT"), None), (None, None)] {
         server.reset().await;

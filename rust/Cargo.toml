@@ -114,6 +114,7 @@ rand = "0.10"
 
 # Async streams
 futures = "0.3"
+httpdate = "1"
 futures-util = "0.3"
 async-stream = "0.3"
 url = "2"
