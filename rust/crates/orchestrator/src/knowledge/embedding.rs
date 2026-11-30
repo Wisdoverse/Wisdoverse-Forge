@@ -1,7 +1,16 @@
+use std::time::Duration;
+
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use super::errors::{KnowledgeError, Result};
+
+/// A provider that does not accept the connection within this is treated as down.
+const EMBEDDING_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bound for the whole embedding call (connect, request, response body), so a hung
+/// provider fails the search with 503 instead of holding it open; matches the
+/// orchestrator's outbound MCP client.
+const EMBEDDING_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct EmbeddingClient {
@@ -12,8 +21,22 @@ pub struct EmbeddingClient {
 }
 
 impl EmbeddingClient {
-    pub fn new(api_url: String, api_key: String, model: String) -> Self {
-        Self { api_url, api_key, model, client: Client::new() }
+    pub fn new(api_url: String, api_key: String, model: String) -> Result<Self> {
+        Self::with_request_timeout(api_url, api_key, model, EMBEDDING_REQUEST_TIMEOUT)
+    }
+
+    pub(crate) fn with_request_timeout(
+        api_url: String,
+        api_key: String,
+        model: String,
+        request_timeout: Duration,
+    ) -> Result<Self> {
+        let client = Client::builder()
+            .connect_timeout(EMBEDDING_CONNECT_TIMEOUT)
+            .timeout(request_timeout)
+            .build()
+            .map_err(|err| KnowledgeError::Http(err.without_url()))?;
+        Ok(Self { api_url, api_key, model, client })
     }
 
     pub async fn embed(&self, text: &str) -> Result<Vec<f32>> {
@@ -37,7 +60,14 @@ impl EmbeddingClient {
                 .and_then(parse_retry_after_secs);
             return Err(KnowledgeError::EmbeddingProviderStatus { status: resp.status().as_u16(), retry_after_secs });
         }
-        let parsed: EmbeddingResponse = resp.json().await.map_err(|err| KnowledgeError::Http(err.without_url()))?;
+        let parsed: EmbeddingResponse = resp.json().await.map_err(|err| {
+            // The overall timeout can also expire while the body is being read.
+            if err.is_timeout() {
+                KnowledgeError::EmbeddingProviderUnreachable(err.without_url())
+            } else {
+                KnowledgeError::Http(err.without_url())
+            }
+        })?;
         parsed
             .data
             .into_iter()

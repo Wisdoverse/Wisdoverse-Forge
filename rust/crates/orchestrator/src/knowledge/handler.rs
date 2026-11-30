@@ -306,6 +306,7 @@ mod tests {
 
     async fn embed_error(base_url: String) -> KnowledgeError {
         EmbeddingClient::new(base_url, API_KEY.to_string(), "text-embedding-3-small".to_string())
+            .unwrap()
             .embed("query")
             .await
             .unwrap_err()
@@ -395,6 +396,30 @@ mod tests {
     #[tokio::test]
     async fn transport_error_is_503() {
         let err = embed_error(closed_port_url().await).await;
+        assert!(matches!(err, KnowledgeError::EmbeddingProviderUnreachable(_)), "{err:?}");
+        let (status, _, body) = search_response(err).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["code"], "provider_unavailable");
+    }
+
+    #[tokio::test]
+    async fn hung_provider_times_out_as_503() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().route("/v1/embeddings", axum::routing::post(std::future::pending::<StatusCode>));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = EmbeddingClient::with_request_timeout(
+            format!("http://{addr}"),
+            API_KEY.to_string(),
+            "text-embedding-3-small".to_string(),
+            std::time::Duration::from_millis(200),
+        )
+        .unwrap();
+
+        let err = tokio::time::timeout(std::time::Duration::from_secs(5), client.embed("query"))
+            .await
+            .expect("a hung provider must hit the client timeout, not hang the search")
+            .unwrap_err();
         assert!(matches!(err, KnowledgeError::EmbeddingProviderUnreachable(_)), "{err:?}");
         let (status, _, body) = search_response(err).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);

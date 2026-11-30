@@ -40,7 +40,7 @@ impl KnowledgeService {
                 config.embedding_api_url.clone(),
                 config.embedding_api_key.clone(),
                 config.embedding_model.clone(),
-            )))
+            )?))
         };
         let indexer = Indexer::new(Arc::clone(&store), Arc::clone(&search), embedder.clone());
         Ok(Self { store, search, indexer, embedder })
