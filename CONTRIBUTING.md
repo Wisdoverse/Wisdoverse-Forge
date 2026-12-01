@@ -87,7 +87,7 @@ Run the union of the checks for every area you touched.
 | Documentation only                    | `git diff --check`                                                                                                              |
 | Frontend / shared / scripts           | `npm run lint`, `npm run format:check`, `npm run typecheck`, `npm run test:unit`                                                |
 | Rust code                             | `cd rust && cargo fmt --all --check`, `cd rust && cargo clippy --workspace -- -D warnings`, `cd rust && cargo test --workspace` |
-| Proto or generated platform contracts | `npm run proto:gen`, `npm run proto:check` (needs `protoc` 3.21.12; CI runs `proto:check` in the ESLint job)                     |
+| Proto or generated platform contracts | `npm run proto:gen`, `npm run proto:check` (needs `protoc` 3.21.12; CI runs `proto:check` in the ESLint job)                    |
 
 If a change spans multiple areas, run the combined matrix before pushing.
 
@@ -127,6 +127,53 @@ How the unused-code tools behave:
 - `knip.json` cannot hold comments, so its exceptions are explained here. `ignoreDependencies` lists `ts-proto` (run as a protoc plugin by `npm run proto:gen:platform`), and `@bufbuild/protobuf` and `@grpc/grpc-js` (imported by the generated platform client in `shared/generated/platform/`). They belong to that generated client and go away with it in #1407. The generated files themselves stay reported as unused, because nothing imports them. `ignoreBinaries` lists system tools (`protoc`, `flock`, `shellcheck`, `make`) that are not npm packages.
 
 Paste the size ledger from before and after the change into the PR description.
+
+### Fix ledger
+
+The fix ledger (`tests/property/fix-ledger.json`) lists every past bug-fix commit
+and the kind of mistake it was (its class, such as `tenant-authz` or
+`state-machine`). It exists so one property test per class can later replace many
+one-off example tests.
+
+A commit counts as a fix when its subject line contains a word starting with
+`fix` (such as `fix`, `fixes` or `fixture`) or contains `bug` anywhere (such as
+`debug`), in any letter case.
+The ledger must hold exactly one row for every such commit in the full history
+of its `cutoff` commit (all ancestors, merges included) and no other rows.
+
+Prerequisite: a full (non-shallow) git clone and Node.
+
+- See the table and per-class counts: `node scripts/fix-ledger.mjs`
+- Validate the file: `npm run fix-ledger:check`. Success prints
+  `fix-ledger: ok (<n> entries)`. A shallow clone prints "skipped: shallow clone"
+  and exits 0 without checking.
+
+This check is a local command, not a CI gate. CI only runs the checker's unit
+tests through `npm run test:unit`.
+
+To add rows for newer fixes, update the ledger in one change:
+
+1. Set `cutoff` to the full sha of the current `main` commit
+   (`git rev-parse origin/main`). It must be a 40-character sha that is an
+   ancestor of your branch.
+2. Add a row for every fix commit between the old and the new cutoff. List them
+   with `git log --format='%H %s' <old-cutoff>..<new-cutoff>` and keep the ones
+   that match the subject rule above; the check fails on a missing or extra row.
+3. Key each row by the full commit sha. Set `class` to one of the ids in the
+   file's `classes` map. If the commit does not change shipped behaviour, set
+   `class` to `null` and `reason` to one of
+   `docs|ci|build|deps|infra|test-only|ui-copy|revert|not-a-fix`.
+4. Leave `property` as `null` until a property test exists. Its name must match
+   `prop_[a-z0-9_]+`, for example `prop_parsing_bounds_rejects_oversize`, and it
+   must be a runnable test: a Rust `fn prop_parsing_bounds_rejects_oversize(`
+   under `#[test]`, `#[tokio::test]` or `#[sqlx::test]` (or inside
+   `proptest! { }`) and not `#[ignore]`, or a TypeScript `it(` / `test(` call
+   whose title is exactly `'prop_parsing_bounds_rejects_oversize'` (not `.skip`
+   or `.todo`).
+5. Run `npm run fix-ledger:check` until it prints `fix-ledger: ok`.
+
+Review expectation (not checked by any tool): a behavioural fix PR shows that its
+new test fails with the fix reverted.
 
 ## Branches and Commits
 
