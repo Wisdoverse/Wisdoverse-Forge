@@ -128,8 +128,11 @@ To add rows for newer fixes, update the ledger in one change:
    `docs|ci|build|deps|infra|test-only|ui-copy|revert|not-a-fix`.
 4. Leave `property` as `null` until a property test exists. Its name must match
    `prop_[a-z0-9_]+`, for example `prop_parsing_bounds_rejects_oversize`, and it
-   must be declared as a Rust `fn prop_parsing_bounds_rejects_oversize(` or a
-   TypeScript test titled exactly `'prop_parsing_bounds_rejects_oversize'`.
+   must be a runnable test: a Rust `fn prop_parsing_bounds_rejects_oversize(`
+   under `#[test]`, `#[tokio::test]` or `#[sqlx::test]` (or inside
+   `proptest! { }`) and not `#[ignore]`, or a TypeScript `it(` / `test(` call
+   whose title is exactly `'prop_parsing_bounds_rejects_oversize'` (not `.skip`
+   or `.todo`).
 5. Run `npm run fix-ledger:check` until it prints `fix-ledger: ok`.
 
 Review expectation (not checked by any tool): a behavioural fix PR shows that its
