@@ -7,6 +7,8 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::domain::dependency_error::log_dependency_failure;
+
 pub(crate) const MAX_NAME_LEN: usize = 100;
 #[cfg(test)]
 pub(crate) const VALID_STATUSES: &[&str] = &["stopped", "starting", "running", "error"];
@@ -140,23 +142,43 @@ impl DevEnvironmentRuntimePolicy {
     }
 
     pub(crate) fn create_container_failed(err: impl std::fmt::Display) -> AppError {
-        ErrorKind::Internal(anyhow::anyhow!("failed to create dev environment container: {err}")).into()
+        log_dependency_failure("docker", "create dev environment container", err);
+        ErrorKind::Internal(anyhow::anyhow!(
+            "failed to create dev environment container (Docker error logged as a dependency failure)"
+        ))
+        .into()
     }
 
     pub(crate) fn start_container_failed(err: impl std::fmt::Display) -> AppError {
-        ErrorKind::Internal(anyhow::anyhow!("failed to start dev environment container: {err}")).into()
+        log_dependency_failure("docker", "start dev environment container", err);
+        ErrorKind::Internal(anyhow::anyhow!(
+            "failed to start dev environment container (Docker error logged as a dependency failure)"
+        ))
+        .into()
     }
 
     pub(crate) fn stop_container_failed(err: impl std::fmt::Display) -> AppError {
-        ErrorKind::Internal(anyhow::anyhow!("failed to stop dev environment container: {err}")).into()
+        log_dependency_failure("docker", "stop dev environment container", err);
+        ErrorKind::Internal(anyhow::anyhow!(
+            "failed to stop dev environment container (Docker error logged as a dependency failure)"
+        ))
+        .into()
     }
 
     pub(crate) fn remove_container_failed(err: impl std::fmt::Display) -> AppError {
-        ErrorKind::Internal(anyhow::anyhow!("failed to remove dev environment container: {err}")).into()
+        log_dependency_failure("docker", "remove dev environment container", err);
+        ErrorKind::Internal(anyhow::anyhow!(
+            "failed to remove dev environment container (Docker error logged as a dependency failure)"
+        ))
+        .into()
     }
 
     pub(crate) fn inspect_container_failed(err: impl std::fmt::Display) -> AppError {
-        ErrorKind::Internal(anyhow::anyhow!("failed to inspect dev environment container: {err}")).into()
+        log_dependency_failure("docker", "inspect dev environment container", err);
+        ErrorKind::Internal(anyhow::anyhow!(
+            "failed to inspect dev environment container (Docker error logged as a dependency failure)"
+        ))
+        .into()
     }
 }
 

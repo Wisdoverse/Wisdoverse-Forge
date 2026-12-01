@@ -362,6 +362,20 @@ impl BillingPlanPolicy {
     }
 }
 
+/// Stripe's documented `error.type` values (https://docs.stripe.com/api/errors);
+/// anything else is logged as `other` so provider text never reaches the
+/// unredacted `operation` field (#1323).
+fn stripe_error_type_label(error_type: Option<&str>) -> &'static str {
+    match error_type {
+        Some("api_error") => "api_error",
+        Some("card_error") => "card_error",
+        Some("idempotency_error") => "idempotency_error",
+        Some("invalid_request_error") => "invalid_request_error",
+        Some(_) => "other",
+        None => "unknown",
+    }
+}
+
 /// One line of printable text, bounded, for a provider message shown as-is.
 fn plain_text(message: &str) -> String {
     let flat: String = message.chars().map(|c| if c.is_control() { ' ' } else { c }).take(300).collect();
@@ -399,7 +413,7 @@ impl BillingStripeGatewayPolicy {
     /// `card_error`, which Stripe documents as safe to show the customer.
     pub(crate) fn api_error_from_status(status: u16, error_type: Option<&str>, message: String) -> ErrorKind {
         let card_message = (error_type == Some("card_error")).then(|| plain_text(&message)).filter(|m| !m.is_empty());
-        log_dependency_failure("stripe", &format!("HTTP {status} {}", error_type.unwrap_or("unknown")), message);
+        log_dependency_failure("stripe", &format!("HTTP {status} {}", stripe_error_type_label(error_type)), message);
         let public = |fixed: &str| card_message.clone().unwrap_or_else(|| fixed.to_string());
         match status {
             400 => ErrorKind::Validation(public(
@@ -805,6 +819,14 @@ mod tests {
         assert_eq!(card.message.as_deref(), Some("card declined"));
         let unparsed = stripe_api_error("not-json");
         assert!(unparsed.error_type.is_none() && unparsed.message.is_none());
+    }
+
+    #[test]
+    fn stripe_error_type_is_allowlisted_before_logging() {
+        assert_eq!(stripe_error_type_label(Some("card_error")), "card_error");
+        assert_eq!(stripe_error_type_label(Some("invalid_request_error")), "invalid_request_error");
+        assert_eq!(stripe_error_type_label(Some("sk_live_not_a_type")), "other", "unknown types are not echoed");
+        assert_eq!(stripe_error_type_label(None), "unknown");
     }
 
     #[test]
