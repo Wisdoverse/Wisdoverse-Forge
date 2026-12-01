@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import type { MaintenanceDelivery } from '@shared/types/maintenance-delivery'
 import { getMaintenanceDelivery, MaintenanceError } from '@app/entities/maintenance'
 import { useBoardStore, useNavigationStore } from '@app/entities/navigation'
 import { useAuth } from '@app/shared/model/auth.context'
-import { useRealtimeDelivery } from '@app/shared/model/websocket.context'
+import { useRealtimeDelivery, WebSocketContext } from '@app/shared/model/websocket.context'
 import { uiStyles } from '@app/shared/lib/uiStyles'
 import { deliveryGuidance } from './guidance'
 import { Timestamp } from './fields'
@@ -40,28 +40,71 @@ function Panel({ taskId }: { taskId: string }) {
         .find((t) => t.id === taskId)?.rowVersion
   )
   const { recoveryVersion } = useRealtimeDelivery()
+  const live = useContext(WebSocketContext)?.status === 'connected'
   useEffect(() => {
     if (focusNotice) noticeRef.current?.focus()
   }, [focusNotice])
-  useEffect(() => {
+  // One read at a time: only the first load and Refresh show loading and abort the
+  // read in flight. A background reload keeps the evidence and any typed draft on
+  // screen, and updates during a read coalesce into one more read after it settles.
+  const reading = useRef<AbortController | null>(null)
+  const pending = useRef(false)
+  function read() {
     const controller = new AbortController()
-    // Only the first load and Refresh show loading; a background reload keeps the evidence
-    // and any typed draft on screen until the new evidence arrives.
-    void getMaintenanceDelivery(taskId, controller.signal).then(
-      (data) => {
-        if (!controller.signal.aborted) setState({ status: 'ready', data })
-      },
-      (error) => {
-        if (controller.signal.aborted) return
-        const message = deliveryGuidance(error)
-        const revoked = error instanceof MaintenanceError && REVOKED.has(error.reason)
-        setState((old) =>
-          old.status === 'ready' && !revoked ? { ...old, message } : { status: 'error', message }
-        )
-      }
-    )
-    return () => controller.abort()
-  }, [taskId, version, rowVersion, recoveryVersion])
+    reading.current = controller
+    void getMaintenanceDelivery(taskId, controller.signal)
+      .then(
+        (data) => {
+          if (!controller.signal.aborted) setState({ status: 'ready', data })
+        },
+        (error) => {
+          if (controller.signal.aborted) return
+          const message = deliveryGuidance(error)
+          const revoked = error instanceof MaintenanceError && REVOKED.has(error.reason)
+          if (revoked) setNotice('')
+          setState((old) =>
+            old.status === 'ready' && !revoked ? { ...old, message } : { status: 'error', message }
+          )
+        }
+      )
+      .finally(() => {
+        if (reading.current !== controller) return
+        reading.current = null
+        if (pending.current) {
+          pending.current = false
+          read()
+        }
+      })
+  }
+  function readInBackground() {
+    if (reading.current) pending.current = true
+    else read()
+  }
+  useEffect(() => {
+    read()
+    return () => {
+      reading.current?.abort()
+      reading.current = null
+      pending.current = false
+    }
+  }, [taskId, version])
+  // shortcut: the delivery read may wait on GitHub (25 s cap) before a recorded failure shows; split bridge state from observations if that latency matters
+  const changes = `${rowVersion}:${recoveryVersion}`
+  const seenChanges = useRef(changes)
+  useEffect(() => {
+    if (seenChanges.current === changes) return
+    seenChanges.current = changes
+    readInBackground()
+  }, [changes])
+  // A first read that started before realtime delivery was live could miss an update sent
+  // in that gap; read once more when the connection first opens. Later outages bump
+  // recoveryVersion instead.
+  const awaitingLive = useRef(!live)
+  useEffect(() => {
+    if (!live || !awaitingLive.current) return
+    awaitingLive.current = false
+    readInBackground()
+  }, [live])
   if (state.status === 'ready' && state.data === null) return null
   const data = state.status === 'ready' ? state.data : null
   const message = state.status === 'loading' ? undefined : state.message
