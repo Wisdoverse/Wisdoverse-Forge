@@ -414,8 +414,11 @@ mod tests {
     /// they are visible only if the write already committed.
     struct Recorder {
         pool: PgPool,
-        seen: std::sync::Mutex<Vec<(Uuid, String, Option<i32>, bool)>>,
+        seen: std::sync::Mutex<Vec<Announced>>,
     }
+
+    /// Task, action, PR number and whether a recorded bridge failure was visible.
+    type Announced = (Uuid, String, Option<i32>, bool);
 
     impl Recorder {
         fn new(pool: &PgPool) -> Arc<Self> {
