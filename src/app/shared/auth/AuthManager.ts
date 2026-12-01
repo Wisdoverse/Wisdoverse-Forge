@@ -8,6 +8,15 @@
  */
 
 import type { MeResponse } from '@shared/types'
+import { withJitter } from '@app/shared/lib/time'
+
+/**
+ * Outcome of a token refresh. `rejected`: the server says the session is no
+ * longer valid and the user has been logged out. `unavailable`: the server
+ * could not answer (network error, timeout, 5xx); the current tokens are kept
+ * and a retry is scheduled, so callers must not log the user out.
+ */
+export type RefreshResult = 'refreshed' | 'rejected' | 'unavailable'
 
 export interface AuthUser {
   id: string
@@ -37,6 +46,9 @@ export interface LoginResult {
 
 type AuthChangeCallback = (authenticated: boolean) => void
 type AccessTokenChangeCallback = (accessToken: string | null) => void
+
+/** A hung refresh request counts as a transient failure, not a stuck mutex. */
+const REFRESH_TIMEOUT_MS = 15_000
 
 const STORAGE_KEYS = {
   access: 'af:auth:access',
@@ -70,7 +82,7 @@ export class AuthManager {
   private callbacks: AuthChangeCallback[] = []
   private tokenListeners: AccessTokenChangeCallback[] = []
   private apiUrl: string
-  private refreshPromise: Promise<boolean> | null = null
+  private refreshPromise: Promise<RefreshResult> | null = null
   private onStorageChange: (e: StorageEvent) => void
 
   constructor(apiUrl: string) {
@@ -212,11 +224,14 @@ export class AuthManager {
     }
   }
 
-  private scheduleRefresh(expiresInSeconds?: number): void {
+  private scheduleRefresh(expiresInSeconds?: number, jitter = false): void {
     this.clearRefreshTimer()
     const expiryMs = (expiresInSeconds ?? 900) * 1000
     const refreshMs = Math.max(expiryMs - 120_000, 10_000) // 2 min early, min 10s
-    this.refreshTimer = setTimeout(() => this.refreshTokens(), refreshMs)
+    this.refreshTimer = setTimeout(
+      () => this.refreshTokens(),
+      jitter ? withJitter(refreshMs) : refreshMs
+    )
   }
 
   async login(email: string, password: string, rememberMe?: boolean): Promise<LoginResult> {
@@ -314,7 +329,7 @@ export class AuthManager {
     }
   }
 
-  async refreshTokens(): Promise<boolean> {
+  async refreshTokens(): Promise<RefreshResult> {
     // Refresh token lives in an httpOnly cookie — the server reads it from the request.
     // Mutex: if a refresh is already in flight, share the same promise
     if (this.refreshPromise) return this.refreshPromise
@@ -326,37 +341,45 @@ export class AuthManager {
     }
   }
 
-  private async _doRefresh(): Promise<boolean> {
+  private async _doRefresh(): Promise<RefreshResult> {
     const maxAttempts = 2
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const timeout = new AbortController()
+      const timer = setTimeout(() => timeout.abort(), REFRESH_TIMEOUT_MS)
       try {
         const res = await fetch(`${this.apiUrl}/auth/refresh`, {
           method: 'POST',
           credentials: 'include',
+          signal: timeout.signal,
         })
-        const data = await res.json()
-        if (!data.ok) {
-          // Server explicitly rejected the refresh token — session is invalid
+        if (res.status === 401) {
+          // The refresh route answers 401 only when the session is no longer valid.
           this.logout()
-          return false
+          return 'rejected'
         }
+        // 5xx (e.g. database outage) or an unexpected body: keep the current
+        // tokens and fall through to the retry/backoff below, never log out.
+        const data = res.ok ? await res.json() : null
+        if (!data?.ok) throw new Error(`refresh failed with HTTP ${res.status}`)
         this.accessToken = data.tokens.accessToken
         this.saveToStorage()
         this.scheduleRefresh(data.tokens.expiresIn)
-        return true
+        return 'refreshed'
       } catch {
         if (attempt < maxAttempts - 1) {
-          await new Promise((r) => setTimeout(r, 2000))
+          await new Promise((r) => setTimeout(r, withJitter(2000)))
           continue
         }
-        // Network error after retries — don't logout (tokens may still be valid).
-        // Schedule another refresh attempt so recovery is automatic when
-        // connectivity is restored.
-        this.scheduleRefresh(60) // retry in ~60s
-        return false
+        // Network error, timeout or 5xx after retries — don't logout (tokens may
+        // still be valid). Schedule another refresh attempt so recovery is
+        // automatic when the server is reachable again.
+        this.scheduleRefresh(60, true) // retries in 5-10s (scheduleRefresh's floor, jittered)
+        return 'unavailable'
+      } finally {
+        clearTimeout(timer)
       }
     }
-    return false
+    return 'unavailable'
   }
 
   logout(): void {

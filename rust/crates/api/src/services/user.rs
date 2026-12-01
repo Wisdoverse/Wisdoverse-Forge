@@ -41,6 +41,26 @@ struct PasswordResetDelivery {
     app_url: Option<String>,
 }
 
+/// The user, organization and selected scope axes of a session token.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct SessionAxes {
+    user_id: UserId,
+    org_id: uuid::Uuid,
+    workspace_id: Option<uuid::Uuid>,
+    team_id: Option<uuid::Uuid>,
+    project_id: Option<uuid::Uuid>,
+}
+
+fn scope_axes(scope: &TenantScope) -> SessionAxes {
+    SessionAxes {
+        user_id: scope.user_id(),
+        org_id: scope.org_id().as_uuid(),
+        workspace_id: scope.workspace_id().map(|id| id.as_uuid()),
+        team_id: scope.team_id().map(|id| id.as_uuid()),
+        project_id: scope.project_id().map(|id| id.as_uuid()),
+    }
+}
+
 /// Business logic layer for user operations.
 pub struct UserService {
     repo: UserRepository,
@@ -56,8 +76,9 @@ pub struct UserService {
 }
 
 impl UserService {
-    /// Revalidate durable account, session and organization authority for a
-    /// long-lived connection; the gateway enforces its bounded query timeout.
+    /// Revalidate durable account, session and organization authority, plus
+    /// every selected workspace/team/project axis (#1394), for a long-lived
+    /// connection; the gateway enforces its bounded query timeout.
     pub(crate) async fn websocket_session_valid(
         &self,
         scope: &TenantScope,
@@ -70,8 +91,28 @@ impl UserService {
         let membership = self.repo.find_membership_role(scope.user_id(), scope.org_id().as_uuid()).await?;
         Ok(
             matches!(floor, Some(value) if !agentforge_auth::session_token_revoked(claims.iat, value.map(|v| v.timestamp())))
-                && membership.as_deref() == Some(claims.role.as_str()),
+                && membership.as_deref() == Some(claims.role.as_str())
+                && self.live_axes(&scope_axes(scope)).await? == scope_axes(scope),
         )
+    }
+
+    /// The subset of `axes` (workspace, team, project) the user can still read
+    /// in `axes`' organization; unreadable axes become `None`. A dropped
+    /// workspace also drops the project, which cannot be selected without one.
+    /// With no workspace left the result is what login issues: organization
+    /// level, no workspace axis.
+    async fn live_axes(&self, axes: &SessionAxes) -> AppResult<SessionAxes> {
+        let (workspace_ok, team_ok, project_ok) = self
+            .repo
+            .readable_axes(axes.user_id, axes.org_id, axes.workspace_id, axes.team_id, axes.project_id)
+            .await?;
+        let workspace_id = axes.workspace_id.filter(|_| workspace_ok);
+        Ok(SessionAxes {
+            workspace_id,
+            team_id: axes.team_id.filter(|_| team_ok),
+            project_id: axes.project_id.filter(|_| project_ok && workspace_id.is_some()),
+            ..*axes
+        })
     }
 
     pub fn new(repo: UserRepository, jwt: Arc<JwtManager>) -> Self {
@@ -598,15 +639,27 @@ impl UserService {
             .find_membership_role(UserId::from(claims.sub), claims.org)
             .await?
             .ok_or_else(UserAccountPolicy::invalid_refresh_token)?;
+        // #1394: re-issue only the scope axes the user can still read, so a
+        // client whose team/project/workspace was revoked gets a narrower token
+        // that the WebSocket gateway accepts instead of one it keeps refusing.
+        let axes = self
+            .live_axes(&SessionAxes {
+                user_id: UserId::from(claims.sub),
+                org_id: claims.org,
+                workspace_id: claims.workspace_id,
+                team_id: claims.team_id,
+                project_id: claims.project_id,
+            })
+            .await?;
         let access_token = self
             .jwt
             .create_token_with_axes(
                 claims.sub,
                 claims.org,
                 &live_role,
-                claims.workspace_id,
-                claims.team_id,
-                claims.project_id,
+                axes.workspace_id,
+                axes.team_id,
+                axes.project_id,
             )
             .map_err(UserAccountPolicy::access_token_refresh_failed)?;
 

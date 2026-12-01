@@ -117,6 +117,14 @@ reason it is safe:
 
 WebSocket and MCP gateways authenticate before reaching application code; the
 WebSocket gateway builds its scope from the validated JWT as described in rule 1.
+A long-lived WebSocket session does not trust those axes for its lifetime: before
+subscribing and every 25 seconds it re-runs the context-switch rules for each
+selected workspace, team and project in one query
+(`UserRepository::readable_axes`) and closes the connection when any axis is
+lost, so the exposure window after a removal is one check interval. Token
+refresh runs the same query and re-issues only the axes that are still readable,
+so the reconnect gets a narrower scope instead of being refused. See the
+[threat model](../security/threat-model.md#websocket).
 
 ## Consequences
 

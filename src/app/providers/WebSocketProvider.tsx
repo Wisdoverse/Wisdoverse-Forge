@@ -7,6 +7,7 @@ import {
 } from '@app/shared/model/websocket.context'
 import { useAuth } from '@app/shared/model/auth.context'
 import { decodeRealtimeControlFrame } from '@app/hooks/decodeServerMessage'
+import { withJitter } from '@app/shared/lib/time'
 
 interface WebSocketProviderProps {
   url: string
@@ -27,6 +28,8 @@ export function WebSocketProvider({
   const backoffRef = useRef(reconnectInterval)
   const closedIntentionallyRef = useRef(false)
   const connectedTokenRef = useRef<string | null>(null)
+  // One recovery refresh per disconnected episode; cleared only when a socket opens.
+  const episodeRefreshedRef = useRef(false)
   const handlersRef = useRef<Set<MessageHandler>>(new Set())
   const MAX_BACKOFF = 30000
 
@@ -73,7 +76,7 @@ export function WebSocketProvider({
     if (!token) {
       setStatus('disconnected')
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
-      reconnectTimerRef.current = setTimeout(connect, backoffRef.current)
+      reconnectTimerRef.current = setTimeout(connect, withJitter(backoffRef.current))
       backoffRef.current = Math.min(backoffRef.current * 2, MAX_BACKOFF)
       return
     }
@@ -85,8 +88,11 @@ export function WebSocketProvider({
     wsRef.current = ws
     connectedTokenRef.current = token
     setStatus('connecting')
+    let opened = false
 
     ws.onopen = () => {
+      opened = true
+      episodeRefreshedRef.current = false
       setStatus('connected')
       backoffRef.current = reconnectIntervalRef.current
     }
@@ -119,8 +125,17 @@ export function WebSocketProvider({
       wsRef.current = null
       if (!closedIntentionallyRef.current) {
         pauseDelivery()
+        // The server refuses the upgrade when the token selects a team, project
+        // or workspace the user lost (#1394). A refresh re-issues only the axes
+        // still readable; the new token reconnects via onAccessTokenChange.
+        // Once per disconnected episode (until a socket opens), so a slow or
+        // failing backend cannot turn this into a refresh loop.
+        if (!opened && !episodeRefreshedRef.current) {
+          episodeRefreshedRef.current = true
+          void authManager.refreshTokens()
+        }
         if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
-        reconnectTimerRef.current = setTimeout(connect, backoffRef.current)
+        reconnectTimerRef.current = setTimeout(connect, withJitter(backoffRef.current))
         backoffRef.current = Math.min(backoffRef.current * 2, MAX_BACKOFF)
       }
     }
@@ -128,7 +143,7 @@ export function WebSocketProvider({
     ws.onerror = () => {
       ws.close()
     }
-  }, [pauseDelivery])
+  }, [authManager, pauseDelivery])
 
   useEffect(() => {
     connect()
@@ -149,6 +164,7 @@ export function WebSocketProvider({
         if (token === null) {
           closedIntentionallyRef.current = true
           connectedTokenRef.current = null
+          episodeRefreshedRef.current = false
           teardownSocket()
           setStatus('disconnected')
           setDelivery((current) => (current.paused ? { ...current, paused: false } : current))
@@ -158,7 +174,8 @@ export function WebSocketProvider({
         if (connectedTokenRef.current !== null) {
           pauseDelivery()
         }
-        backoffRef.current = reconnectIntervalRef.current
+        // The backoff resets only when a socket opens: a new token must not
+        // restart a failing episode's backoff.
         teardownSocket()
         connect()
       }),

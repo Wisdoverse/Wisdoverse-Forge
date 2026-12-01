@@ -55,7 +55,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       // Refresh token lives in an httpOnly cookie — always attempt refresh; server 401s if invalid.
-      const success = await am.refreshTokens()
+      const success = (await am.refreshTokens()) === 'refreshed'
       if (success) {
         initLegacyApis(am, () => am.logout())
         setIsAuthenticated(true)

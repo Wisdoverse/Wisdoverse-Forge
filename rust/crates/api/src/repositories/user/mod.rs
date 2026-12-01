@@ -508,76 +508,61 @@ impl UserRepository {
         Ok(result.rows_affected())
     }
 
-    pub async fn workspace_exists_in_org(&self, org_id: uuid::Uuid, workspace_id: uuid::Uuid) -> AppResult<bool> {
-        sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS (
-                   SELECT 1 FROM workspaces
-                    WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL
-               )"#,
-        )
-        .bind(workspace_id)
-        .bind(org_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(Into::into)
-    }
-
-    pub async fn user_can_read_team(
+    /// One query: which of a session's selected scope axes are still readable
+    /// under the context-switch rules (`AuthService::authorize_axes`): the
+    /// workspace is live in the organization, the user is a member of the live
+    /// team, and the user can read the live project in that workspace (as a
+    /// project member or a member of the project's team). An absent axis reads
+    /// as `true`; a project without a workspace as `false`, as
+    /// `SwitchContextAxes` forbids it. All lookups hit primary keys or the unique
+    /// `(team_id, user_id)`/`(project_id, user_id)` membership indexes.
+    ///
+    /// Takes raw ids rather than `&TenantScope` because token refresh calls it
+    /// before any scope exists (pre-auth, ADR 0004 rule 5); the WebSocket
+    /// gateway passes the parts of its validated scope.
+    pub async fn readable_axes(
         &self,
         user_id: UserId,
         org_id: uuid::Uuid,
-        team_id: uuid::Uuid,
-    ) -> AppResult<bool> {
-        sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS (
-                   SELECT 1
-                     FROM teams t
-                     JOIN team_members tm ON tm.team_id = t.id
-                    WHERE t.id = $1
-                      AND t.organization_id = $2
-                      AND t.deleted_at IS NULL
-                      AND tm.user_id = $3
-               )"#,
+        workspace_id: Option<uuid::Uuid>,
+        team_id: Option<uuid::Uuid>,
+        project_id: Option<uuid::Uuid>,
+    ) -> AppResult<(bool, bool, bool)> {
+        sqlx::query_as::<_, (bool, bool, bool)>(
+            r#"SELECT ($3::uuid IS NULL OR EXISTS (
+                       SELECT 1 FROM workspaces
+                        WHERE id = $3 AND organization_id = $1 AND deleted_at IS NULL)),
+                   ($4::uuid IS NULL OR EXISTS (
+                       SELECT 1
+                         FROM teams t
+                         JOIN team_members tm ON tm.team_id = t.id
+                        WHERE t.id = $4
+                          AND t.organization_id = $1
+                          AND t.deleted_at IS NULL
+                          AND tm.user_id = $2)),
+                   ($5::uuid IS NULL OR EXISTS (
+                       SELECT 1
+                         FROM projects p
+                        WHERE p.id = $5
+                          AND p.organization_id = $1
+                          AND p.workspace_id = $3
+                          AND p.deleted_at IS NULL
+                          AND (
+                              EXISTS (
+                                  SELECT 1 FROM project_members pm
+                                   WHERE pm.project_id = p.id AND pm.user_id = $2
+                              )
+                              OR EXISTS (
+                                  SELECT 1 FROM team_members tm
+                                   WHERE tm.team_id = p.team_id AND tm.user_id = $2
+                              )
+                          )))"#,
         )
+        .bind(org_id)
+        .bind(user_id.as_uuid())
+        .bind(workspace_id)
         .bind(team_id)
-        .bind(org_id)
-        .bind(user_id.as_uuid())
-        .fetch_one(&self.pool)
-        .await
-        .map_err(Into::into)
-    }
-
-    pub async fn user_can_read_project(
-        &self,
-        user_id: UserId,
-        org_id: uuid::Uuid,
-        project_id: uuid::Uuid,
-        workspace_id: uuid::Uuid,
-    ) -> AppResult<bool> {
-        sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS (
-                   SELECT 1
-                     FROM projects p
-                    WHERE p.id = $1
-                      AND p.organization_id = $2
-                      AND p.workspace_id = $3
-                      AND p.deleted_at IS NULL
-                      AND (
-                          EXISTS (
-                              SELECT 1 FROM project_members pm
-                               WHERE pm.project_id = p.id AND pm.user_id = $4
-                          )
-                          OR EXISTS (
-                              SELECT 1 FROM team_members tm
-                               WHERE tm.team_id = p.team_id AND tm.user_id = $4
-                          )
-                      )
-               )"#,
-        )
         .bind(project_id)
-        .bind(org_id)
-        .bind(workspace_id)
-        .bind(user_id.as_uuid())
         .fetch_one(&self.pool)
         .await
         .map_err(Into::into)
