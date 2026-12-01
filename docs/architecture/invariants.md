@@ -87,6 +87,14 @@ The properties call the production response classification functions and inspect
 Existing example tests cover transport and non-HTTP errors.
 Provider header parsing, timeouts, log redaction, and Platform CLI retries have separate checks.
 
+## Provider SSE framing
+
+The provider SSE framer emits the same data lines for every byte partition of a short frame.
+The property enumerates every partition of its LF, CRLF, mixed, and incomplete fixtures.
+It also covers complete and incomplete frames one byte below, at, and one byte above the 4 MiB normalized limit.
+The check requires a single parse error on overflow and discards subsequent frames.
+The property is `prop_parsing_bounds_sse_frame_partition_and_size` in `rust/crates/llm/src/sse_framer.rs`.
+
 ## Deploy and migrations
 
 | Invariant                                                                                                                                                                                                                                           | Guard today                                                                                                                                                                               | Strength             | Tracking issue  |
