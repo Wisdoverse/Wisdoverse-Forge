@@ -380,8 +380,8 @@ fn stripe_error_type_label(error_type: Option<&str>) -> &'static str {
 ///
 /// Control characters become spaces, Unicode bidirectional controls are
 /// dropped, and any run of 12+ digits (optionally separated by spaces or
-/// hyphens) is masked so a card number can never pass through. At most
-/// `max_chars` characters.
+/// hyphens) is masked so a card number can never pass through. Reads at most
+/// `STRIPE_MESSAGE_SCAN_MAX` characters and keeps at most `STRIPE_MESSAGE_INPUT_MAX`.
 fn plain_text(message: &str) -> String {
     // Separator runs of any mix of spaces and hyphens ("1234 - 5678") count as one gap.
     static DIGIT_RUN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -389,13 +389,39 @@ fn plain_text(message: &str) -> String {
     });
     let is_bidi =
         |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-    let flat: String = message.chars().filter(|c| !is_bidi(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
-    // Normalise whitespace before the cut and the mask, so neither "1234  5678" nor
-    // tab padding at the input bound can leave a digit run unmasked.
-    let normalised = flat.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut input: String = normalised.chars().take(STRIPE_MESSAGE_INPUT_MAX).collect();
-    if normalised.chars().nth(STRIPE_MESSAGE_INPUT_MAX).is_some() {
-        // Cut at the input bound: drop a digit run cut there so no partial number survives.
+    // One pass with bounded output: whitespace and control runs collapse to one space
+    // while copying, so neither "1234  5678" nor tab padding at a bound can leave a
+    // digit run unmasked, and the copy never grows with the provider's message.
+    let mut input = String::new();
+    let mut kept = 0usize;
+    let mut pending_space = false;
+    let mut truncated = false;
+    for (scanned, c) in message.chars().enumerate() {
+        if scanned >= STRIPE_MESSAGE_SCAN_MAX {
+            truncated = true;
+            break;
+        }
+        if is_bidi(c) {
+            continue;
+        }
+        if c.is_whitespace() || c.is_control() {
+            pending_space = kept > 0;
+            continue;
+        }
+        if kept + 1 + usize::from(pending_space) > STRIPE_MESSAGE_INPUT_MAX {
+            truncated = true;
+            break;
+        }
+        if pending_space {
+            input.push(' ');
+            kept += 1;
+            pending_space = false;
+        }
+        input.push(c);
+        kept += 1;
+    }
+    if truncated {
+        // Cut at a bound: drop a digit run cut there so no partial number survives.
         let keep = input.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ' || c == '-').len();
         input.truncate(keep);
     }
@@ -404,6 +430,8 @@ fn plain_text(message: &str) -> String {
 
 /// Characters of a normalised Stripe message that are masked (bounds the regex work).
 const STRIPE_MESSAGE_INPUT_MAX: usize = 4096;
+/// Raw characters of a Stripe message that are read at all (bounds the scan).
+const STRIPE_MESSAGE_SCAN_MAX: usize = 4 * STRIPE_MESSAGE_INPUT_MAX;
 
 /// The longest client-facing Stripe message, including the error-type prefix
 /// (`service unavailable: `) that `ErrorKind`'s Display adds when serialized.
@@ -914,6 +942,10 @@ mod tests {
 
         let cut = format!("{}1234 5678 9012 3456", "x".repeat(STRIPE_MESSAGE_INPUT_MAX - 8));
         assert!(!plain_text(&cut).contains("1234"), "a digit run cut at the input bound does not survive");
+
+        // Padding longer than the scan budget: the read stops inside the number's lead-in.
+        let padded = format!("card 1234 5678{}9012 3456", " ".repeat(STRIPE_MESSAGE_SCAN_MAX));
+        assert_eq!(plain_text(&padded), "card", "a digit run cut by the scan budget does not survive");
 
         // The raw first 4096 characters end, after tab/space padding, in the first
         // eight digits of a 16-digit number; normalising first keeps them masked.
