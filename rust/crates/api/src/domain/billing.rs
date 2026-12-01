@@ -382,17 +382,27 @@ fn stripe_error_type_label(error_type: Option<&str>) -> &'static str {
 /// dropped, and any run of 12+ digits (optionally separated by spaces or
 /// hyphens) is masked so a card number can never pass through. At most
 /// `max_chars` characters.
-fn plain_text(message: &str, max_chars: usize) -> String {
+fn plain_text(message: &str) -> String {
+    // Separator runs of any mix of spaces and hyphens ("1234 - 5678") count as one gap.
     static DIGIT_RUN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"[0-9](?:[ -]?[0-9]){11,}").expect("card-number mask regex must compile")
+        regex::Regex::new(r"[0-9](?:[ -]*[0-9]){11,}").expect("card-number mask regex must compile")
     });
+    let mut input: String = message.chars().take(STRIPE_MESSAGE_INPUT_MAX).collect();
+    if message.chars().nth(STRIPE_MESSAGE_INPUT_MAX).is_some() {
+        // Cut at the input bound: drop a digit run cut there so no partial number survives.
+        let keep = input.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ' || c == '-').len();
+        input.truncate(keep);
+    }
     let is_bidi =
         |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-    let flat: String = message.chars().filter(|c| !is_bidi(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let flat: String = input.chars().filter(|c| !is_bidi(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
     // Normalise whitespace first, so "1234  5678" cannot dodge the mask and then collapse.
     let normalised = flat.split_whitespace().collect::<Vec<_>>().join(" ");
-    DIGIT_RUN.replace_all(&normalised, "[number removed]").chars().take(max_chars).collect()
+    DIGIT_RUN.replace_all(&normalised, "[number removed]").into_owned()
 }
+
+/// Characters of a Stripe message read before reduction (bounds the work).
+const STRIPE_MESSAGE_INPUT_MAX: usize = 4096;
 
 /// The longest client-facing Stripe message, including the error-type prefix
 /// (`service unavailable: `) that `ErrorKind`'s Display adds when serialized.
@@ -430,15 +440,17 @@ impl BillingStripeGatewayPolicy {
     /// `message` is Stripe's own error text: logged, and returned only for
     /// `card_error`, which Stripe documents as safe to show the customer.
     pub(crate) fn api_error_from_status(status: u16, error_type: Option<&str>, message: String) -> ErrorKind {
-        // The log gets the same reduction (bidi removed, digit runs masked) as the client.
-        let logged = plain_text(&message, STRIPE_LOGGED_MESSAGE_MAX);
+        // One reduction (bounded input, bidi removed, digit runs masked) feeds both
+        // the log and, for card errors, the client.
+        let reduced = plain_text(&message);
+        let logged: String = reduced.chars().take(STRIPE_LOGGED_MESSAGE_MAX).collect();
         log_dependency_failure("stripe", &format!("HTTP {status} {}", stripe_error_type_label(error_type)), logged);
         let is_card = error_type == Some("card_error");
         // The card text is capped so prefix + text stays within the public maximum.
         let public = |kind: fn(String) -> ErrorKind, fixed: &str| -> ErrorKind {
             let prefix = kind(String::new()).to_string().chars().count();
             let budget = STRIPE_PUBLIC_MESSAGE_MAX.saturating_sub(prefix);
-            let card = is_card.then(|| plain_text(&message, budget)).filter(|m| !m.is_empty());
+            let card = is_card.then(|| reduced.chars().take(budget).collect::<String>()).filter(|m| !m.is_empty());
             kind(card.unwrap_or_else(|| fixed.to_string()))
         };
         match status {
@@ -883,11 +895,24 @@ mod tests {
         let shown = AppError::from(kind).to_string();
         assert!(!shown.contains("9012"), "double-spaced digit groups are masked after normalisation");
         assert!(!shown.contains("1234 5678"), "no collapsed card-number prefix survives");
-        assert_eq!(
-            plain_text(&format!("card {double_spaced}"), 300),
-            "card [number removed]",
-            "log text is reduced too"
-        );
+        assert_eq!(plain_text(&format!("card {double_spaced}")), "card [number removed]", "log text is reduced too");
+
+        for separated in ["1234 - 5678 - 9012 - 3456", "1234 -- 5678 - - 9012 3456", "1234-  -5678 9012-3456"] {
+            let kind = BillingStripeGatewayPolicy::api_error_from_status(
+                402,
+                Some("card_error"),
+                format!("card {separated} declined"),
+            );
+            let shown = AppError::from(kind).to_string();
+            assert!(!shown.contains("9012"), "separator runs between digit groups are masked (client)");
+            assert!(shown.contains("declined"), "surrounding text remains (client)");
+            let logged = plain_text(&format!("card {separated} declined"));
+            assert!(!logged.contains("9012"), "separator runs between digit groups are masked (log)");
+            assert_eq!(logged, "card [number removed] declined", "the logged text is the same reduction");
+        }
+
+        let cut = format!("{}1234 5678 9012 3456", "x".repeat(STRIPE_MESSAGE_INPUT_MAX - 8));
+        assert!(!plain_text(&cut).contains("1234"), "a digit run cut at the input bound does not survive");
 
         let hyphenated = "1234-5678-9012-3456";
         let kind = BillingStripeGatewayPolicy::api_error_from_status(
