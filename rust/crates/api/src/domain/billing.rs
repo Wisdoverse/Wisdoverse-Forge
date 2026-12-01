@@ -377,10 +377,25 @@ fn stripe_error_type_label(error_type: Option<&str>) -> &'static str {
 }
 
 /// One line of printable text, bounded, for a provider message shown as-is.
-fn plain_text(message: &str) -> String {
-    let flat: String = message.chars().map(|c| if c.is_control() { ' ' } else { c }).take(300).collect();
-    flat.split_whitespace().collect::<Vec<_>>().join(" ")
+///
+/// Control characters become spaces, Unicode bidirectional controls are
+/// dropped, and any run of 12+ digits (optionally separated by spaces or
+/// hyphens) is masked so a card number can never pass through. At most
+/// `max_chars` characters.
+fn plain_text(message: &str, max_chars: usize) -> String {
+    static DIGIT_RUN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[0-9](?:[ -]?[0-9]){11,}").expect("card-number mask regex must compile")
+    });
+    let is_bidi =
+        |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let flat: String = message.chars().filter(|c| !is_bidi(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let masked = DIGIT_RUN.replace_all(&flat, "[number removed]");
+    masked.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max_chars).collect()
 }
+
+/// The longest client-facing Stripe message, including the error-type prefix
+/// (`service unavailable: `) that `ErrorKind`'s Display adds when serialized.
+const STRIPE_PUBLIC_MESSAGE_MAX: usize = 300;
 
 /// Stripe gateway and webhook error policy.
 pub(crate) struct BillingStripeGatewayPolicy;
@@ -412,21 +427,29 @@ impl BillingStripeGatewayPolicy {
     /// `message` is Stripe's own error text: logged, and returned only for
     /// `card_error`, which Stripe documents as safe to show the customer.
     pub(crate) fn api_error_from_status(status: u16, error_type: Option<&str>, message: String) -> ErrorKind {
-        let card_message = (error_type == Some("card_error")).then(|| plain_text(&message)).filter(|m| !m.is_empty());
-        log_dependency_failure("stripe", &format!("HTTP {status} {}", stripe_error_type_label(error_type)), message);
-        let public = |fixed: &str| card_message.clone().unwrap_or_else(|| fixed.to_string());
+        log_dependency_failure("stripe", &format!("HTTP {status} {}", stripe_error_type_label(error_type)), &message);
+        let is_card = error_type == Some("card_error");
+        // The card text is capped so prefix + text stays within the public maximum.
+        let public = |kind: fn(String) -> ErrorKind, fixed: &str| -> ErrorKind {
+            let prefix = kind(String::new()).to_string().chars().count();
+            let budget = STRIPE_PUBLIC_MESSAGE_MAX.saturating_sub(prefix);
+            let card = is_card.then(|| plain_text(&message, budget)).filter(|m| !m.is_empty());
+            kind(card.unwrap_or_else(|| fixed.to_string()))
+        };
         match status {
-            400 => ErrorKind::Validation(public(
+            400 => public(
+                ErrorKind::Validation,
                 "Stripe rejected the billing request; check the plan and payment details, then try again",
-            )),
+            ),
             401 | 403 => ErrorKind::Unavailable("Stripe credentials rejected".to_string()),
-            409 => ErrorKind::Conflict(public(
+            409 => public(
+                ErrorKind::Conflict,
                 "Stripe reported a conflicting billing change; refresh the billing page, then try again",
-            )),
+            ),
             429 | 500 | 502 | 503 | 504 => {
-                ErrorKind::Unavailable(public("Stripe API unavailable; try again in a few minutes"))
+                public(ErrorKind::Unavailable, "Stripe API unavailable; try again in a few minutes")
             }
-            _ => ErrorKind::Unavailable(public(&format!("Stripe API returned HTTP {status}"))),
+            _ => public(ErrorKind::Unavailable, &format!("Stripe API returned HTTP {status}")),
         }
     }
 
@@ -819,6 +842,47 @@ mod tests {
         assert_eq!(card.message.as_deref(), Some("card declined"));
         let unparsed = stripe_api_error("not-json");
         assert!(unparsed.error_type.is_none() && unparsed.message.is_none());
+    }
+
+    #[test]
+    fn stripe_card_text_fits_the_public_limit_with_its_prefix() {
+        let long = "Your card was declined. ".repeat(40);
+        for status in [400, 402, 409, 503] {
+            let kind = BillingStripeGatewayPolicy::api_error_from_status(status, Some("card_error"), long.clone());
+            let serialized = AppError::from(kind).to_string();
+            assert!(
+                serialized.chars().count() <= 300,
+                "serialized card message (with prefix) must be at most 300 chars"
+            );
+            assert!(serialized.contains("Your card was declined."), "card text still passes through");
+        }
+    }
+
+    #[test]
+    fn stripe_card_text_drops_bidi_controls_and_masks_card_numbers() {
+        let digits = "1234 5678 9012 3456";
+        let raw = format!("Your card \u{202E}ending{} {digits} was declined", '\u{2066}');
+        let kind = BillingStripeGatewayPolicy::api_error_from_status(402, Some("card_error"), raw);
+        let shown = AppError::from(kind).to_string();
+        assert!(!shown.contains('\u{202E}') && !shown.contains('\u{2066}'), "bidi controls must be dropped");
+        assert!(!shown.contains(digits), "a 12+ digit run must be masked (card-number marker)");
+        assert!(!shown.contains("9012"), "no digit group of the masked run survives");
+        assert!(shown.contains("was declined"), "surrounding text remains");
+
+        let hyphenated = "1234-5678-9012-3456";
+        let kind = BillingStripeGatewayPolicy::api_error_from_status(
+            402,
+            Some("card_error"),
+            format!("card {hyphenated} expired"),
+        );
+        assert!(!AppError::from(kind).to_string().contains("9012"), "hyphen-separated digit runs are masked too");
+
+        let short = BillingStripeGatewayPolicy::api_error_from_status(
+            402,
+            Some("card_error"),
+            "Card ending 4242 was declined".into(),
+        );
+        assert!(AppError::from(short).to_string().contains("4242"), "a short digit group (last four) is kept");
     }
 
     #[test]
