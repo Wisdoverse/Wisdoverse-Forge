@@ -64,6 +64,12 @@ export const en = {
   appLanding: {
     opening: 'Opening your workspace...',
   },
+  appPage: {
+    opening: 'Opening this page',
+    openingDetail: 'The first visit can take a few seconds.',
+    openingTaskForm: 'Opening the task form',
+    openingActivity: 'Opening live task updates',
+  },
 
   // =========================================================================
   // Task human updates (comments / blocker signals on the Updates tab)

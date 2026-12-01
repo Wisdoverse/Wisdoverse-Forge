@@ -1,6 +1,10 @@
 import { createRoute } from '@tanstack/react-router'
+import { lazy } from 'react'
 import { Route as rootRoute } from './__root'
-import { AgentsPage } from '@app/pages/agents'
+
+const AgentsPage = lazy(() =>
+  import('@app/pages/agents').then((module) => ({ default: module.AgentsPage }))
+)
 
 export const Route = createRoute({
   getParentRoute: () => rootRoute,
