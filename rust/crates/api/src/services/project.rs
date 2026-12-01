@@ -272,7 +272,7 @@ impl ProjectService {
             error_message: crate::domain::project_clone::public_clone_error_message(
                 &attempt.status,
                 attempt.error_class.as_deref(),
-                attempt.error_message.as_deref(),
+                attempt.error_message.is_some(),
             ),
             resolved_branch: attempt.resolved_branch.clone(),
             head_sha: attempt.head_sha.clone(),
@@ -361,7 +361,7 @@ mod tests {
             row.error_class = class;
             row.error_message = Some(hostile.clone());
             let summary = ProjectService::clone_summary_of(&row);
-            assert_eq!(summary.error_message.as_deref(), Some(CLONE_INTERNAL_GENERIC_SUMMARY));
+            assert_eq!(summary.error_message, Some(CLONE_INTERNAL_GENERIC_SUMMARY));
         }
 
         // Cancelled attempts get the cancelled summary.
@@ -370,7 +370,7 @@ mod tests {
         cancelled.error_message = Some(hostile);
         let summary = ProjectService::clone_summary_of(&cancelled);
         assert_eq!(
-            summary.error_message.as_deref(),
+            summary.error_message,
             Some(crate::domain::project_clone::CLONE_CANCELLED_SUMMARY),
             "cancelled attempts get the cancelled summary"
         );

@@ -804,8 +804,8 @@ pub use agentforge_core::clone_protocol::{CLONE_OUTBOX_AGGREGATE_TYPE, CLONE_OUT
 ///
 /// SECURITY: this projection deliberately carries NO secret-bearing field. It
 /// never includes `credential_id` (which credential was used), `worker_id`,
-/// `container_id`, `job_id`, or any raw error — `error_message` is the redacted
-/// string the M5 worker persisted (raw `git` stderr never reaches this column).
+/// `container_id`, `job_id`, or any raw error — `error_message` is a fixed
+/// summary chosen by class (see [`public_clone_error_message`]).
 /// The shape is the M7 frontend contract: keep it clean and additive.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -815,10 +815,11 @@ pub struct CloneSummary {
     /// Coarse failure class on a `failed` attempt (`auth`/`not_found`/…); `None`
     /// otherwise.
     pub error_class: Option<String>,
-    /// The REDACTED, safe-to-display failure reason on a `failed` attempt; `None`
-    /// otherwise. Never raw stderr — the M5 worker scrubbed credentials before
-    /// persisting this.
-    pub error_message: Option<String>,
+    /// The fixed summary for a failed or cancelled attempt; `None` otherwise.
+    /// `&'static str` on purpose (#1323): only compiled-in text can be placed
+    /// here, so stored git output, Docker errors or historical row text cannot
+    /// reach a client through this projection.
+    pub error_message: Option<&'static str>,
     /// The default branch git resolved on a successful clone; `None` until ready.
     pub resolved_branch: Option<String>,
     /// The cloned HEAD commit SHA on a successful clone; `None` until ready.
@@ -961,17 +962,23 @@ pub fn clone_class_summary(error_class: Option<&str>) -> &'static str {
 
 /// The client-facing `errorMessage` for a clone attempt (#1323).
 ///
-/// By construction it never contains stored or runtime text: the stored
-/// `error_message` column (git output, Docker errors, historical rows) is used
-/// only to decide whether there is a message at all. A cancelled attempt gets
-/// [`CLONE_CANCELLED_SUMMARY`]; every other attempt gets its class summary.
-/// The stored column stays available to operators in the database only.
-pub fn public_clone_error_message(status: &str, error_class: Option<&str>, stored: Option<&str>) -> Option<String> {
-    stored?;
-    if status == CloneAttemptStatus::Cancelled.as_str() {
-        return Some(CLONE_CANCELLED_SUMMARY.to_string());
+/// By construction it never contains stored or runtime text: it is not given
+/// the stored `error_message` column (git output, Docker errors, historical
+/// rows), only whether one exists, and it returns compiled-in text. A cancelled
+/// attempt gets [`CLONE_CANCELLED_SUMMARY`]; every other attempt gets its class
+/// summary. The stored column stays available to operators in the database.
+pub fn public_clone_error_message(
+    status: &str,
+    error_class: Option<&str>,
+    has_stored_message: bool,
+) -> Option<&'static str> {
+    if !has_stored_message {
+        return None;
     }
-    Some(clone_class_summary(error_class).to_string())
+    if status == CloneAttemptStatus::Cancelled.as_str() {
+        return Some(CLONE_CANCELLED_SUMMARY);
+    }
+    Some(clone_class_summary(error_class))
 }
 
 /// A clone failure inside Forge rather than in git. The attempt stores only the
