@@ -389,13 +389,16 @@ fn plain_text(message: &str, max_chars: usize) -> String {
     let is_bidi =
         |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
     let flat: String = message.chars().filter(|c| !is_bidi(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let masked = DIGIT_RUN.replace_all(&flat, "[number removed]");
-    masked.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max_chars).collect()
+    // Normalise whitespace first, so "1234  5678" cannot dodge the mask and then collapse.
+    let normalised = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    DIGIT_RUN.replace_all(&normalised, "[number removed]").chars().take(max_chars).collect()
 }
 
 /// The longest client-facing Stripe message, including the error-type prefix
 /// (`service unavailable: `) that `ErrorKind`'s Display adds when serialized.
 const STRIPE_PUBLIC_MESSAGE_MAX: usize = 300;
+/// Bound on the Stripe message text written to the warning log.
+const STRIPE_LOGGED_MESSAGE_MAX: usize = 1000;
 
 /// Stripe gateway and webhook error policy.
 pub(crate) struct BillingStripeGatewayPolicy;
@@ -427,7 +430,9 @@ impl BillingStripeGatewayPolicy {
     /// `message` is Stripe's own error text: logged, and returned only for
     /// `card_error`, which Stripe documents as safe to show the customer.
     pub(crate) fn api_error_from_status(status: u16, error_type: Option<&str>, message: String) -> ErrorKind {
-        log_dependency_failure("stripe", &format!("HTTP {status} {}", stripe_error_type_label(error_type)), &message);
+        // The log gets the same reduction (bidi removed, digit runs masked) as the client.
+        let logged = plain_text(&message, STRIPE_LOGGED_MESSAGE_MAX);
+        log_dependency_failure("stripe", &format!("HTTP {status} {}", stripe_error_type_label(error_type)), logged);
         let is_card = error_type == Some("card_error");
         // The card text is capped so prefix + text stays within the public maximum.
         let public = |kind: fn(String) -> ErrorKind, fixed: &str| -> ErrorKind {
@@ -868,6 +873,21 @@ mod tests {
         assert!(!shown.contains(digits), "a 12+ digit run must be masked (card-number marker)");
         assert!(!shown.contains("9012"), "no digit group of the masked run survives");
         assert!(shown.contains("was declined"), "surrounding text remains");
+
+        let double_spaced = "1234  5678  9012  3456";
+        let kind = BillingStripeGatewayPolicy::api_error_from_status(
+            402,
+            Some("card_error"),
+            format!("card {double_spaced} expired"),
+        );
+        let shown = AppError::from(kind).to_string();
+        assert!(!shown.contains("9012"), "double-spaced digit groups are masked after normalisation");
+        assert!(!shown.contains("1234 5678"), "no collapsed card-number prefix survives");
+        assert_eq!(
+            plain_text(&format!("card {double_spaced}"), 300),
+            "card [number removed]",
+            "log text is reduced too"
+        );
 
         let hyphenated = "1234-5678-9012-3456";
         let kind = BillingStripeGatewayPolicy::api_error_from_status(
