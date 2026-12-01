@@ -188,6 +188,9 @@ agentforge-cli = { path = "crates/cli" }
 tokio-util = { version = "0.7", features = ["rt"] }
 humantime = "2"
 
+# Property-based testing; dev-dependency only (never in a shipped binary).
+proptest = "1"
+
 [patch.crates-io]
 # Pin sqlx-macros-core to a vendored fork that drops the unused MySQL and
 # SQLite optional deps. See rust/third_party/sqlx-macros-core-nomysql/Cargo.toml
