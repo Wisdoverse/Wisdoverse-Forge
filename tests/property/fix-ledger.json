@@ -31,7 +31,7 @@
     },
     "8d21a1d57e8640dbff3db4ffe7b6d2c1c2ac6754": {
       "class": "error-classification",
-      "property": null
+      "property": "prop_error_classification_knowledge_provider_status"
     },
     "0063ef140fcb31e00055b97301b4e6e8763b96a4": {
       "class": "tenant-authz",
@@ -106,7 +106,7 @@
     },
     "d178014e35ca3a3051fdc9d47992affabae1a845": {
       "class": "error-classification",
-      "property": null
+      "property": "prop_error_classification_prompt_provider_status"
     },
     "5466e73bdeb76842122cb64f8d22177a01b62198": {
       "class": "concurrency-timing",
