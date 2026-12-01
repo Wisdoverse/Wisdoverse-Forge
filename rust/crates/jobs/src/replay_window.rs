@@ -36,12 +36,11 @@ mod tests {
 
     /// A timestamp for a given `now`: the window edges, the type edges, or anything.
     fn timestamp_near(now: i64) -> impl Strategy<Value = i64> {
-        let w = TIMESTAMP_REPLAY_WINDOW_SECS;
         prop_oneof![
-            Just(now.saturating_sub(w)),
-            Just(now.saturating_add(w)),
-            Just(now.saturating_sub(w + 1)),
-            Just(now.saturating_add(w + 1)),
+            Just(now.saturating_sub(300)),
+            Just(now.saturating_add(300)),
+            Just(now.saturating_sub(301)),
+            Just(now.saturating_add(301)),
             edge_biased_i64(),
         ]
     }
@@ -51,28 +50,26 @@ mod tests {
         fn prop_parsing_bounds_replay_window_matches_wide_arithmetic(
             (now, timestamp) in edge_biased_i64().prop_flat_map(|now| (Just(now), timestamp_near(now)))
         ) {
-            let reference =
-                (i128::from(now) - i128::from(timestamp)).abs() <= i128::from(TIMESTAMP_REPLAY_WINDOW_SECS);
+            let reference = (i128::from(now) - i128::from(timestamp)).abs() <= 300;
             prop_assert_eq!(within_replay_window(now, timestamp), reference);
         }
     }
 
     #[test]
     fn boundary_is_inclusive_and_symmetric() {
-        // A fixed reference instant: no wall-clock read, so the exact edge is
-        // pinned deterministically.
         let now = 1_700_000_000;
-
-        // Exactly WINDOW seconds old, and exactly WINDOW ahead (clock skew):
-        // both inclusive, both accepted.
-        assert!(within_replay_window(now, now - TIMESTAMP_REPLAY_WINDOW_SECS));
-        assert!(within_replay_window(now, now + TIMESTAMP_REPLAY_WINDOW_SECS));
-
-        // One second past the bound on either side: rejected.
-        assert!(!within_replay_window(now, now - TIMESTAMP_REPLAY_WINDOW_SECS - 1));
-        assert!(!within_replay_window(now, now + TIMESTAMP_REPLAY_WINDOW_SECS + 1));
-
-        // Dead centre.
+        assert!(within_replay_window(now, now - 300));
+        assert!(within_replay_window(now, now + 300));
+        assert!(!within_replay_window(now, now - 301));
+        assert!(!within_replay_window(now, now + 301));
         assert!(within_replay_window(now, now));
+    }
+
+    #[test]
+    fn extrema_are_checked_without_overflow() {
+        assert!(!within_replay_window(i64::MIN, i64::MAX));
+        assert!(!within_replay_window(i64::MAX, i64::MIN));
+        assert!(within_replay_window(i64::MIN, i64::MIN));
+        assert!(within_replay_window(i64::MAX, i64::MAX));
     }
 }
