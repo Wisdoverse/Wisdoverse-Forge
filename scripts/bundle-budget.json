@@ -1,0 +1,5 @@
+{
+  "note": "Absolute gzip budgets in bytes, checked by scripts/check-bundle-budget.mjs. Set at main 6f3c05e6 (entry 401416, all JS 777254) plus about 3% headroom. Raise only in the PR that needs it, with the reason in the PR description.",
+  "entryGzipBytes": 413500,
+  "totalJsGzipBytes": 800600
+}

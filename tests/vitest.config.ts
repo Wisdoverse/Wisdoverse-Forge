@@ -77,20 +77,21 @@ export default defineConfig({
         'tests/**',
         'shared/generated/platform/**',
       ],
-      // Default root coverage tracks all active frontend/shared code.
-      // Thresholds sit a few points below the current full-surface reality
-      // (~41/40/48/41 stmts/branch/funcs/lines) so a regression on a busy
-      // code path fails fast without flagging incidental drift on a slow PR.
+      // Scope: `include` covers `.ts` modules under src/app and shared only;
+      // React components (`.tsx`) are not measured (#1402).
+      // Floors 69/71/68/70 stmts/branch/funcs/lines sit 2.5 to 3 points below
+      // what CI measured at main (71.53/73.63/70.63/72.95) so a real
+      // regression fails while incidental drift on a slow PR does not.
       // scripts/check-critical-coverage.cjs enforces higher-signal paths
       // (turn-builder, legacy API client) at 90/75 lines/branches.
       // Operators raising the bar should bump this block plus the targets
       // in `scripts/check-critical-coverage.cjs` together so the global
       // floor and the per-path ceilings move in lockstep.
       thresholds: {
-        lines: 35,
-        branches: 30,
-        functions: 40,
-        statements: 35,
+        lines: 70,
+        branches: 71,
+        functions: 68,
+        statements: 69,
       },
       reporter: isCi ? ['text', 'cobertura'] : ['text', 'cobertura', 'html'],
       reportsDirectory: './coverage',
