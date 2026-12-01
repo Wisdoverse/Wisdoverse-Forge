@@ -34,21 +34,19 @@
       "property": null
     },
     "0063ef140fcb31e00055b97301b4e6e8763b96a4": {
-      "class": null,
-      "property": null,
-      "reason": "infra"
+      "class": "tenant-authz",
+      "property": null
     },
     "0eb270762cc6f5a4b11abfd0b029b13ed38f3b0f": {
       "class": "contract-drift",
       "property": null
     },
     "fcafedc3e0b291e09b5082195a8278b3c8924598": {
-      "class": null,
-      "property": null,
-      "reason": "not-a-fix"
+      "class": "state-machine",
+      "property": null
     },
     "89790d902711bdc43943cc57e7b7b6f40c532703": {
-      "class": "other-behavioural",
+      "class": "concurrency-timing",
       "property": null
     },
     "7acb223ed39fb01901cc40a9d3e620be74521899": {
@@ -86,9 +84,8 @@
       "property": null
     },
     "34cc785117c35787c8e6ca051105054c5ae95340": {
-      "class": null,
-      "property": null,
-      "reason": "ci"
+      "class": "contract-drift",
+      "property": null
     },
     "91660b4158177e9b94a7cac2b5a3c10e3eca15d0": {
       "class": "migration-schema",
@@ -100,9 +97,8 @@
       "reason": "infra"
     },
     "271a40e30170a5079a65188906d416d1e78ee126": {
-      "class": null,
-      "property": null,
-      "reason": "infra"
+      "class": "other-behavioural",
+      "property": null
     },
     "4d9480214350593cdcbb132fa2e514bd1ffd89b5": {
       "class": "state-machine",
@@ -113,18 +109,16 @@
       "property": null
     },
     "5466e73bdeb76842122cb64f8d22177a01b62198": {
-      "class": null,
-      "property": null,
-      "reason": "infra"
+      "class": "concurrency-timing",
+      "property": null
     },
     "fb7e81d77ebdadc8d94cbddeda26e3d085df5bf4": {
       "class": "error-classification",
       "property": null
     },
     "d8fe2999da1d3ef8e98b3908a6ade26cbe116ba3": {
-      "class": null,
-      "property": null,
-      "reason": "infra"
+      "class": "contract-drift",
+      "property": null
     },
     "a2635a41440ae2d687614f881d04fca1246a4e71": {
       "class": "ui-state",
@@ -156,9 +150,8 @@
       "reason": "infra"
     },
     "63c96e15bb637369d0e4fb8e7c61b8a34e82dd9d": {
-      "class": null,
-      "property": null,
-      "reason": "infra"
+      "class": "other-behavioural",
+      "property": null
     },
     "e35ccae7e4fd3c87a6a0a1c825cba89bdb14b804": {
       "class": "ui-state",
@@ -169,17 +162,16 @@
       "property": null
     },
     "214cb99f60947ddf412a92307a35c26e107eb808": {
-      "class": "other-behavioural",
+      "class": "state-machine",
       "property": null
     },
     "4bebe81eb9dd31e91d020c9abdbcbdbe31e403ac": {
-      "class": "other-behavioural",
+      "class": "idempotency-dedup",
       "property": null
     },
     "a8c233b3c40c3609689259ccbdc8387e6920095a": {
-      "class": null,
-      "property": null,
-      "reason": "ci"
+      "class": "contract-drift",
+      "property": null
     },
     "840134276b1d4c7a5cfed72bfe64d2c9c1b054bd": {
       "class": null,
@@ -197,9 +189,8 @@
       "reason": "deps"
     },
     "98a6a491cfe86c5c6ece0c980fdf8c79561cc2dd": {
-      "class": null,
-      "property": null,
-      "reason": "not-a-fix"
+      "class": "contract-drift",
+      "property": null
     },
     "ca4fb99f1130ffe9c7f902bbe771f68a33dc472d": {
       "class": "concurrency-timing",
@@ -249,22 +240,21 @@
       "property": null
     },
     "aec18045ed04fcb9c1b145fa45298e874bb0f988": {
-      "class": null,
-      "property": null,
-      "reason": "infra"
+      "class": "tenant-authz",
+      "property": null
     },
     "ef8dff3e21ada70b8912250fbe9215019add5bfe": {
       "class": "tenant-authz",
       "property": null
     },
     "589c4b4c05df04555c45c8b57d40dd3e1f930903": {
-      "class": "other-behavioural",
-      "property": null
-    },
-    "2b40c22a9c8ada6c26e56a9107a9092e769aefca": {
       "class": null,
       "property": null,
-      "reason": "infra"
+      "reason": "not-a-fix"
+    },
+    "2b40c22a9c8ada6c26e56a9107a9092e769aefca": {
+      "class": "contract-drift",
+      "property": null
     },
     "a729ccddbc7fd00b1277d648de6429e0d98c80a3": {
       "class": null,
@@ -276,7 +266,7 @@
       "property": null
     },
     "d503e689d2652d7aa56ee7d5d283a81e5c3f3aac": {
-      "class": "other-behavioural",
+      "class": "state-machine",
       "property": null
     },
     "3568bab93630538a44fa87b57473e8f90afd5131": {
@@ -297,7 +287,7 @@
       "property": null
     },
     "4b4ab1927c35cae1fbfca815bff7905580cb8e5e": {
-      "class": "other-behavioural",
+      "class": "contract-drift",
       "property": null
     },
     "2e99ce0803532e949333053a47b3410e335bfe2e": {
@@ -305,8 +295,9 @@
       "property": null
     },
     "9b6fb609e910afc84c7ed0767d2f750b8d2380ec": {
-      "class": "concurrency-timing",
-      "property": null
+      "class": null,
+      "property": null,
+      "reason": "test-only"
     },
     "666b0f0bb280f2b33754a5e15f2b4a3aa434c5a7": {
       "class": null,
@@ -326,7 +317,7 @@
       "property": null
     },
     "82796d055ccf48c3f4e4a768ffe4d4d8230160e5": {
-      "class": "other-behavioural",
+      "class": "concurrency-timing",
       "property": null
     },
     "5ea3631ed0a54ebeb1b6c1fd2db6096ff1548ba1": {
@@ -366,7 +357,7 @@
       "property": null
     },
     "a8dc383596837e71488e5e98b31b9d26817aaa08": {
-      "class": "other-behavioural",
+      "class": "parsing-bounds",
       "property": null
     },
     "2bba284578c6796a3f87db9447881cc818fd851c": {
@@ -414,7 +405,7 @@
       "property": null
     },
     "8da460b628734105888546d92c9819066f05ac01": {
-      "class": "other-behavioural",
+      "class": "state-machine",
       "property": null
     },
     "01837cc5675132718ea07d58fbe737b8cc6b5050": {
@@ -422,14 +413,12 @@
       "property": null
     },
     "df24631eb970877c8740ebbd3d1ee2377fec2386": {
-      "class": null,
-      "property": null,
-      "reason": "infra"
+      "class": "contract-drift",
+      "property": null
     },
     "748b4e645febefff8f9130120c6733680e23f014": {
-      "class": null,
-      "property": null,
-      "reason": "infra"
+      "class": "contract-drift",
+      "property": null
     },
     "bf1e4151b17bca7faf1d1065f2561d36bfb5d652": {
       "class": "tenant-authz",
@@ -472,7 +461,7 @@
       "property": null
     },
     "509b3227a3dc8f1d4590e178c4bd30c8e043140a": {
-      "class": "state-machine",
+      "class": "tenant-authz",
       "property": null
     },
     "00e062321ba3e79c3f9cabb8ef45f2088d7877c4": {
@@ -480,9 +469,8 @@
       "property": null
     },
     "e7f471306e701fcd6f1916ac7653427d26926634": {
-      "class": null,
-      "property": null,
-      "reason": "not-a-fix"
+      "class": "state-machine",
+      "property": null
     },
     "fc9085f3f80b7ee9b5461470f75e8db54ef614ab": {
       "class": null,
@@ -490,14 +478,12 @@
       "reason": "not-a-fix"
     },
     "1aaf10b31858e76fbfd7067c2b7dc5f1f3e872d8": {
-      "class": null,
-      "property": null,
-      "reason": "not-a-fix"
+      "class": "state-machine",
+      "property": null
     },
     "b29f127808c47587fbe2eaec6426457cc03d7dce": {
-      "class": null,
-      "property": null,
-      "reason": "not-a-fix"
+      "class": "contract-drift",
+      "property": null
     },
     "7559f5524d75f5e4217203aff8b5bb9c49a69441": {
       "class": null,
@@ -543,12 +529,14 @@
       "reason": "test-only"
     },
     "5962a0ab43c1a6818e76f32ab4ab7bd373215069": {
-      "class": "other-behavioural",
-      "property": null
+      "class": null,
+      "property": null,
+      "reason": "test-only"
     },
     "2b623f90f42a0bd2ff0db1797640cb09478675de": {
-      "class": "other-behavioural",
-      "property": null
+      "class": null,
+      "property": null,
+      "reason": "not-a-fix"
     },
     "db1af2cebe807c68ba76f843e79c59ec8f43d30f": {
       "class": "migration-schema",
@@ -569,14 +557,12 @@
       "property": null
     },
     "ffa2154060b8318b65e526edb83c9bb1555b6299": {
-      "class": null,
-      "property": null,
-      "reason": "not-a-fix"
+      "class": "state-machine",
+      "property": null
     },
     "18d6b0da16cebbd4f64af03b537581ea1b06a881": {
-      "class": null,
-      "property": null,
-      "reason": "not-a-fix"
+      "class": "concurrency-timing",
+      "property": null
     },
     "16f8b3949b0504ce835d0f4200e32f2daf1cf03d": {
       "class": null,
@@ -586,7 +572,7 @@
     "46ddedba57db0854a44e2c53409dc8856f09e807": {
       "class": null,
       "property": null,
-      "reason": "ci"
+      "reason": "test-only"
     },
     "59c2632c81993458d93808f53eb87d3f6d6acc77": {
       "class": null,
@@ -686,7 +672,7 @@
     "91af626acf2acd0944f834934bfdcc196114c8f6": {
       "class": null,
       "property": null,
-      "reason": "test-only"
+      "reason": "ui-copy"
     },
     "882efe441081f0c7ee38b663abb0e5091fcdf4c2": {
       "class": null,
@@ -704,9 +690,8 @@
       "reason": "test-only"
     },
     "58155449fb5adbb04afdd32d8d83860696ec0e79": {
-      "class": null,
-      "property": null,
-      "reason": "ci"
+      "class": "contract-drift",
+      "property": null
     },
     "bb74b12d89acddef617555226ebfd23b94f6941e": {
       "class": null,
@@ -719,9 +704,8 @@
       "reason": "build"
     },
     "af55f9de83c9c8da616dbc0e3efedd9c879a0bad": {
-      "class": null,
-      "property": null,
-      "reason": "not-a-fix"
+      "class": "ui-state",
+      "property": null
     },
     "f4708406017511eee9ccd9bbf3d034ebfcf26347": {
       "class": "ui-state",
@@ -762,7 +746,7 @@
       "property": null
     },
     "a9067fe197659f757cfdff83af1285d7c1e95656": {
-      "class": "other-behavioural",
+      "class": "contract-drift",
       "property": null
     },
     "f2ff13d2773064e8a622ef8b7c048429bfa4e8d0": {
@@ -771,7 +755,7 @@
       "reason": "deps"
     },
     "c8c6bdcbec057613eda9e56d1194ed527da9fc40": {
-      "class": "other-behavioural",
+      "class": "contract-drift",
       "property": null
     },
     "535368088a879cef19b2f9a6ca2fbfd3a5e9f5ce": {
@@ -783,7 +767,7 @@
       "property": null
     },
     "a0fc115374effd54cd9b2e9111e540a7ccceed64": {
-      "class": "other-behavioural",
+      "class": "contract-drift",
       "property": null
     },
     "e4857258b898329639625c96e25cc11983614ac2": {
@@ -868,13 +852,12 @@
       "property": null
     },
     "cf941423b85c3dea00d4585c93415e905c591084": {
-      "class": "idempotency-dedup",
+      "class": "tenant-authz",
       "property": null
     },
     "9cdeeadf792bcc17377523e0ee1d2de2223d995f": {
-      "class": null,
-      "property": null,
-      "reason": "ci"
+      "class": "contract-drift",
+      "property": null
     },
     "17c01516f223c6c1255f19357a876f283c800a3c": {
       "class": null,
@@ -882,14 +865,12 @@
       "reason": "build"
     },
     "51e261a984b25e9183e94b7dd60b568f480b9973": {
-      "class": null,
-      "property": null,
-      "reason": "infra"
+      "class": "contract-drift",
+      "property": null
     },
     "80b7715f9ac7be5b82989e5da271569f8f9ea2bd": {
-      "class": null,
-      "property": null,
-      "reason": "test-only"
+      "class": "ui-state",
+      "property": null
     },
     "08c4fa135f20cddc2b0019e74663acb0092aa404": {
       "class": "ui-state",
@@ -910,14 +891,13 @@
       "reason": "build"
     },
     "e6d9d5f526353045aa818e3dd09c14d681a0ad1f": {
-      "class": null,
-      "property": null,
-      "reason": "test-only"
+      "class": "ui-state",
+      "property": null
     },
     "5732d84ff8b6b01f548c4c0f720e1ce1562e56d6": {
       "class": null,
       "property": null,
-      "reason": "infra"
+      "reason": "deps"
     },
     "b66631d43867465d93c410c965fbfb8a994bff22": {
       "class": null,
@@ -949,7 +929,7 @@
       "reason": "infra"
     },
     "e90fa7c331c2dc331a71968a4bb71fb56d9bf313": {
-      "class": "other-behavioural",
+      "class": "parsing-bounds",
       "property": null
     },
     "8a6821c96775da3671ee5a280e5243ee592806ec": {
@@ -957,18 +937,16 @@
       "property": null
     },
     "7930017f023372595d2000b7811298b4fb15200b": {
-      "class": null,
-      "property": null,
-      "reason": "infra"
+      "class": "parsing-bounds",
+      "property": null
     },
     "67b65ebe904eb9f197cb01ddbf0e517b3dcdbb3e": {
-      "class": "other-behavioural",
+      "class": "contract-drift",
       "property": null
     },
     "8587881f162205a0efa5b0d4c31b722fea549df0": {
-      "class": null,
-      "property": null,
-      "reason": "infra"
+      "class": "parsing-bounds",
+      "property": null
     },
     "dba70a78501e842c3190234102cb5ce8ae6faeac": {
       "class": null,
@@ -996,7 +974,7 @@
       "reason": "ci"
     },
     "976c7b08297f14c86e7d1f5ca3001bb7aa8c1fe3": {
-      "class": "other-behavioural",
+      "class": "parsing-bounds",
       "property": null
     },
     "36710d4f6dc68a6fadf29458ee6d1ad6bf7973fa": {
@@ -1004,9 +982,8 @@
       "property": null
     },
     "d1f8f24b0791654034e40101cd4b3bedda41036f": {
-      "class": null,
-      "property": null,
-      "reason": "ci"
+      "class": "parsing-bounds",
+      "property": null
     }
   }
 }
