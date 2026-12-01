@@ -14,7 +14,7 @@ use crate::services::pool::pool_status_response;
 
 /// `GET /api/v1/pools/status` — get container pool status.
 ///
-/// Returns warm pool counts. Requires Docker to be available.
+/// Reports Docker availability and the disabled warm pool.
 async fn pool_status(State(state): State<AppState>, _auth: AuthUser) -> AppResult<Json<serde_json::Value>> {
     let service = state.pool_service();
     Ok(Json(pool_status_response(service.status())))
@@ -35,8 +35,7 @@ mod tests {
         let response = pool_status_response(PoolStatusProjection::new(true));
         assert_eq!(response["ok"], true);
         assert_eq!(response["data"]["docker_available"], true);
-        // The warm pool is dormant — the projection must report it as disabled,
-        // not "integration pending".
+        // Pool status reports that the on-demand runtime has no warm pool.
         assert_eq!(response["data"]["warm_pool_enabled"], false);
     }
 }

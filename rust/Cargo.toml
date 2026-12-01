@@ -70,10 +70,7 @@ semver = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 lettre = { version = "0.11.22", default-features = false, features = ["builder", "hostname", "pool", "smtp-transport", "tokio1-rustls-tls"] }
 async-trait = "0.1"
-tonic = { version = "0.14", features = ["transport"] }
-tonic-prost = "0.14"
 prost = "0.14"
-tokio-stream = { version = "0.1", features = ["net"] }
 
 # Cryptography
 hmac = "0.13"
@@ -154,7 +151,6 @@ config = "0.15"
 # Testing
 temp-env = "0.3"
 criterion = { version = "0.8", features = ["html_reports"] }
-tonic-prost-build = "0.14"
 
 # Internal crates
 agentforge-core = { path = "crates/core" }

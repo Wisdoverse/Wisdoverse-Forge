@@ -16,6 +16,29 @@ Their `/workspace` mount contains projects scoped to one organization and worksp
 - Preserve this runtime path for terminal and Container CLI behavior.
 - Use the [architecture overview](../architecture/overview.md) for service ownership and event flow.
 
+## Platform crate compatibility
+
+The `agentforge-platform` crate removed the public `grpc` and `pool` modules.
+It also removed the root exports `ContainerPool` and `PoolStatus`.
+The Forge HTTP endpoint `GET /api/v1/pools/status` continues to report pool status.
+
+If your Rust code imports the removed APIs, install `protoc` before building
+the compatible revision. For a Git dependency, pin the previous revision in
+your manifest.
+
+```toml
+agentforge-platform = { git = "https://github.com/Wisdoverse/Wisdoverse-Forge", rev = "acd5a5a1e8864082f60e6e724bc25f65f413e3d7" }
+```
+
+For a path dependency, create a separate checkout from a Forge clone.
+
+```sh
+git worktree add --detach /path/to/forge-platform-compat acd5a5a1e8864082f60e6e724bc25f65f413e3d7
+```
+
+Set your dependency path to that checkout's `rust/crates/platform` directory.
+The compatible revision provides the original modules at their original paths.
+
 ## API And Data
 
 - Register new HTTP, WebSocket, and MCP routes in `rust/crates/api/src/router.rs`.
