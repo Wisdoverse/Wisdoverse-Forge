@@ -87,7 +87,7 @@ Run the union of the checks for every area you touched.
 | Documentation only                    | `git diff --check`                                                                                                              |
 | Frontend / shared / scripts           | `npm run lint`, `npm run format:check`, `npm run typecheck`, `npm run test:unit`                                                |
 | Rust code                             | `cd rust && cargo fmt --all --check`, `cd rust && cargo clippy --workspace -- -D warnings`, `cd rust && cargo test --workspace` |
-| Proto or generated platform contracts | `npm run proto:gen`, `npm run proto:check` (needs `protoc` 3.21.12; CI runs `proto:check` in the ESLint job)                    |
+| Platform protobuf definitions | [Platform gRPC contract test](docs/agents/workflow.md#validation) with `protoc` installed                                       |
 
 If a change spans multiple areas, run the combined matrix before pushing.
 
@@ -137,6 +137,35 @@ To add rows for newer fixes, update the ledger in one change:
 
 Review expectation (not checked by any tool): a behavioural fix PR shows that its
 new test fails with the fix reverted.
+
+## Regenerate TypeScript Platform Bindings
+
+Forge no longer tracks TypeScript bindings under `shared/generated/platform/`.
+If your project imports these files directly from Git, generate a local copy.
+The platform protobuf definitions are in `rust/crates/platform/proto/`.
+
+Install Node.js 24, `protoc` 3.21.12, and GNU `sed`.
+Use a checkout that includes the revision below.
+Run these commands from the repository root.
+The commands use the previous generator and its locked dependencies in a temporary directory.
+They also restore the hand-maintained `index.ts` export file.
+
+```bash
+revision=6f3c05e67cc7221c4d961f94062190621a8d463d
+bindings_dir=$(mktemp -d)
+git archive "$revision" package.json package-lock.json .prettierrc \
+  shared/generated/platform/index.ts | tar -xf - -C "$bindings_dir"
+mkdir -p "$bindings_dir/rust/crates/platform"
+cp -R rust/crates/platform/proto "$bindings_dir/rust/crates/platform/"
+(
+  cd "$bindings_dir" &&
+  npm ci --ignore-scripts &&
+  npm run proto:gen
+)
+```
+
+Copy the files from `$bindings_dir/shared/generated/platform/` into your project.
+Use the runtime dependency versions from the archived lockfile, `@bufbuild/protobuf` 2.15.0 and `@grpc/grpc-js` 1.14.7.
 
 ## Branches and Commits
 

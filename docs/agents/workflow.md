@@ -13,18 +13,17 @@ Read the relevant sections before branch work, validation, PR work, or runtime c
 
 Choose checks from the changed behavior and its dependencies.
 
-| Change | Required checks |
-| --- | --- |
-| Documentation or agent instructions | `git diff --check` |
-| Frontend or shared TypeScript | `npm run fsd:check`, `npm run lint`, `npm run format:check`, `npm run typecheck`, relevant Vitest project |
-| Rust | Narrow Rust test first |
-| Shared Rust crates, API contracts, orchestration, auth, DB, or platform security | Narrow Rust test, then `make -C rust ci` |
-| Protocol definitions | `npm run proto:gen`, then `npm run proto:check` |
-| Runtime or deployment | Relevant Compose target and service health checks |
-| Production contracts | `make prod-ext`, service health checks, and orchestration-chain checks |
+| Change                                                                           | Required checks                                                                                           |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Documentation or agent instructions                                              | `git diff --check`                                                                                        |
+| Frontend or shared TypeScript                                                    | `npm run fsd:check`, `npm run lint`, `npm run format:check`, `npm run typecheck`, relevant Vitest project |
+| Rust                                                                             | Narrow Rust test first                                                                                    |
+| Shared Rust crates, API contracts, orchestration, auth, DB, or platform security | Narrow Rust test, then `make -C rust ci`                                                                  |
+| Platform protobuf definitions                                                    | `cargo test --manifest-path rust/Cargo.toml -p agentforge-platform --test runtime_grpc_contract`          |
+| Runtime or deployment                                                            | Relevant Compose target and service health checks                                                         |
+| Production contracts                                                             | `make prod-ext`, service health checks, and orchestration-chain checks                                    |
 
-- Commit generated protocol files with their source changes. CI runs
-  `npm run proto:check` with `protoc` 3.21.12; use the same version locally.
+- Install `protoc` before you build or run the platform gRPC contract test.
 - Use `npm run test:unit` or `npm run test:integration` for the relevant Vitest project.
 - Use `npm run test:e2e` for browser journeys affected by the change.
 - Report each check's actual result.
@@ -43,11 +42,11 @@ The [dependency policy](../security/dependency-policy.md) defines audit requirem
 - For GitLab queues, use `glab mr view --output json` or a field-limited `glab api` call.
 - Report one compact state, its classification, and the next useful action.
 
-| State | Meaning | Action |
-| --- | --- | --- |
-| `ACTION` | Failure, cancellation, manual job, conflict, requested changes, or a blocker with a concrete fix | Fix the blocker |
-| `WAIT` | CI queued or running, review pending, or server-side merge pending | Enable permitted auto-merge, then stop |
-| `DONE` | PR merged, intentionally closed, or the requested pipeline completed | Report the result |
+| State    | Meaning                                                                                          | Action                                 |
+| -------- | ------------------------------------------------------------------------------------------------ | -------------------------------------- |
+| `ACTION` | Failure, cancellation, manual job, conflict, requested changes, or a blocker with a concrete fix | Fix the blocker                        |
+| `WAIT`   | CI queued or running, review pending, or server-side merge pending                               | Enable permitted auto-merge, then stop |
+| `DONE`   | PR merged, intentionally closed, or the requested pipeline completed                             | Report the result                      |
 
 - For `WAIT`, stop repeated status reads in the chat.
 - Distinguish pipeline completion from PR merge.
@@ -75,18 +74,18 @@ Profiles include `dev`, `prod`, `external`, `tools`, `backup`, `storage`, and `c
 
 Setup creates required external networks and configures OAuth mount permissions.
 
-| Purpose | Command |
-| --- | --- |
-| Development backend | `make dev` |
-| Development browser, in a separate terminal | `npm run dev` |
-| Rust API without Compose | `npm run server` |
-| Database migration without Compose | `npm run migrate` |
-| Production with bundled services | `make prod` |
-| Production with external services | `make prod-ext` |
-| External production logs | `make prod-ext-logs` |
-| Stop external production | `make prod-ext-down` |
-| Agent base image | `make build-agent-base` |
-| All supported Container CLI images | `make build-agent-all` |
+| Purpose                                     | Command                 |
+| ------------------------------------------- | ----------------------- |
+| Development backend                         | `make dev`              |
+| Development browser, in a separate terminal | `npm run dev`           |
+| Rust API without Compose                    | `npm run server`        |
+| Database migration without Compose          | `npm run migrate`       |
+| Production with bundled services            | `make prod`             |
+| Production with external services           | `make prod-ext`         |
+| External production logs                    | `make prod-ext-logs`    |
+| Stop external production                    | `make prod-ext-down`    |
+| Agent base image                            | `make build-agent-base` |
+| All supported Container CLI images          | `make build-agent-all`  |
 
 `make prod-ext` combines `docker/compose.yml` with `docker/compose.external.yml`.
 It reads external service settings from `docker/.env`.

@@ -75,7 +75,6 @@ export default defineConfig({
         '**/*.spec.ts',
         '**/*.d.ts',
         'tests/**',
-        'shared/generated/platform/**',
       ],
       // Default root coverage tracks all active frontend/shared code.
       // Thresholds sit a few points below the current full-surface reality

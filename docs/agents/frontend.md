@@ -13,15 +13,15 @@ Its layer order is `app -> pages -> widgets -> features -> entities -> shared`.
 - Move reusable domain or common code to `entities` or `shared`, respectively.
 - Before using retired frontend code, adapt it into the correct `src/app` layer.
 
-| Location under `src/app` | Ownership |
-| --- | --- |
-| `shared` | Generic utilities, the UI kit, global contexts, and the transport-level API client, with no product knowledge |
-| `entities` | Domain API clients, types, and stores |
-| `features` | User workflows |
-| `widgets`, `pages` | Composed route surfaces |
-| `routes`, `layouts`, `providers` | App wiring |
-| `hooks` | WebSocket dispatch |
-| `features/*/model` | Realtime reducers for the owning feature |
+| Location under `src/app`         | Ownership                                                                                                     |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `shared`                         | Generic utilities, the UI kit, global contexts, and the transport-level API client, with no product knowledge |
+| `entities`                       | Domain API clients, types, and stores                                                                         |
+| `features`                       | User workflows                                                                                                |
+| `widgets`, `pages`               | Composed route surfaces                                                                                       |
+| `routes`, `layouts`, `providers` | App wiring                                                                                                    |
+| `hooks`                          | WebSocket dispatch                                                                                            |
+| `features/*/model`               | Realtime reducers for the owning feature                                                                      |
 
 - Compose new views through `routes`, `pages`, or `widgets`.
 - Do not restore a root-level view registry.
@@ -47,7 +47,6 @@ Review expectations, which the checker does not enforce:
 
 - Keep API clients, WebSocket handlers, and Rust serializers consistent with `shared/types/`.
 - For CLI protocol changes, update the Rust and TypeScript contracts.
-- When applicable, regenerate the protocol output.
 - Verify frontend consumers after contract changes.
 - For terminal or Container CLI UI changes, verify the complete browser -> Rust API -> agent container path.
 - Use Tone.js synthesis for sounds.
