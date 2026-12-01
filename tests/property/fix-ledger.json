@@ -174,9 +174,8 @@
       "property": null
     },
     "840134276b1d4c7a5cfed72bfe64d2c9c1b054bd": {
-      "class": null,
-      "property": null,
-      "reason": "build"
+      "class": "parsing-bounds",
+      "property": null
     },
     "e536a03116601d95e338a6cee631d39efbb936ed": {
       "class": null,
@@ -279,8 +278,9 @@
       "property": null
     },
     "50ed9461847a07e20556df75ec176ec9ecdd8593": {
-      "class": "ui-state",
-      "property": null
+      "class": null,
+      "property": null,
+      "reason": "not-a-fix"
     },
     "029657e9c0c9cc82ae8acc5e2a05d7edc5c4ddb4": {
       "class": "contract-drift",
@@ -341,8 +341,9 @@
       "property": null
     },
     "249cf62a47ec9863c13639c8bf4afd865a932cf2": {
-      "class": "migration-schema",
-      "property": null
+      "class": null,
+      "property": null,
+      "reason": "not-a-fix"
     },
     "6d9db7d00851f0589bf471fbb8e2fad0410fbba2": {
       "class": "contract-drift",
@@ -409,8 +410,9 @@
       "property": null
     },
     "01837cc5675132718ea07d58fbe737b8cc6b5050": {
-      "class": "error-classification",
-      "property": null
+      "class": null,
+      "property": null,
+      "reason": "test-only"
     },
     "df24631eb970877c8740ebbd3d1ee2377fec2386": {
       "class": "contract-drift",
@@ -421,8 +423,9 @@
       "property": null
     },
     "bf1e4151b17bca7faf1d1065f2561d36bfb5d652": {
-      "class": "tenant-authz",
-      "property": null
+      "class": null,
+      "property": null,
+      "reason": "test-only"
     },
     "ae8e474fc896152db406f2118412d2545fa58b71": {
       "class": "tenant-authz",
@@ -580,8 +583,9 @@
       "reason": "not-a-fix"
     },
     "c805d27c22cf8aba32ebad6329b65fc6da6b543d": {
-      "class": "tenant-authz",
-      "property": null
+      "class": null,
+      "property": null,
+      "reason": "test-only"
     },
     "4065dc175ffed0696457218b153c0f91cf906047": {
       "class": null,
@@ -860,9 +864,8 @@
       "property": null
     },
     "17c01516f223c6c1255f19357a876f283c800a3c": {
-      "class": null,
-      "property": null,
-      "reason": "build"
+      "class": "migration-schema",
+      "property": null
     },
     "51e261a984b25e9183e94b7dd60b568f480b9973": {
       "class": "contract-drift",
