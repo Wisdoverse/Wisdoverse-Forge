@@ -64,6 +64,19 @@ Paths are relative to the repository root. Vocabulary follows the [glossary](glo
 | The OpenAPI file lists the routes the router serves.                                                                                                                                      | `docs/api/openapi.yaml` lists a minority of them; nothing compares it with the router                                                        | unenforced           | none yet       |
 | The Platform CLI retries automatically on 429, 502, and 503 only for GET and DELETE, never for POST.                                                                                      | `rust/crates/cli/src/client/http.rs` (unit tests `does_not_retry_429_on_post_and_returns_the_server_error` and `does_not_retry_5xx_on_post`) | tested by example    | none           |
 
+## Provider HTTP error classification
+
+| Invariant                                                                                                                                                                             | Guard today                                                                                                  | Strength                                                            | Tracking issue |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- | -------------- |
+| The prompt endpoint classifies each upstream HTTP error before streaming. Its response uses `error.code` and sends `Retry-After` only for rate limiting.                              | `prop_error_classification_prompt_provider_status` in `rust/crates/api/src/domain/prompt.rs`                 | exhaustively checked for status, tested by example for parsed hints | #1411          |
+| The knowledge search endpoint classifies each embedding provider HTTP error. Its response uses top-level `code` for classified errors and sends `Retry-After` only for rate limiting. | `prop_error_classification_knowledge_provider_status` in `rust/crates/orchestrator/src/knowledge/handler.rs` | exhaustively checked for status, tested by example for parsed hints | #1411          |
+
+Each property covers the 800 non-success codes in the HTTP status type's `100..=999` range.
+Each status has seven cases for an absent or parsed `Retry-After`, including values at and beyond both clamp boundaries.
+The properties call the production response classification functions and inspect the resulting wire status, code, and header.
+Existing example tests cover transport and non-HTTP errors.
+Provider header parsing, timeouts, log redaction, and Platform CLI retries have separate checks.
+
 ## Deploy and migrations
 
 | Invariant                                                                                                                                                                                                                                           | Guard today                                                                                                                                                                               | Strength             | Tracking issue  |
