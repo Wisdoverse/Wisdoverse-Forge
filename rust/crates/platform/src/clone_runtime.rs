@@ -2244,12 +2244,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(temp_root(attempt_id));
     }
 
-    /// CREDENTIALED real-docker read test (#3): the production-breaking bug was a
-    /// 0400 secret the clone uid 1011 could not read. This proves the materialized
-    /// secret file is actually READABLE inside the `agentforge-clone` container as
-    /// the agent user — the test that should have caught the EACCES. It does NOT
-    /// require a live private repo: it runs the clone image's own shell to `cat`
-    /// the mounted secret as the agent user and asserts success.
+    /// The clone image's non-root agent user must read the materialized
+    /// credential. The fixture mounts a synthetic credential and uses the
+    /// image's real user and shell.
     #[tokio::test]
     #[ignore = "requires Docker and make build-clone"]
     async fn e2e_credential_file_is_readable_by_clone_uid_when_docker_available() {
@@ -2268,8 +2265,7 @@ mod tests {
         // Write via the SAME runtime path as production (0700 root + 0644 file).
         write_secret_file(&secret_root, &secret_path, sentinel.as_bytes()).await.expect("write secret");
 
-        // Run the clone image's bash to read the mounted secret as the agent user
-        // (the image's USER is uid 1011). Override the entrypoint to a one-shot cat.
+        // Run the image's shell as its configured user.
         let container_name = format!("agentforge-clone-credtest-{attempt_id}");
         let binds = vec![format!("{}:/run/secrets/git-credential:ro", secret_path.to_string_lossy())];
         let host_config = HostConfig {
@@ -2281,9 +2277,8 @@ mod tests {
         };
         let create_body = ContainerCreateBody {
             image: Some("agentforge-clone:latest".to_string()),
-            // id confirms we run as uid 1011; cat confirms the file is readable.
             entrypoint: Some(vec!["/bin/bash".to_string(), "-lc".to_string()]),
-            cmd: Some(vec!["id -u; cat /run/secrets/git-credential".to_string()]),
+            cmd: Some(vec!["id -un && id -u && cat /run/secrets/git-credential".to_string()]),
             host_config: Some(host_config),
             ..Default::default()
         };
@@ -2300,7 +2295,7 @@ mod tests {
 
         // Wait for exit.
         let mut wait = docker.wait_container(&id, Some(WaitContainerOptionsBuilder::new().build()));
-        let _ = wait.next().await;
+        let exit = wait.next().await;
 
         // Read logs.
         let mut logs = docker.logs(&id, Some(LogsOptionsBuilder::new().stdout(true).stderr(true).build()));
@@ -2316,10 +2311,11 @@ mod tests {
         let _ = docker.remove_container(&id, Some(RemoveContainerOptionsBuilder::new().force(true).build())).await;
         let _ = std::fs::remove_dir_all(temp_root(attempt_id));
 
-        assert!(output.contains("1011"), "clone container must run as uid 1011; output was: {output}");
-        assert!(
-            output.contains("SENTINEL-READABLE-TOKEN"),
-            "clone uid 1011 must be able to READ the mounted secret (this is the EACCES regression); output was: {output}"
-        );
+        assert_eq!(exit.expect("container reported exit").expect("clone shell succeeded").status_code, 0);
+        let mut fields = output.splitn(3, '\n');
+        assert_eq!(fields.next(), Some("agent"));
+        let uid = fields.next().expect("clone user UID").parse::<u32>().expect("numeric clone user UID");
+        assert!(uid > 0, "clone user must be non-root");
+        assert_eq!(fields.next(), Some(sentinel), "clone user must read the entire mounted credential");
     }
 }

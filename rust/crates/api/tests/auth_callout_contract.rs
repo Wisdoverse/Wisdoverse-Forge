@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use async_nats::RequestErrorKind;
 use async_trait::async_trait;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::StreamExt;
 use nkeys::{KeyPair, XKey};
 use secrecy::{ExposeSecret, SecretString};
@@ -95,23 +97,26 @@ async fn start_plumbing_worker() -> (async_nats::Client, watch::Sender<bool>, to
     (client, shutdown, tokio::spawn(worker.run(shutdown_rx)))
 }
 
-async fn plumbing_reply(client: &async_nats::Client) -> async_nats::Message {
-    let inbox = client.new_inbox();
-    let mut replies = client.subscribe(inbox.clone()).await.expect("subscribe to response inbox");
-    // Retry across subscription setup. Even a rejected fixture must produce a reply.
-    tokio::time::timeout(Duration::from_secs(2), async {
+async fn assert_plumbing_denial(client: &async_nats::Client) {
+    let reply = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            client
-                .publish_with_reply("$SYS.REQ.USER.AUTH", inbox.clone(), "not-a-valid-request".into())
-                .await
-                .expect("publish plumbing fixture");
-            if let Ok(message) = tokio::time::timeout(Duration::from_millis(100), replies.next()).await {
-                break message.expect("response inbox closed");
+            match client.request("$SYS.REQ.USER.AUTH", "not-a-valid-request".into()).await {
+                Ok(reply) => break reply,
+                // The broker can respond before the worker's subscription is live.
+                Err(error) if error.kind() == RequestErrorKind::NoResponders => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("callout plumbing request failed: {error}"),
             }
         }
     })
     .await
-    .expect("no reply from callout worker")
+    .expect("no reply from callout worker");
+    let jwt = std::str::from_utf8(&reply.payload).expect("callout response JWT");
+    let payload = URL_SAFE_NO_PAD.decode(jwt.split('.').nth(1).expect("JWT claims segment")).expect("decode claims");
+    let claims: serde_json::Value = serde_json::from_slice(&payload).expect("parse claims");
+    assert_eq!(claims["nats"]["error"], "auth failed");
+    assert_eq!(claims["nats"]["jwt"], "");
 }
 
 #[tokio::test]
@@ -119,7 +124,7 @@ async fn callout_worker_subscribes_and_replies() {
     // Both plumbing tests share this broker and the worker's queue group.
     let _exclusive = PLUMBING_WORKER.lock().await;
     let (client, shutdown, handle) = start_plumbing_worker().await;
-    assert!(!plumbing_reply(&client).await.payload.is_empty(), "empty callout response");
+    assert_plumbing_denial(&client).await;
     stop_worker(shutdown, handle).await;
 }
 
@@ -127,7 +132,7 @@ async fn callout_worker_subscribes_and_replies() {
 async fn callout_worker_shuts_down_on_signal() {
     let _exclusive = PLUMBING_WORKER.lock().await;
     let (client, shutdown, handle) = start_plumbing_worker().await;
-    plumbing_reply(&client).await;
+    assert_plumbing_denial(&client).await;
     stop_worker(shutdown, handle).await;
 }
 
