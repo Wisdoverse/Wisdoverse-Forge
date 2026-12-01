@@ -18,8 +18,33 @@ use crate::domain::project_clone::redact;
 
 /// Log a dependency failure whose client-facing error uses fixed text.
 pub(crate) fn log_dependency_failure(dependency: &'static str, operation: &str, err: impl Display) {
-    let error = redact_dependency_error(&err.to_string());
+    let error = redact_dependency_error(&bounded_display(&err, REDACT_INPUT_MAX));
     tracing::warn!(dependency, operation, error = %error, "upstream dependency call failed");
+}
+
+/// Format `value` but stop copying after `max` characters, so an unbounded
+/// error (a whole response body) is never copied in full before redaction.
+pub(crate) fn bounded_display(value: &impl Display, max: usize) -> String {
+    struct Capped {
+        buf: String,
+        left: usize,
+    }
+    impl std::fmt::Write for Capped {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            for c in s.chars() {
+                if self.left == 0 {
+                    // Stop formatting; the prefix collected so far is the result.
+                    return Err(std::fmt::Error);
+                }
+                self.buf.push(c);
+                self.left -= 1;
+            }
+            Ok(())
+        }
+    }
+    let mut capped = Capped { buf: String::new(), left: max };
+    let _ = std::fmt::Write::write_fmt(&mut capped, format_args!("{value}"));
+    capped.buf
 }
 
 /// Input cap (characters) for one redaction: bounds the work on a huge
@@ -117,8 +142,12 @@ pub(crate) fn redact_dependency_error(raw: &str) -> String {
     let s = SECRET_PAIR.replace_all(&s, |caps: &regex::Captures<'_>| {
         let key = caps.get(1).or_else(|| caps.get(2)).map_or("", |m| m.as_str());
         let quoted_key = caps.get(2).is_some();
-        // A bare stoplisted word (`token: expired`) is prose, not a secret.
-        if caps.get(4).is_some_and(|value| is_prose_value(value.as_str())) {
+        // Only the bare `token: <plain word>` form (`token: expired`) is prose;
+        // every other assignment (`PGPASSWORD=access`) is masked whatever its value.
+        let bare_token_word = key.eq_ignore_ascii_case("token")
+            && caps[3].contains(':')
+            && caps.get(4).is_some_and(|value| is_prose_value(value.as_str()));
+        if bare_token_word {
             return caps[0].to_string();
         }
         if quoted_key { format!("\"{key}\"{}{R}", &caps[3]) } else { format!("{key}{}{R}", &caps[3]) }
@@ -336,7 +365,7 @@ mod tests {
     #[test]
     fn redacts_escaped_and_unterminated_quoted_values() {
         let s = letters();
-        assert_shape("escaped quote", &format!(r#"{{"client_secret":"a"b {s}","next":1}}"#), &s, &["next"]);
+        assert_shape("escaped quote", &format!(r#"{{"client_secret":"a\"b {s}","next":1}}"#), &s, &["next"]);
         assert_shape(
             "unterminated json value",
             &format!(r#"error body {{"client_secret":"demo {s}"#),
@@ -351,7 +380,7 @@ mod tests {
         );
         assert_shape(
             "escaped authorization",
-            &format!(r#"{{"Authorization": "Bearer a"{s}", "host": "x"}}"#),
+            &format!(r#"{{"Authorization": "Bearer a\"{s}", "host": "x"}}"#),
             &s,
             &["host"],
         );
@@ -359,11 +388,35 @@ mod tests {
 
     #[test]
     fn keeps_plain_word_values() {
-        for prose in
-            ["token: expired", "basic connectivity failed", "password: required", "auth: failed for user forge"]
-        {
+        for prose in ["token: expired", "basic connectivity failed", "auth: failed for user forge"] {
             assert_eq!(redact_dependency_error(prose), prose, "a stoplisted plain word is not a secret");
         }
+    }
+
+    #[test]
+    fn explicit_assignments_are_masked_whatever_the_value() {
+        for (label, raw, value) in [
+            ("pgpassword plain word", "PGPASSWORD=access psql", "access"),
+            ("password plain word", "password=basic dbname=forge", "basic"),
+            ("password colon plain word", "password: required", "required"),
+            ("token assignment plain word", "token=expired next", "expired"),
+            ("secret env plain word", "CLIENT_SECRET=none ok", "none"),
+        ] {
+            let out = redact_dependency_error(raw);
+            assert!(out.contains("[REDACTED]"), "{label}: the value is masked");
+            assert!(
+                !out.split_whitespace().any(|word| word.ends_with(&format!("={value}"))),
+                "{label}: no plain value"
+            );
+        }
+        assert_eq!(redact_dependency_error("password: required"), "password: [REDACTED]");
+    }
+
+    #[test]
+    fn bounded_display_stops_copying_at_the_cap() {
+        let big = "x".repeat(100_000);
+        assert_eq!(super::bounded_display(&big, 16).chars().count(), 16, "only the capped prefix is copied");
+        assert_eq!(super::bounded_display(&"short", 16), "short");
     }
 
     #[test]

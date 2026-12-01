@@ -32,6 +32,8 @@ pub(crate) use crate::domain::sso::{SSO_STATE_COOKIE_NAME, SsoFailureCode, SsoPo
 use crate::services::user::UserService;
 
 const SSO_STATE_TTL_SECS: u64 = 300;
+/// Bytes of an OIDC token-endpoint error body read for the redacted log.
+const SSO_ERROR_BODY_MAX: usize = 16 * 1024;
 const SSO_EXCHANGE_CODE_TTL_SECS: u64 = 120;
 const SSO_STATE_REDIS_KEY_PREFIX: &str = "agentforge:sso-state:";
 const SSO_EXCHANGE_REDIS_KEY_PREFIX: &str = "agentforge:sso-exchange:";
@@ -229,9 +231,18 @@ impl SsoService {
             .map_err(|err| SsoPolicy::into_app_error(SsoPolicy::authorization_failed(err.to_string())))?;
 
         if !token_response.status().is_success() {
-            // The whole body goes to the redacted log, which redacts BEFORE it
-            // truncates, so a value cut at a length limit cannot survive (#1323).
-            let detail = token_response.text().await.unwrap_or_default();
+            // Read at most SSO_ERROR_BODY_MAX bytes, then hand the whole prefix to
+            // the redacted log, which redacts before it truncates (#1323).
+            let mut body = Vec::new();
+            let mut response = token_response;
+            while body.len() < SSO_ERROR_BODY_MAX {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                    _ => break,
+                }
+            }
+            body.truncate(SSO_ERROR_BODY_MAX);
+            let detail = String::from_utf8_lossy(&body).into_owned();
             return Err(SsoPolicy::into_app_error(SsoPolicy::authorization_failed(detail)));
         }
 
