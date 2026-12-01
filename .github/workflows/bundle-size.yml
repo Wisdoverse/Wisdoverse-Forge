@@ -59,8 +59,10 @@ jobs:
           pattern: 'dist/**/*.{js,css,html}'
           # Ignore source-map files (separate concern; not user-facing).
           exclude: 'dist/**/*.map'
-          # Hide files whose gzipped size changed by fewer than 100 bytes from
-          # the comment table. This is a display filter, not a failure gate.
+          # Files whose gzipped size changed by fewer than 100 bytes count as
+          # unchanged: the comment collapses them into its folded "unchanged"
+          # section and leaves them out of the total change. This only shapes
+          # the comment; it never fails the PR.
           minimum-change-threshold: 100
           # Display sizes in bytes (gzip).
           compression: gzip

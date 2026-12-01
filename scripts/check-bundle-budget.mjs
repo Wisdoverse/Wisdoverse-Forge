@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 // Bundle budget gate (#1402).
 //
-// Reads the built client in `dist/`, measures the gzip size of the entry chunk
-// (the `<script type="module" src>` in dist/index.html) and of all JavaScript,
-// and fails when either exceeds the absolute budget in
-// `scripts/bundle-budget.json`. Runs in the required "Build Client" CI job
-// right after `npm run build:client`.
+// Reads the built client in `dist/`, measures the gzip size of the entry
+// scripts (every external `<script type="module" src>` in dist/index.html,
+// summed) and of all JavaScript (`.js` and `.mjs`), and fails when either
+// exceeds the absolute budget in `scripts/bundle-budget.json`. Runs in the
+// required "Build Client" CI job right after `npm run build:client`.
 //
 // To raise a budget deliberately, edit scripts/bundle-budget.json in the same
 // PR and say why in the PR description.
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL, URL } from 'node:url'
 import zlib from 'node:zlib'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -26,7 +26,44 @@ function listJs(dir) {
   return fs
     .readdirSync(dir, { recursive: true })
     .map((entry) => path.join(dir, String(entry)))
-    .filter((file) => file.endsWith('.js') && fs.statSync(file).isFile())
+    .filter((file) => /\.m?js$/.test(file) && fs.statSync(file).isFile())
+}
+
+function stripHtmlComments(html) {
+  let previous
+  do {
+    previous = html
+    html = html.replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+  } while (html !== previous)
+  return html
+}
+
+// Every external module script `src` in the HTML; inline modules have no src.
+export function entryScriptSources(html) {
+  const sources = []
+  for (const [, attrs] of stripHtmlComments(html).matchAll(/<script\b([^>]*)>/gi)) {
+    if (!/\btype\s*=\s*["']?module["']?/i.test(attrs)) continue
+    const src = attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/i)?.[1]
+    if (src && !sources.includes(src)) sources.push(src)
+  }
+  return sources
+}
+
+// Maps a script src to a file in distDir whatever the Vite `base` prefix is:
+// drop leading path segments until the remaining suffix names a real file.
+// Returns null when nothing matches, so the caller fails closed.
+export function resolveInDist(distDir, src) {
+  const urlPath = /^[a-z][a-z0-9+.-]*:\/\//i.test(src) ? new URL(src).pathname : src
+  const segments = urlPath
+    .split(/[?#]/)[0]
+    .split('/')
+    .filter((part) => part && part !== '.')
+  if (segments.includes('..')) return null
+  for (let i = 0; i < segments.length; i += 1) {
+    const candidate = path.join(distDir, ...segments.slice(i))
+    if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate
+  }
+  return null
 }
 
 // Returns { entry, entryGzip, totalJsGzip, jsFiles } or { error }.
@@ -35,20 +72,24 @@ export function measureDist(distDir) {
   if (!fs.existsSync(indexHtml)) {
     return { error: `No build output: ${indexHtml} is missing. Run \`npm run build\` first.` }
   }
-  const html = fs.readFileSync(indexHtml, 'utf8')
-  const tag = html.match(/<script\b[^>]*\btype=["']module["'][^>]*>/i)
-  const src = tag?.[0].match(/\bsrc=["']([^"']+)["']/i)?.[1]
-  if (!src) {
+  const sources = entryScriptSources(fs.readFileSync(indexHtml, 'utf8'))
+  if (sources.length === 0) {
     return { error: 'No entry chunk: dist/index.html has no <script type="module" src="...">.' }
   }
-  const entryPath = path.join(distDir, src.replace(/^(\.\/|\/)/, '').split(/[?#]/)[0])
-  if (!fs.existsSync(entryPath)) {
-    return { error: `No entry chunk: dist/index.html points at ${src}, which is not in dist/.` }
+  const entryFiles = []
+  for (const src of sources) {
+    const file = resolveInDist(distDir, src)
+    if (!file) {
+      return { error: `No entry chunk: dist/index.html points at ${src}, which is not in dist/.` }
+    }
+    entryFiles.push(file)
   }
   const jsFiles = listJs(distDir)
   return {
-    entry: path.relative(distDir, entryPath),
-    entryGzip: gzipSize(entryPath),
+    entry: entryFiles
+      .map((file) => path.relative(distDir, file).split(path.sep).join('/'))
+      .join(', '),
+    entryGzip: entryFiles.reduce((sum, file) => sum + gzipSize(file), 0),
     totalJsGzip: jsFiles.reduce((sum, file) => sum + gzipSize(file), 0),
     jsFiles: jsFiles.length,
   }
@@ -58,7 +99,7 @@ export function measureDist(distDir) {
 export function checkBudgets(measured, budgets) {
   const rows = [
     {
-      label: `entry chunk (${measured.entry})`,
+      label: `entry scripts (${measured.entry})`,
       size: measured.entryGzip,
       budget: budgets.entryGzipBytes,
     },

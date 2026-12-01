@@ -48,11 +48,64 @@ describe('check-bundle-budget.mjs', () => {
   it('finds the entry chunk from index.html and sums all JS', () => {
     const measured = measureDist(fixture(builtDist))
     expect(measured).toEqual({
-      entry: path.join('assets', 'index-a.js'),
+      entry: 'assets/index-a.js',
       entryGzip: gz(entryJs),
       totalJsGzip: gz(entryJs) + gz(lazyJs),
       jsFiles: 2,
     })
+  })
+
+  it('budgets every external entry script, not only the first', () => {
+    const smallFirst =
+      '<script type="module" src="/assets/tiny.js"></script>' +
+      '<script type="module" crossorigin src="/assets/index-a.js"></script>'
+    const measured = measureDist(
+      fixture({ ...builtDist, 'index.html': smallFirst, 'assets/tiny.js': lazyJs })
+    )
+    expect(measured.entry).toBe('assets/tiny.js, assets/index-a.js')
+    expect(measured.entryGzip).toBe(gz(lazyJs) + gz(entryJs))
+    expect(checkBudgets(measured, { entryGzipBytes: gz(lazyJs), totalJsGzipBytes: 1e6 }).ok).toBe(
+      false
+    )
+  })
+
+  it('ignores a commented-out script', () => {
+    const html =
+      '<!-- <script type="module" src="/assets/vendor-b.js"></script> -->' + builtDist['index.html']
+    const measured = measureDist(fixture({ ...builtDist, 'index.html': html }))
+    expect(measured.entry).toBe('assets/index-a.js')
+  })
+
+  it('does not let an inline module mask the external entry', () => {
+    const html =
+      '<script type="module">import "/assets/vendor-b.js"</script>' + builtDist['index.html']
+    const measured = measureDist(fixture({ ...builtDist, 'index.html': html }))
+    expect(measured.entry).toBe('assets/index-a.js')
+    expect(measured.entryGzip).toBe(gz(entryJs))
+  })
+
+  it('fails closed when only inline module scripts exist', () => {
+    const html = '<script type="module">console.log(1)</script>'
+    expect(measureDist(fixture({ ...builtDist, 'index.html': html })).error).toMatch(
+      /No entry chunk/
+    )
+  })
+
+  it('resolves a base-prefixed src to the file in dist', () => {
+    const html = '<script type="module" crossorigin src="/forge/assets/index-a.js"></script>'
+    const measured = measureDist(fixture({ ...builtDist, 'index.html': html }))
+    expect(measured.entry).toBe('assets/index-a.js')
+  })
+
+  it('fails closed when a base-prefixed src matches no file', () => {
+    const html = '<script type="module" src="/forge/assets/missing.js"></script>'
+    expect(measureDist(fixture({ ...builtDist, 'index.html': html })).error).toMatch(/not in dist/)
+  })
+
+  it('counts .mjs files in the total', () => {
+    const measured = measureDist(fixture({ ...builtDist, 'assets/worker.mjs': lazyJs }))
+    expect(measured.jsFiles).toBe(3)
+    expect(measured.totalJsGzip).toBe(gz(entryJs) + 2 * gz(lazyJs))
   })
 
   it('passes when every size is within budget', () => {
@@ -70,7 +123,7 @@ describe('check-bundle-budget.mjs', () => {
     const result = checkBudgets(measured, { entryGzipBytes: 1, totalJsGzipBytes: 1_000_000 })
     expect(result.ok).toBe(false)
     expect(result.errors).toHaveLength(1)
-    expect(result.errors[0]).toContain('entry chunk (assets')
+    expect(result.errors[0]).toContain('entry scripts (assets/index-a.js)')
     expect(result.errors[0]).toContain(`${gz(entryJs)} bytes gzip`)
     expect(result.errors[0]).toContain('budget of 1 bytes')
     expect(result.errors[0]).toContain('scripts/bundle-budget.json')

@@ -77,9 +77,10 @@ export default defineConfig({
         'tests/**',
         'shared/generated/platform/**',
       ],
-      // Default root coverage tracks all active frontend/shared code.
-      // Floors sit about 2 points below what CI measured at main
-      // (71.5/73.6/70.6/73.0 stmts/branch/funcs/lines, #1402) so a real
+      // Scope: `include` covers `.ts` modules under src/app and shared only;
+      // React components (`.tsx`) are not measured (#1402).
+      // Floors 69/71/68/70 stmts/branch/funcs/lines sit 2.5 to 3 points below
+      // what CI measured at main (71.53/73.63/70.63/72.95) so a real
       // regression fails while incidental drift on a slow PR does not.
       // scripts/check-critical-coverage.cjs enforces higher-signal paths
       // (turn-builder, legacy API client) at 90/75 lines/branches.
