@@ -197,6 +197,27 @@ describe('maintenance evidence refreshed by realtime task updates', () => {
       runId: null,
     })
   })
+  it('closes an open revision confirmation when a reload moves the revisions it showed', async () => {
+    openTaskFromDeepLink()
+    const data = maintenanceDelivery()
+    data.trace.producedState.headChanged = true
+    data.trace.producedState.snapshot!.headSha = 'd'.repeat(40)
+    mocks.get.mockResolvedValue(data)
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Use the new revision' }))
+    expect(
+      screen.getByRole('button', { name: /Confirm: use revision ddddddd/ })
+    ).toBeInTheDocument()
+
+    const moved = structuredClone(data)
+    moved.trace.producedState.snapshot!.headSha = 'f'.repeat(40)
+    mocks.get.mockResolvedValue(moved)
+    announce(maintenanceTaskId, 4)
+    await screen.findByText(/newer revision on GitHub fffffff/)
+    expect(screen.queryByRole('button', { name: /Confirm: use revision/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Use the new revision' })).toBeInTheDocument()
+    expect(mocks.reconcile).not.toHaveBeenCalled()
+  })
   it('reloads after realtime delivery recovers', async () => {
     const view = (recoveryVersion: number) => (
       <WebSocketContext.Provider
