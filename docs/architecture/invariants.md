@@ -133,3 +133,14 @@ Add a row in the same pull request when it introduces a rule that code elsewhere
 3. Name the guard by repository-relative path. Open the file and confirm it fails when the rule is broken. If you cannot find such a guard, write "unenforced" and open or link an issue.
 4. Set the strength using the table at the top. Do not claim "proved by construction" for a test.
 5. When a later pull request adds or strengthens a guard, update the row in that pull request.
+
+## Review verdict transaction
+
+The shared approve and reject path commits the review state and task state together.
+A successful rejection also commits exactly one feedback comment from the acting participant.
+
+`prop_review_verdict_is_atomic` exercises both verdicts from pending and in-review states against PostgreSQL.
+It runs each combination with and without a task constraint that rejects the task state update.
+The failed update must leave both states and the comment list at their original values.
+From `rust/`, run `cargo test -p agentforge-orchestrator --test review_verdict_tx prop_review_verdict_is_atomic`.
+The property covers one verdict at a time and excludes the separate post-commit audit write.
