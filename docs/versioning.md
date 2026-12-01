@@ -140,7 +140,7 @@ under `/api/v1`, not the Rust types.
 The React/Vite frontend is a rolling deploy with no public version number.
 Operators always run the build that pairs with their backend release. The
 frontend may add features ahead of public release behind a feature flag
-served by `/api/v1/feature_flags`; deactivating the flag is the rollback.
+served by `/api/v1/feature-flags`; deactivating the flag is the rollback.
 
 ## Architecturally Significant Changes
 
