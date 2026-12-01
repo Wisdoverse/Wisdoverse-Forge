@@ -1204,3 +1204,52 @@ they have implementation and validation evidence:
 
 Do not broaden README claims until this runbook contains a command that proves
 the capability end to end.
+
+## Assignment Outbox Latency
+
+Use isolated PostgreSQL and NATS instances on an idle runner.
+Enable JetStream on NATS.
+Use a PostgreSQL role that can create and drop SQLx test databases.
+Set `DATABASE_URL` and `NATS_URL` to those instances.
+Install the Rust toolchain and `protoc` before the build.
+
+Run the same benchmark on the baseline and candidate revisions.
+
+```bash
+cargo test --manifest-path rust/Cargo.toml --locked -p agentforge-jobs \
+  --test orchestration_durable_delivery_test measure_assignment_outbox_latency \
+  -- --exact --ignored --nocapture
+```
+
+Record the revision, PostgreSQL and NATS versions, and runner type with the output.
+The benchmark uses eight warmups and 100 measured assignments with fixed pseudo-random offsets across the 500 ms polling interval.
+Each assignment uses a new task and delivery ID.
+The timer covers the outbox insert, transaction commit, broker publication, and observation of the committed `published_at` marker.
+The timer uses a monotonic clock and includes database probe overhead.
+PostgreSQL sets the stored marker from the publisher transaction's start time.
+
+The worker writes the successful marker after both JetStream publish acknowledgments.
+The benchmark also receives and acknowledges each exact subject to verify both deliveries.
+The additional samples verify stale retirement and publication of a row committed without a notification.
+The benchmark fails if a row is missing, a valid delivery is absent, or a stale delivery reaches the broker.
+
+Compare p50 and p99 on the same runner and service configuration.
+The target is p50 at or below 20 ms and p99 at or below 100 ms.
+The workload measures one isolated assignment at a time.
+It does not measure dispatch API work, Agent execution, or latency under queue contention.
+
+### Hosted measurement on 2026-12-01
+
+The [paired GitHub Actions run](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46720972929) used one 4-vCPU Ubuntu runner, PostgreSQL 18.7, and NATS 2.12.7.
+It compared polling at `5f39e28a` with commit notification at `db2590bd`.
+
+| Latency |    Polling | Commit notification | Speedup |
+| ------- | ---------: | ------------------: | ------: |
+| p50     | 217.308 ms |            5.020 ms |   43.3× |
+| p95     | 475.255 ms |            6.412 ms |   74.1× |
+| p99     | 488.514 ms |            6.637 ms |   73.6× |
+
+Both runs passed all 100 measured deliveries and left zero unpublished rows.
+Both runs retired the stale row without publishing it to either subject.
+The raw commit fallback took 112.041 ms before and 114.306 ms after.
+The commit notification met both latency targets in this run.

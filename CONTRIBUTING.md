@@ -91,6 +91,15 @@ Run the union of the checks for every area you touched.
 
 If a change spans multiple areas, run the combined matrix before pushing.
 
+### Property tests
+
+Rust property tests use `proptest` and run 256 cases each in the normal test suite.
+For a deeper local run, set `PROPTEST_CASES`, for example `cd rust && PROPTEST_CASES=4096 cargo test -p agentforge-jobs prop_`.
+Name each property `prop_<class>_<statement>`, for example `prop_parsing_bounds_replay_window_matches_wide_arithmetic`.
+Keep input strategies next to the property until a second crate needs them.
+When a property fails, proptest writes the shrunk failing input to the crate's `proptest-regressions/` directory.
+Commit that file with the fix, so that later runs replay the failing input first.
+
 ### Fix ledger
 
 The fix ledger (`tests/property/fix-ledger.json`) lists every past bug-fix commit

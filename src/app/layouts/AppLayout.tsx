@@ -164,7 +164,7 @@ export function AppLayout({
     return () => window.removeEventListener('resize', handleResize)
   }, [])
   const [cmdkOpen, setCmdkOpen] = useState(false)
-  const [taskFormOpen, setTaskFormOpen] = useState(false)
+  const [taskFormOpen, setTaskFormOpen] = useState<boolean>()
   const [taskCreatedMessage, setTaskCreatedMessage] = useState<string | null>(null)
   const [participants, setParticipants] = useState<ParticipantSummary[]>([])
   const selectedGroupId = useBoardStore((s) => s.selectedGroupId)

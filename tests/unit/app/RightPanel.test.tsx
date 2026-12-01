@@ -10,7 +10,7 @@ vi.mock('@app/features/feed', () => ({
 afterEach(cleanup)
 
 describe('RightPanel', () => {
-  test('labels the default panel as live task updates for new users', () => {
+  test('labels the default panel as live task updates for new users', async () => {
     render(<RightPanel collapsed={false} onToggle={() => {}} />)
 
     expect(screen.getByRole('heading', { name: /live task updates/i })).toBeDefined()
@@ -24,7 +24,7 @@ describe('RightPanel', () => {
     const panel = screen.getByRole('complementary', { name: 'Live task updates' })
     expect(panel).toHaveClass('min-h-0', 'overflow-hidden')
     expect(panel.className).not.toContain('backdrop-blur')
-    expect(screen.getByTestId('activity-feed')).toBeDefined()
+    expect(await screen.findByTestId('activity-feed')).toBeVisible()
   })
 
   test('calls the toggle handler from the readable hide control', async () => {
