@@ -1,42 +1,83 @@
 //! Source-scanning guard for the "sensitive fields are never serialised" rule
-//! (AGENTS.md, Security Contracts).
+//! (docs/agents/backend.md, Security).
 //!
-//! Scope: every struct in `rust/crates/*/src` that derives BOTH `Serialize` and
-//! `FromRow` — the database row structs, where secrets at rest live. A field
-//! whose name looks sensitive must carry `#[serde(skip_serializing)]` or
-//! `#[serde(skip)]`, unless `Struct.field` is in [`ALLOWLIST`] with a reason.
-//! A stale allowlist entry (one that no longer matches an unguarded sensitive
-//! field) also fails, so the list cannot rot.
+//! Scope: every struct in `rust/crates/*/src` (nested inline modules included)
+//! that derives BOTH `Serialize` and `FromRow` — the database row structs, where
+//! secrets at rest live. Files are parsed with `syn`, not scanned line by line.
+//! A field whose name matches [`is_sensitive_field_name`] must carry
+//! `#[serde(skip_serializing)]` or `#[serde(skip)]`, unless its key is in
+//! [`ALLOWLIST`] with a reason. A stale allowlist entry (one that no longer
+//! matches an unguarded sensitive field) also fails, so the list cannot rot.
+//!
+//! Anything the scanner cannot classify fails loudly instead of being skipped:
+//! a file that does not parse, a `cfg_attr` derive, a tuple struct in scope, a
+//! renamed import of `Serialize`/`FromRow`, or a macro that mentions both.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// `Struct.field` pairs that are deliberately serialisable, one reason each.
+use syn::meta::ParseNestedMeta;
+use syn::punctuated::Punctuated;
+use syn::visit::{self, Visit};
+use syn::{Attribute, Fields, ItemMod, ItemStruct, Token, UseRename};
+
+/// `<crate>/<file>::<module path>::<Struct>.<field>` keys that are deliberately
+/// serialisable, one reason each.
 const ALLOWLIST: &[(&str, &str)] = &[
-    ("ContextPreview.task_draft_hash", "digest of the caller's own task draft, a freshness check, not a credential"),
-    ("ContextPreview.preview_hash", "freshness token the client receives and echoes back on publish, not a credential"),
+    (
+        "db/src/entities.rs::ContextPreview.task_draft_hash",
+        "digest of the caller's own task draft, a freshness check, not a credential",
+    ),
+    (
+        "db/src/entities.rs::ContextPreview.preview_hash",
+        "freshness token the client receives and echoes back on publish, not a credential",
+    ),
+    (
+        "db/src/entities.rs::License.license_key",
+        "returned by the /licenses routes today, which serialise the row; hiding it changes that response (follow-up)",
+    ),
+    ("db/src/entities.rs::SshKey.public_key", "a public SSH key, shown to its owner by design, not secret material"),
+    ("db/src/entities.rs::Setting.key", "the name of a setting, not key material"),
+    ("db/src/entities.rs::GitCredential.credential_type", "the credential kind label (token type), not the credential"),
+    ("db/src/entities.rs::MemoryItem.content_encrypted", "a boolean flag saying whether content is encrypted"),
+    ("db/src/entities.rs::TaskRun.idempotency_key", "server-generated run dedupe key scoped to one task"),
+    ("db/src/entities.rs::JobQueueEntry.unique_key", "job dedupe key such as a resource id, not key material"),
+    ("jobs/src/queue.rs::JobEntry.unique_key", "job dedupe key such as a resource id, not key material"),
+    ("db/src/entities.rs::TaskReviewCheck.check_key", "the name of a review checklist item"),
+    (
+        "api/src/repositories/orchestration/task_review_check.rs::TaskReviewCheckRow.check_key",
+        "the name of a review checklist item",
+    ),
 ];
 
+/// Name patterns for secret material. Fields with other names are not covered.
 fn is_sensitive_field_name(name: &str) -> bool {
-    name.ends_with("_hash")
-        || name.contains("password")
-        || name.contains("secret")
-        || name.contains("nonce")
-        || name.contains("private_key")
-        || name.contains("api_key")
+    const CONTAINS: &[&str] = &[
+        "password",
+        "secret",
+        "nonce",
+        "private_key",
+        "api_key",
+        "credential",
+        "signature",
+        "code_verifier",
+        "join_code",
+        "owner_session_id",
+    ];
+    const SUFFIXES: &[&str] = &["_hash", "_token", "_key", "_encrypted", "_enc", "_ciphertext"];
+    name == "key"
         || name.starts_with("encrypted_")
-        || name.ends_with("_token")
-        || name.ends_with("_token_enc")
-        || name.ends_with("_ciphertext")
         || (name.starts_with("stripe_") && name.ends_with("_id"))
+        || CONTAINS.iter().any(|part| name.contains(part))
+        || SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
 }
 
 #[derive(Debug, Default)]
 struct ScanReport {
-    /// Names of in-scope (`Serialize` + `FromRow`) structs.
+    /// `<file>::<path>::<Struct>` for every in-scope (`Serialize` + `FromRow`) struct.
     in_scope_structs: Vec<String>,
-    /// `Struct.field` for every sensitive field WITHOUT a skip attribute.
-    unguarded: Vec<(String, String)>,
+    /// Key of every sensitive field WITHOUT a skip attribute.
+    unguarded: Vec<String>,
     /// Constructs the scanner refuses to guess about.
     unsupported: Vec<String>,
 }
@@ -51,28 +92,26 @@ fn sensitive_fields_on_row_structs_are_never_serialized() {
         scan_source(&label, &source, &mut report);
     }
 
+    assert!(report.unsupported.is_empty(), "scanner cannot classify:\n{}", report.unsupported.join("\n"));
     // The scanner must actually see the row structs; an empty scan proves nothing.
     assert!(
-        report.in_scope_structs.iter().any(|name| name == "User"),
-        "scan found no `User` row struct; the parser no longer recognises this codebase's derives"
+        report.in_scope_structs.iter().any(|name| name == "db/src/entities.rs::User"),
+        "scan found no `User` row struct; the scanner no longer recognises this codebase's derives"
     );
-    assert!(report.unsupported.is_empty(), "scanner cannot classify:\n{}", report.unsupported.join("\n"));
 
     let allowed = |key: &str| ALLOWLIST.iter().any(|(entry, _)| *entry == key);
     let violations: Vec<String> = report
         .unguarded
         .iter()
-        .filter(|(key, _)| !allowed(key.as_str()))
-        .map(|(key, location)| {
-            format!("{key} ({location}) needs #[serde(skip_serializing)] or an ALLOWLIST entry with a reason")
-        })
+        .filter(|key| !allowed(key.as_str()))
+        .map(|key| format!("{key} needs #[serde(skip_serializing)] or an ALLOWLIST entry with a reason"))
         .collect();
     assert!(violations.is_empty(), "sensitive database fields would be serialised:\n{}", violations.join("\n"));
 
     let stale: Vec<&str> = ALLOWLIST
         .iter()
         .map(|(entry, _)| *entry)
-        .filter(|entry| !report.unguarded.iter().any(|(key, _)| key == entry))
+        .filter(|entry| !report.unguarded.iter().any(|key| key == entry))
         .collect();
     assert!(
         stale.is_empty(),
@@ -87,27 +126,39 @@ fn sensitive_field_scan_reports_unguarded_and_ignores_guarded() {
 #[derive(
     Debug,
     Clone,
-    Serialize,
+    serde::Serialize,
     Deserialize,
     sqlx::FromRow,
 )]
 pub struct Leaky {
     pub id: Uuid,
-    /// Doc comments between attributes and the field are fine.
-    pub token_hash: String,
+    /// Doc comment with a brace { that must not confuse the scanner.
+    pub token_hash: String, // trailing comment with a brace }
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
-pub(crate) struct Guarded {
+pub(crate) struct Guarded<'a, T: Clone> where T: Send {
     #[serde(skip_serializing)]
-    pub token_hash: String,
+    pub token_hash: &'a str,
+    #[sqlx(default)]
     #[serde(skip_serializing, default)]
     /// Doc comment after the attribute.
-    pub api_key_nonce: Vec<u8>,
-    #[serde(skip)] pub password: String,
-    public_api_key: String,
+    pub api_key_nonce: T,
+    #[serde(rename(serialize = "pw"), skip)] pub password: String,
+    pub r#signing_key: String,
+}
+
+#[derive(Serialize, FromRow)] pub struct OneLine { pub session_token: String }
+
+mod nested {
+    mod deeper {
+        #[derive(Serialize, sqlx::FromRow)]
+        struct Inner {
+            license_key: String,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -123,25 +174,211 @@ struct NotSerialized {
     let mut report = ScanReport::default();
     scan_source("fixture.rs", source, &mut report);
 
-    let keys: Vec<&str> = report.unguarded.iter().map(|(key, _)| key.as_str()).collect();
+    assert!(report.unsupported.is_empty(), "{:?}", report.unsupported);
     // `skip_serializing_if` only skips sometimes, so it does not count as a guard.
-    assert_eq!(keys, ["Leaky.token_hash", "Leaky.refresh_token", "Guarded.public_api_key"]);
-    assert_eq!(report.in_scope_structs, ["Leaky", "Guarded"]);
-    assert!(report.unsupported.is_empty());
+    assert_eq!(
+        report.unguarded,
+        [
+            "fixture.rs::Leaky.token_hash",
+            "fixture.rs::Leaky.refresh_token",
+            "fixture.rs::Guarded.signing_key",
+            "fixture.rs::OneLine.session_token",
+            "fixture.rs::nested::deeper::Inner.license_key",
+        ]
+    );
+    assert_eq!(
+        report.in_scope_structs,
+        ["fixture.rs::Leaky", "fixture.rs::Guarded", "fixture.rs::OneLine", "fixture.rs::nested::deeper::Inner"]
+    );
 }
 
 #[test]
-fn sensitive_field_scan_refuses_cfg_attr_derives() {
-    let source = r#"
-#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
-#[derive(Serialize)]
-pub struct Conditional {
-    pub token_hash: String,
+fn sensitive_field_scan_fails_loudly_on_what_it_cannot_classify() {
+    let cases = [
+        (
+            "cfg_attr derive",
+            "#[cfg_attr(feature = \"db\", derive(sqlx::FromRow))]\n#[derive(Serialize)]\npub struct C { pub token_hash: String }",
+        ),
+        ("tuple struct", "#[derive(Serialize, FromRow)]\npub struct T(pub String);"),
+        ("syntax error", "#[derive(Serialize, FromRow)]\npub struct Broken { pub token_hash: String"),
+        ("renamed import", "use sqlx::FromRow as Row;"),
+        ("macro-generated row", "row_struct! { #[derive(Serialize, FromRow)] struct M { token_hash: String } }"),
+    ];
+    for (name, source) in cases {
+        let mut report = ScanReport::default();
+        scan_source("fixture.rs", source, &mut report);
+        assert_eq!(report.unsupported.len(), 1, "{name} must fail loudly, not be skipped: {:?}", report.unsupported);
+    }
 }
-"#;
-    let mut report = ScanReport::default();
-    scan_source("fixture.rs", source, &mut report);
-    assert_eq!(report.unsupported.len(), 1, "a cfg_attr derive must fail loudly, not be skipped");
+
+#[test]
+fn sensitive_field_names_cover_known_secret_shapes() {
+    for name in [
+        "password_hash",
+        "hmac_secret",
+        "token_nonce",
+        "token_encrypted",
+        "api_key_encrypted",
+        "license_key",
+        "key",
+        "credential_id",
+        "interactive_owner_session_id",
+        "stripe_customer_id",
+        "refresh_token",
+        "webhook_signature",
+    ] {
+        assert!(is_sensitive_field_name(name), "{name} should count as sensitive");
+    }
+    for name in ["id", "name", "keyword", "token_count", "session_count", "created_at"] {
+        assert!(!is_sensitive_field_name(name), "{name} should not count as sensitive");
+    }
+}
+
+/// Parses one file and records every in-scope struct's unguarded sensitive fields.
+fn scan_source(label: &str, source: &str, report: &mut ScanReport) {
+    match syn::parse_file(source) {
+        Ok(file) => Scanner { label, modules: Vec::new(), report }.visit_file(&file),
+        Err(error) => report.unsupported.push(format!("{label}: does not parse ({error}); the guard cannot check it")),
+    }
+}
+
+struct Scanner<'a> {
+    label: &'a str,
+    modules: Vec<String>,
+    report: &'a mut ScanReport,
+}
+
+impl Scanner<'_> {
+    fn path_of(&self, item: &str) -> String {
+        let mut path = format!("{}::", self.label);
+        for module in &self.modules {
+            path.push_str(module);
+            path.push_str("::");
+        }
+        path.push_str(item);
+        path
+    }
+}
+
+impl<'ast> Visit<'ast> for Scanner<'_> {
+    fn visit_item_mod(&mut self, item: &'ast ItemMod) {
+        self.modules.push(item.ident.to_string());
+        visit::visit_item_mod(self, item);
+        self.modules.pop();
+    }
+
+    fn visit_item_struct(&mut self, item: &'ast ItemStruct) {
+        let path = self.path_of(&item.ident.to_string());
+        if item.attrs.iter().any(|attr| attr.path().is_ident("cfg_attr") && mentions_row_derive(attr)) {
+            self.report
+                .unsupported
+                .push(format!("{path} derives Serialize or FromRow via cfg_attr; extend the scanner"));
+        } else {
+            match derive_names(&item.attrs) {
+                Err(error) => self.report.unsupported.push(format!("{path}: unreadable derive ({error})")),
+                Ok(derives) if derives.iter().any(|d| d == "Serialize") && derives.iter().any(|d| d == "FromRow") => {
+                    self.check_row_struct(&path, item);
+                }
+                Ok(_) => {}
+            }
+        }
+        visit::visit_item_struct(self, item);
+    }
+
+    fn visit_use_rename(&mut self, rename: &'ast UseRename) {
+        if rename.ident == "Serialize" || rename.ident == "FromRow" {
+            let path = self.path_of(&rename.rename.to_string());
+            self.report.unsupported.push(format!("{path}: `{}` is imported under another name", rename.ident));
+        }
+        visit::visit_use_rename(self, rename);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        let tokens = mac.tokens.to_string();
+        if tokens.contains("Serialize") && tokens.contains("FromRow") {
+            let name = mac.path.segments.last().map(|segment| segment.ident.to_string()).unwrap_or_default();
+            let path = self.path_of(&format!("{name}!"));
+            self.report
+                .unsupported
+                .push(format!("{path}: macro mentions Serialize and FromRow; the scanner cannot see its output"));
+        }
+        visit::visit_macro(self, mac);
+    }
+}
+
+impl Scanner<'_> {
+    fn check_row_struct(&mut self, path: &str, item: &ItemStruct) {
+        self.report.in_scope_structs.push(path.to_string());
+        let named = match &item.fields {
+            Fields::Named(named) => named,
+            Fields::Unnamed(_) => {
+                self.report
+                    .unsupported
+                    .push(format!("{path} is a tuple row struct; its fields have no names to check"));
+                return;
+            }
+            Fields::Unit => return,
+        };
+        for field in &named.named {
+            let Some(ident) = &field.ident else { continue };
+            let name = syn::ext::IdentExt::unraw(ident).to_string();
+            if !is_sensitive_field_name(&name) {
+                continue;
+            }
+            match is_serde_skipped(&field.attrs) {
+                Ok(true) => {}
+                Ok(false) => self.report.unguarded.push(format!("{path}.{name}")),
+                Err(error) => {
+                    self.report.unsupported.push(format!("{path}.{name}: unreadable serde attribute ({error})"))
+                }
+            }
+        }
+    }
+}
+
+/// Last path segment of every name in every `#[derive(...)]`.
+fn derive_names(attrs: &[Attribute]) -> syn::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("derive")) {
+        let paths = attr.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)?;
+        names.extend(paths.iter().filter_map(|path| path.segments.last()).map(|segment| segment.ident.to_string()));
+    }
+    Ok(names)
+}
+
+fn mentions_row_derive(attr: &Attribute) -> bool {
+    match &attr.meta {
+        syn::Meta::List(list) => {
+            let tokens = list.tokens.to_string();
+            tokens.contains("Serialize") || tokens.contains("FromRow")
+        }
+        _ => false,
+    }
+}
+
+/// `#[serde(skip)]` or `#[serde(skip_serializing)]`, read with syn's meta parser;
+/// `skip_serializing_if` does not count because it skips only sometimes.
+fn is_serde_skipped(attrs: &[Attribute]) -> syn::Result<bool> {
+    let mut skipped = false;
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("skip") || meta.path.is_ident("skip_serializing") {
+                skipped = true;
+            }
+            consume_meta_value(&meta)
+        })?;
+    }
+    Ok(skipped)
+}
+
+/// Skips `= value` or `(nested, ...)` after a serde meta key.
+fn consume_meta_value(meta: &ParseNestedMeta) -> syn::Result<()> {
+    if meta.input.peek(Token![=]) {
+        meta.value()?.parse::<syn::Expr>()?;
+    } else if meta.input.peek(syn::token::Paren) {
+        meta.parse_nested_meta(|nested| consume_meta_value(&nested))?;
+    }
+    Ok(())
 }
 
 /// Every `.rs` file under `<crates_dir>/*/src`, sorted.
@@ -166,179 +403,4 @@ fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
             files.push(path);
         }
     }
-}
-
-/// Line-oriented scan: collects outer attributes, finds `struct Name {`, then
-/// checks each named field with the attributes that precede it.
-fn scan_source(label: &str, source: &str, report: &mut ScanReport) {
-    let lines: Vec<&str> = source.lines().collect();
-    let mut attrs: Vec<String> = Vec::new();
-    let mut partial = String::new();
-    let mut index = 0;
-
-    while index < lines.len() {
-        let line = lines[index].trim();
-        index += 1;
-        let rest = take_attributes(line, &mut partial, &mut attrs);
-        if rest.is_empty() || rest.starts_with("//") {
-            continue;
-        }
-        let Some(name) = struct_name(rest) else {
-            attrs.clear();
-            continue;
-        };
-        let item_attrs = std::mem::take(&mut attrs);
-
-        // Find the body: the header may continue (generics, where-clauses) until `{` or `;`.
-        let mut header = rest.to_string();
-        while !header.contains('{') && !header.contains(';') && index < lines.len() {
-            header.push_str(lines[index].trim());
-            index += 1;
-        }
-        let braced = header.find('{').is_some_and(|brace| header.find(';').is_none_or(|semi| brace < semi));
-
-        if item_attrs
-            .iter()
-            .any(|attr| attr.contains("cfg_attr") && (attr.contains("Serialize") || attr.contains("FromRow")))
-        {
-            report.unsupported.push(format!("{label}:{index} {name} derives via cfg_attr; extend the scanner"));
-            continue;
-        }
-        let derives: Vec<&str> = item_attrs.iter().flat_map(|attr| derive_names(attr)).collect();
-        if !(derives.contains(&"Serialize") && derives.contains(&"FromRow") && braced) {
-            continue;
-        }
-        report.in_scope_structs.push(name.to_string());
-
-        let mut depth = brace_delta(&header);
-        let mut field_attrs: Vec<String> = Vec::new();
-        let mut field_partial = String::new();
-        while depth > 0 && index < lines.len() {
-            let body_line = lines[index].trim();
-            index += 1;
-            let at_field_level = depth == 1;
-            depth += brace_delta(body_line);
-            if !at_field_level {
-                continue;
-            }
-            let rest = take_attributes(body_line, &mut field_partial, &mut field_attrs);
-            if rest.is_empty() || rest.starts_with("//") {
-                continue;
-            }
-            if let Some(field) = field_name(rest)
-                && is_sensitive_field_name(field)
-                && !field_attrs.iter().any(|attr| is_serde_skip(attr))
-            {
-                report.unguarded.push((format!("{name}.{field}"), format!("{label}:{index}")));
-            }
-            field_attrs.clear();
-        }
-    }
-    if !partial.is_empty() {
-        report.unsupported.push(format!("{label}: attribute never closes; the scanner lost track of brackets"));
-    }
-}
-
-/// Consumes leading `#[...]` attributes (possibly spanning lines via `partial`)
-/// into `attrs` and returns the remainder of the line. Doc comments are kept
-/// out of `attrs` without discarding the attributes collected so far.
-fn take_attributes<'a>(line: &'a str, partial: &mut String, attrs: &mut Vec<String>) -> &'a str {
-    let mut rest = line;
-    if !partial.is_empty() {
-        partial.push(' ');
-        partial.push_str(rest);
-        if bracket_balance(partial) > 0 {
-            return "";
-        }
-        attrs.push(std::mem::take(partial));
-        return "";
-    }
-    while rest.starts_with("#[") {
-        let mut depth = 0i32;
-        let end = rest.char_indices().find_map(|(position, character)| {
-            match character {
-                '[' => depth += 1,
-                ']' => depth -= 1,
-                _ => return None,
-            }
-            (depth == 0).then_some(position)
-        });
-        match end {
-            Some(end) => {
-                attrs.push(rest[..=end].to_string());
-                rest = rest[end + 1..].trim_start();
-            }
-            None => {
-                partial.push_str(rest);
-                return "";
-            }
-        }
-    }
-    if rest.starts_with("///") || rest.starts_with("//!") { "" } else { rest }
-}
-
-fn bracket_balance(text: &str) -> i32 {
-    text.chars().map(|character| i32::from(character == '[') - i32::from(character == ']')).sum()
-}
-
-fn brace_delta(line: &str) -> i32 {
-    line.chars().map(|character| i32::from(character == '{') - i32::from(character == '}')).sum()
-}
-
-/// `Name` from `[pub[(..)]] struct Name ...`.
-fn struct_name(line: &str) -> Option<&str> {
-    let after_visibility = strip_visibility(line);
-    let after = after_visibility.strip_prefix("struct ")?;
-    let end = after.find(|character: char| !(character.is_alphanumeric() || character == '_')).unwrap_or(after.len());
-    (end > 0).then(|| &after[..end])
-}
-
-/// `field` from `[pub[(..)]] field: Type,` (raw identifiers lose their `r#`).
-fn field_name(line: &str) -> Option<&str> {
-    let after = strip_visibility(line);
-    let (name, _) = after.split_once(':')?;
-    let name = name.trim();
-    let name = name.strip_prefix("r#").unwrap_or(name);
-    name.chars().all(|character| character.is_alphanumeric() || character == '_').then_some(name)
-}
-
-fn strip_visibility(line: &str) -> &str {
-    let Some(after_pub) = line.strip_prefix("pub") else {
-        return line;
-    };
-    if let Some(scoped) = after_pub.strip_prefix('(') {
-        scoped.split_once(')').map_or(line, |(_, rest)| rest.trim_start())
-    } else if after_pub.starts_with(char::is_whitespace) {
-        after_pub.trim_start()
-    } else {
-        // A private field such as `public_key: String`, not a visibility keyword.
-        line
-    }
-}
-
-/// Last path segment of every name in `#[derive(...)]`.
-fn derive_names(attr: &str) -> Vec<&str> {
-    let Some(inner) = attr.strip_prefix("#[").and_then(|body| body.trim_start().strip_prefix("derive")) else {
-        return Vec::new();
-    };
-    let inner = inner.trim_start().trim_start_matches('(');
-    let inner = inner.rsplit_once(')').map_or(inner, |(list, _)| list);
-    inner
-        .split(',')
-        .map(|name| name.trim().rsplit("::").next().unwrap_or_default().trim())
-        .filter(|name| !name.is_empty())
-        .collect()
-}
-
-/// `#[serde(skip)]` or `#[serde(skip_serializing, ...)]`; `skip_serializing_if` does not count.
-fn is_serde_skip(attr: &str) -> bool {
-    let Some(inner) = attr.strip_prefix("#[").and_then(|body| body.trim_start().strip_prefix("serde")) else {
-        return false;
-    };
-    inner
-        .trim_start()
-        .trim_start_matches('(')
-        .split(',')
-        .map(|arg| arg.split('=').next().unwrap_or_default().trim().trim_end_matches([')', ']']).trim())
-        .any(|key| key == "skip" || key == "skip_serializing")
 }

@@ -110,6 +110,7 @@ dependencies = [
  "serde_urlencoded",
  "sha2 0.11.2",
  "sqlx",
+ "syn 2.0.117",
  "thiserror",
  "tokio",
  "tower",

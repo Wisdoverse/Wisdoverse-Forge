@@ -68,3 +68,5 @@ tracing-subscriber.workspace = true
 agentforge-llm = { workspace = true, features = ["test-support"] }
 agentforge-infra = { workspace = true, features = ["test-support"] }
 agentforge-api = { path = ".", features = ["test-support"] }
+# Rust source parser for the sensitive-field serialisation guard test.
+syn = { version = "2", features = ["full", "visit"] }
