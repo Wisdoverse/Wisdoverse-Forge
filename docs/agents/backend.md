@@ -36,12 +36,12 @@ Their `/workspace` mount contains projects scoped to one organization and worksp
 
 The API uses `route -> service -> domain -> repository` boundaries.
 
-| Layer | Ownership |
-| --- | --- |
-| Domain | `Serialize` response types, projections, pure policies, audit-event constructors, and protocol projections independent of SQLx rows |
-| Service | Repository I/O, transactions, `From<RepositoryRow>` adapters, and domain type re-exports through `pub use` |
-| Route | HTTP handling and domain types imported through services |
-| Repository | Persistence operations within aggregate boundaries |
+| Layer      | Ownership                                                                                                                           |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Domain     | `Serialize` response types, projections, pure policies, audit-event constructors, and protocol projections independent of SQLx rows |
+| Service    | Repository I/O, transactions, `From<RepositoryRow>` adapters, and domain type re-exports through `pub use`                          |
+| Route      | HTTP handling and domain types imported through services                                                                            |
+| Repository | Persistence operations within aggregate boundaries                                                                                  |
 
 - When multiple tables form one root, group their repositories by aggregate.
 - Add tables for an existing aggregate as submodules of that aggregate.
@@ -51,11 +51,11 @@ The API uses `route -> service -> domain -> repository` boundaries.
 - Add auth and tenant tests for that module.
 - Use domain response types through service re-exports.
 
-| Error layer | Mechanism |
-| --- | --- |
-| Domain | `thiserror` |
-| Infrastructure | `anyhow` context |
-| HTTP | `AppError::IntoResponse` |
+| Error layer    | Mechanism                |
+| -------------- | ------------------------ |
+| Domain         | `thiserror`              |
+| Infrastructure | `anyhow` context         |
+| HTTP           | `AppError::IntoResponse` |
 
 - Keep internal error details out of client responses.
 - Use typed errors and explicit HTTP mappings in handlers.
@@ -84,7 +84,9 @@ The API uses `route -> service -> domain -> repository` boundaries.
 - Keep container security checks in `rust/crates/platform/src/security.rs`.
 - Block privileged mode, host PID, Docker socket mounts, and missing resource limits.
 - Keep defensive overrides in container creation.
-- Apply `#[serde(skip_serializing)]` to sensitive fields, as enforced for row structs by `rust/crates/api/tests/sensitive_field_serialization_test.rs`.
+- Apply `#[serde(skip_serializing)]` to sensitive fields.
+
+The guard in `rust/crates/api/tests/sensitive_field_serialization_test.rs` covers named fields on structs with direct `Serialize` and `FromRow` derives.
 
 Sensitive fields include password hashes, API keys, encrypted tokens, nonces, Stripe IDs, and equivalent secret material.
 

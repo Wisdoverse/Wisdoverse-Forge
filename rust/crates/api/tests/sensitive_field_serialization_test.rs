@@ -1,8 +1,9 @@
 //! Source-scanning guard for the "sensitive fields are never serialised" rule
 //! (AGENTS.md, Security Contracts).
 //!
-//! Scope: every struct in `rust/crates/*/src` that derives BOTH `Serialize` and
-//! `FromRow` — the database row structs, where secrets at rest live. A field
+//! Scope: named fields on Rust structs in `rust/crates/*/src` with direct
+//! `Serialize` and `FromRow` derives. Macro expansion and name resolution
+//! are outside this source check. A field
 //! whose name looks sensitive must carry `#[serde(skip_serializing)]` or
 //! `#[serde(skip)]`, unless `Struct.field` is in [`ALLOWLIST`] with a reason.
 //! A stale allowlist entry (one that no longer matches an unguarded sensitive
@@ -10,6 +11,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use syn::ext::IdentExt;
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
+use syn::{Attribute, Fields, ItemStruct, Meta, MetaList, Path as RustPath, Token};
 
 /// `Struct.field` pairs that are deliberately serialisable, one reason each.
 const ALLOWLIST: &[(&str, &str)] = &[
@@ -131,9 +138,37 @@ struct NotSerialized {
 }
 
 #[test]
+fn sensitive_field_scan_uses_rust_declarations_and_exact_serde_options() {
+    let source = r#"
+mod rows {
+    #[derive(serde::Serialize, sqlx::FromRow)]
+    /* Retained by rustfmt between the derive and declaration. */
+    pub(crate) struct Commented {
+        #[doc = "a brace } in an attribute is ordinary text"]
+        pub r#token_hash: String,
+    }
+
+    #[derive(serde::Serialize, sqlx::FromRow)]
+    struct Renamed {
+        #[serde(rename = "meta,skip,value")]
+        password: String,
+        #[serde(rename(serialize = "token_alias"), skip_serializing)]
+        access_token: String,
+    }
+}
+"#;
+    let mut report = ScanReport::default();
+    scan_source("fixture.rs", source, &mut report);
+    let keys: Vec<&str> = report.unguarded.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, ["Commented.token_hash", "Renamed.password"]);
+    assert_eq!(report.in_scope_structs, ["Commented", "Renamed"]);
+    assert!(report.unsupported.is_empty());
+}
+
+#[test]
 fn sensitive_field_scan_refuses_cfg_attr_derives() {
     let source = r#"
-#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
+#[cfg_attr(feature = "db", cfg_attr(unix, derive(sqlx::FromRow)))]
 #[derive(Serialize)]
 pub struct Conditional {
     pub token_hash: String,
@@ -168,177 +203,75 @@ fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// Line-oriented scan: collects outer attributes, finds `struct Name {`, then
-/// checks each named field with the attributes that precede it.
 fn scan_source(label: &str, source: &str, report: &mut ScanReport) {
-    let lines: Vec<&str> = source.lines().collect();
-    let mut attrs: Vec<String> = Vec::new();
-    let mut partial = String::new();
-    let mut index = 0;
+    match syn::parse_file(source) {
+        Ok(file) => RowScanner { label, report }.visit_file(&file),
+        Err(error) => report.unsupported.push(format!("{label}: {error}")),
+    }
+}
 
-    while index < lines.len() {
-        let line = lines[index].trim();
-        index += 1;
-        let rest = take_attributes(line, &mut partial, &mut attrs);
-        if rest.is_empty() || rest.starts_with("//") {
-            continue;
+struct RowScanner<'a> {
+    label: &'a str,
+    report: &'a mut ScanReport,
+}
+
+impl<'ast> Visit<'ast> for RowScanner<'_> {
+    fn visit_item_struct(&mut self, item: &'ast ItemStruct) {
+        let name = item.ident.unraw();
+        if item.attrs.iter().any(|attr| attr.path().is_ident("cfg_attr") && conditional_row_derive(&attr.meta)) {
+            let line = item.ident.span().start().line;
+            self.report.unsupported.push(format!("{}:{line} {name} has a conditional row derive", self.label));
         }
-        let Some(name) = struct_name(rest) else {
-            attrs.clear();
-            continue;
-        };
-        let item_attrs = std::mem::take(&mut attrs);
 
-        // Find the body: the header may continue (generics, where-clauses) until `{` or `;`.
-        let mut header = rest.to_string();
-        while !header.contains('{') && !header.contains(';') && index < lines.len() {
-            header.push_str(lines[index].trim());
-            index += 1;
-        }
-        let braced = header.find('{').is_some_and(|brace| header.find(';').is_none_or(|semi| brace < semi));
-
-        if item_attrs
-            .iter()
-            .any(|attr| attr.contains("cfg_attr") && (attr.contains("Serialize") || attr.contains("FromRow")))
+        let derives: Vec<RustPath> = item.attrs.iter().flat_map(|attr| derive_names(&attr.meta)).collect();
+        if let Fields::Named(fields) = &item.fields
+            && derives.iter().any(|path| path_ends_in(path, "Serialize"))
+            && derives.iter().any(|path| path_ends_in(path, "FromRow"))
         {
-            report.unsupported.push(format!("{label}:{index} {name} derives via cfg_attr; extend the scanner"));
-            continue;
-        }
-        let derives: Vec<&str> = item_attrs.iter().flat_map(|attr| derive_names(attr)).collect();
-        if !(derives.contains(&"Serialize") && derives.contains(&"FromRow") && braced) {
-            continue;
-        }
-        report.in_scope_structs.push(name.to_string());
-
-        let mut depth = brace_delta(&header);
-        let mut field_attrs: Vec<String> = Vec::new();
-        let mut field_partial = String::new();
-        while depth > 0 && index < lines.len() {
-            let body_line = lines[index].trim();
-            index += 1;
-            let at_field_level = depth == 1;
-            depth += brace_delta(body_line);
-            if !at_field_level {
-                continue;
+            self.report.in_scope_structs.push(name.to_string());
+            for field in &fields.named {
+                let ident = field.ident.as_ref().expect("named field");
+                let field_name = ident.unraw().to_string();
+                if is_sensitive_field_name(&field_name) && !field.attrs.iter().any(is_serde_skip) {
+                    let line = field.span().start().line;
+                    self.report.unguarded.push((format!("{name}.{field_name}"), format!("{}:{line}", self.label)));
+                }
             }
-            let rest = take_attributes(body_line, &mut field_partial, &mut field_attrs);
-            if rest.is_empty() || rest.starts_with("//") {
-                continue;
-            }
-            if let Some(field) = field_name(rest)
-                && is_sensitive_field_name(field)
-                && !field_attrs.iter().any(|attr| is_serde_skip(attr))
-            {
-                report.unguarded.push((format!("{name}.{field}"), format!("{label}:{index}")));
-            }
-            field_attrs.clear();
         }
-    }
-    if !partial.is_empty() {
-        report.unsupported.push(format!("{label}: attribute never closes; the scanner lost track of brackets"));
+        visit::visit_item_struct(self, item);
     }
 }
 
-/// Consumes leading `#[...]` attributes (possibly spanning lines via `partial`)
-/// into `attrs` and returns the remainder of the line. Doc comments are kept
-/// out of `attrs` without discarding the attributes collected so far.
-fn take_attributes<'a>(line: &'a str, partial: &mut String, attrs: &mut Vec<String>) -> &'a str {
-    let mut rest = line;
-    if !partial.is_empty() {
-        partial.push(' ');
-        partial.push_str(rest);
-        if bracket_balance(partial) > 0 {
-            return "";
+fn path_ends_in(path: &RustPath, name: &str) -> bool {
+    path.segments.last().is_some_and(|segment| segment.ident == name)
+}
+
+fn derive_names(meta: &Meta) -> Vec<RustPath> {
+    match meta {
+        Meta::List(list) if list.path.is_ident("derive") => list
+            .parse_args_with(Punctuated::<RustPath, Token![,]>::parse_terminated)
+            .expect("valid derive arguments")
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn meta_args(list: &MetaList) -> Punctuated<Meta, Token![,]> {
+    list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated).expect("valid attribute arguments")
+}
+
+fn conditional_row_derive(meta: &Meta) -> bool {
+    match meta {
+        Meta::List(list) if list.path.is_ident("cfg_attr") => {
+            meta_args(list).iter().skip(1).any(conditional_row_derive)
         }
-        attrs.push(std::mem::take(partial));
-        return "";
-    }
-    while rest.starts_with("#[") {
-        let mut depth = 0i32;
-        let end = rest.char_indices().find_map(|(position, character)| {
-            match character {
-                '[' => depth += 1,
-                ']' => depth -= 1,
-                _ => return None,
-            }
-            (depth == 0).then_some(position)
-        });
-        match end {
-            Some(end) => {
-                attrs.push(rest[..=end].to_string());
-                rest = rest[end + 1..].trim_start();
-            }
-            None => {
-                partial.push_str(rest);
-                return "";
-            }
-        }
-    }
-    if rest.starts_with("///") || rest.starts_with("//!") { "" } else { rest }
-}
-
-fn bracket_balance(text: &str) -> i32 {
-    text.chars().map(|character| i32::from(character == '[') - i32::from(character == ']')).sum()
-}
-
-fn brace_delta(line: &str) -> i32 {
-    line.chars().map(|character| i32::from(character == '{') - i32::from(character == '}')).sum()
-}
-
-/// `Name` from `[pub[(..)]] struct Name ...`.
-fn struct_name(line: &str) -> Option<&str> {
-    let after_visibility = strip_visibility(line);
-    let after = after_visibility.strip_prefix("struct ")?;
-    let end = after.find(|character: char| !(character.is_alphanumeric() || character == '_')).unwrap_or(after.len());
-    (end > 0).then(|| &after[..end])
-}
-
-/// `field` from `[pub[(..)]] field: Type,` (raw identifiers lose their `r#`).
-fn field_name(line: &str) -> Option<&str> {
-    let after = strip_visibility(line);
-    let (name, _) = after.split_once(':')?;
-    let name = name.trim();
-    let name = name.strip_prefix("r#").unwrap_or(name);
-    name.chars().all(|character| character.is_alphanumeric() || character == '_').then_some(name)
-}
-
-fn strip_visibility(line: &str) -> &str {
-    let Some(after_pub) = line.strip_prefix("pub") else {
-        return line;
-    };
-    if let Some(scoped) = after_pub.strip_prefix('(') {
-        scoped.split_once(')').map_or(line, |(_, rest)| rest.trim_start())
-    } else if after_pub.starts_with(char::is_whitespace) {
-        after_pub.trim_start()
-    } else {
-        // A private field such as `public_key: String`, not a visibility keyword.
-        line
+        _ => derive_names(meta).iter().any(|path| path_ends_in(path, "Serialize") || path_ends_in(path, "FromRow")),
     }
 }
 
-/// Last path segment of every name in `#[derive(...)]`.
-fn derive_names(attr: &str) -> Vec<&str> {
-    let Some(inner) = attr.strip_prefix("#[").and_then(|body| body.trim_start().strip_prefix("derive")) else {
-        return Vec::new();
-    };
-    let inner = inner.trim_start().trim_start_matches('(');
-    let inner = inner.rsplit_once(')').map_or(inner, |(list, _)| list);
-    inner
-        .split(',')
-        .map(|name| name.trim().rsplit("::").next().unwrap_or_default().trim())
-        .filter(|name| !name.is_empty())
-        .collect()
-}
-
-/// `#[serde(skip)]` or `#[serde(skip_serializing, ...)]`; `skip_serializing_if` does not count.
-fn is_serde_skip(attr: &str) -> bool {
-    let Some(inner) = attr.strip_prefix("#[").and_then(|body| body.trim_start().strip_prefix("serde")) else {
-        return false;
-    };
-    inner
-        .trim_start()
-        .trim_start_matches('(')
-        .split(',')
-        .map(|arg| arg.split('=').next().unwrap_or_default().trim().trim_end_matches([')', ']']).trim())
-        .any(|key| key == "skip" || key == "skip_serializing")
+fn is_serde_skip(attr: &Attribute) -> bool {
+    matches!(&attr.meta, Meta::List(list) if list.path.is_ident("serde") && meta_args(list).iter().any(|meta| {
+        matches!(meta, Meta::Path(path) if path.is_ident("skip") || path.is_ident("skip_serializing"))
+    }))
 }
