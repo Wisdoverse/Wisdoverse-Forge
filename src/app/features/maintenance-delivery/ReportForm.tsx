@@ -38,12 +38,16 @@ export function ReportForm({ data, onSaved }: { data: MaintenanceDelivery; onSav
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean),
-      noArtifactReason: missing.trim() || null,
+      // Hidden once a change artifact is recorded, so an earlier explanation is not saved.
+      noArtifactReason: data.trace.recordedPrHeadSha ? null : missing.trim() || null,
       cliVersion: cliVersion.trim() || null,
       comparisonKey: comparison.trim() || null,
     }
-    void submission.submit(input, (requestKey, signal) =>
-      createVerification(data.trace.taskId, { ...input, requestKey }, signal)
+    void submission.submit(
+      input,
+      (requestKey, sent, signal) =>
+        createVerification(data.trace.taskId, { ...sent, requestKey }, signal),
+      binding.pinned
     )
   }
   return (

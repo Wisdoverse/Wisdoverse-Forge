@@ -47,6 +47,8 @@ export function ReconcileHeadForm({
   // A confirmation belongs to the revisions it showed; a background reload that moves them closes it.
   const shown = heads ? `${heads.stored}:${heads.next}` : null
   const [confirmed, setConfirmed] = useState<string | null>(null)
+  // Closed on the first mismatch, so it does not reopen if the pair changes back.
+  if (confirmed !== null && confirmed !== shown) setConfirmed(null)
   const confirming = confirmed !== null && confirmed === shown
   const result = useRef<ReconcileHeadResult | null>(null)
   const submission = useSubmission(() => {
@@ -62,8 +64,8 @@ export function ReconcileHeadForm({
   function adopt() {
     if (!heads) return
     const input = { expectedStoredHead: heads.stored, expectedNewHead: heads.next }
-    void submission.submit(input, async (_key, signal) => {
-      result.current = await reconcileMaintenanceHead(data.trace.taskId, input, signal)
+    void submission.submit(input, async (_key, sent, signal) => {
+      result.current = await reconcileMaintenanceHead(data.trace.taskId, sent, signal)
     })
   }
   return (

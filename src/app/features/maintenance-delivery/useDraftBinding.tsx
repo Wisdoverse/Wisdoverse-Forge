@@ -38,7 +38,17 @@ export function StaleDraftNotice({
         the current evidence is {binding.current}. Your text is kept and nothing was submitted.
       </p>
       {canConfirm ? (
-        <button type="button" className={uiStyles.secondaryButton} onClick={binding.confirm}>
+        <button
+          // A new target remounts the button, so a press that began on another target is dropped.
+          key={binding.current}
+          type="button"
+          className={uiStyles.secondaryButton}
+          onClick={(event) => {
+            // The notice closes on confirmation; keep focus in the draft.
+            event.currentTarget.form?.querySelector<HTMLElement>('textarea, select')?.focus()
+            binding.confirm()
+          }}
+        >
           Use the current evidence for this draft
         </button>
       ) : (

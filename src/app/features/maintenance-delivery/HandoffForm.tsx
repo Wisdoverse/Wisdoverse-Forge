@@ -21,8 +21,11 @@ export function HandoffForm({ data, onSaved }: { data: MaintenanceDelivery; onSa
       reason,
       nextStep,
     }
-    void submission.submit(input, (requestKey, signal) =>
-      recordMaintenanceHandoff(data.trace.taskId, { ...input, requestKey }, signal)
+    void submission.submit(
+      input,
+      (requestKey, sent, signal) =>
+        recordMaintenanceHandoff(data.trace.taskId, { ...sent, requestKey }, signal),
+      binding.pinned
     )
   }
   return (
