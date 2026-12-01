@@ -99,7 +99,6 @@ dependencies = [
  "metrics-exporter-prometheus",
  "metrics-util",
  "nkeys",
- "proc-macro2",
  "rand 0.10.4",
  "redis",
  "regex",
