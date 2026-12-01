@@ -86,11 +86,8 @@ export function DecisionForm({
       humanMinutes,
       baselineMinutes: baseline.trim() === '' ? null : Number(baseline),
     }
-    void submission.submit(
-      input,
-      (requestKey, sent, signal) =>
-        recordMaintenanceDecision(data.trace.taskId, { ...sent, requestKey }, signal),
-      `decision:${data.trace.taskId}:${binding.pinned}`
+    void submission.submit(input, (requestKey, sent, signal) =>
+      recordMaintenanceDecision(data.trace.taskId, { ...sent, requestKey }, signal)
     )
   }
   return (

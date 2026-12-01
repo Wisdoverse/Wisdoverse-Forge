@@ -43,11 +43,8 @@ export function ReportForm({ data, onSaved }: { data: MaintenanceDelivery; onSav
       cliVersion: cliVersion.trim() || null,
       comparisonKey: comparison.trim() || null,
     }
-    void submission.submit(
-      input,
-      (requestKey, sent, signal) =>
-        createVerification(data.trace.taskId, { ...sent, requestKey }, signal),
-      `report:${data.trace.taskId}:${binding.pinned}`
+    void submission.submit(input, (requestKey, sent, signal) =>
+      createVerification(data.trace.taskId, { ...sent, requestKey }, signal)
     )
   }
   return (

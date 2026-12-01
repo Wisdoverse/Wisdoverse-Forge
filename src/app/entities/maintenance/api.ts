@@ -35,11 +35,7 @@ export type MaintenanceFailure =
   | 'provider-unavailable'
 
 export class MaintenanceError extends Error {
-  /** `status` is the HTTP status of an error response; absent when no complete answer arrived. */
-  constructor(
-    public readonly reason: MaintenanceFailure,
-    public readonly status?: number
-  ) {
+  constructor(public readonly reason: MaintenanceFailure) {
     super(`Maintenance request: ${reason}`)
     this.name = 'MaintenanceError'
   }
@@ -256,19 +252,19 @@ async function exchange<T>(
       }),
       interrupted,
     ])
-    if (response.status === 401) throw new MaintenanceError('unauthenticated', 401)
-    if (response.status === 403) throw new MaintenanceError('forbidden', 403)
-    if (response.status === 404) throw new MaintenanceError('missing', 404)
+    if (response.status === 401) throw new MaintenanceError('unauthenticated')
+    if (response.status === 403) throw new MaintenanceError('forbidden')
+    if (response.status === 404) throw new MaintenanceError('missing')
     if (response.status === 409) {
       const payload: unknown = await Promise.race([response.json().catch(() => null), interrupted])
       const code = (payload as { error?: { code?: unknown } } | null)?.error?.code
-      throw new MaintenanceError(CONFLICT_FAILURES.get(code) ?? 'conflict', 409)
+      throw new MaintenanceError(CONFLICT_FAILURES.get(code) ?? 'conflict')
     }
-    if (response.status === 503) throw new MaintenanceError('provider-unavailable', 503)
+    if (response.status === 503) throw new MaintenanceError('provider-unavailable')
     if (!response.ok) {
-      if (response.status !== 400) throw new MaintenanceError('failed', response.status)
+      if (response.status !== 400) throw new MaintenanceError('failed')
       const payload: unknown = await Promise.race([response.json().catch(() => null), interrupted])
-      throw new MaintenanceError(backendFailure(payload), 400)
+      throw new MaintenanceError(backendFailure(payload))
     }
     const payload = record(await Promise.race([response.json(), interrupted]))
     if (payload.ok !== true) invalid()
