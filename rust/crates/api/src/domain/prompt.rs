@@ -335,6 +335,42 @@ mod tests {
         })
     }
 
+    #[tokio::test]
+    async fn prop_error_classification_prompt_provider_status() {
+        use agentforge_core::AppError;
+        use axum::{http::header::RETRY_AFTER, response::IntoResponse};
+
+        let hints = [
+            (None, None),
+            (Some(0), Some("1")),
+            (Some(1), Some("1")),
+            (Some(120), Some("120")),
+            (Some(300), Some("300")),
+            (Some(301), Some("300")),
+            (Some(u64::MAX), Some("300")),
+        ];
+        for upstream in (100..=999).filter(|status| !(200..300).contains(status)) {
+            let (status, code) = match upstream {
+                401 | 403 => (422, "provider_credentials_rejected"),
+                408 | 500..=599 => (503, "SERVICE_UNAVAILABLE"),
+                429 => (429, "provider_rate_limited"),
+                400..=499 => (422, "provider_request_rejected"),
+                _ => (500, "INTERNAL_ERROR"),
+            };
+            for (hint, bounded_hint) in hints {
+                let response = AppError::from(construction_error(upstream, hint)).into_response();
+                let case = format!("upstream {upstream}, Retry-After {hint:?}");
+                assert_eq!(response.status().as_u16(), status, "{case}");
+                let retry_after = response.headers().get(RETRY_AFTER).map(|value| value.to_str().unwrap());
+                assert_eq!(retry_after, if upstream == 429 { bounded_hint } else { None }, "{case}");
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["ok"], false, "{case}");
+                assert_eq!(body["error"]["code"], code, "{case}");
+            }
+        }
+    }
+
     #[test]
     fn provider_client_errors_before_streaming_are_client_remediable_not_internal() {
         for status in [401u16, 403] {
