@@ -325,6 +325,7 @@ pub struct TeamInvite {
     pub team_id: Uuid,
     pub email: String,
     pub role: String,
+    #[serde(skip_serializing)]
     pub token_hash: String,
     pub created_by: UserId,
     pub created_at: DateTime<Utc>,
@@ -459,6 +460,7 @@ pub struct LlmProviderConfig {
 pub struct BillingPlan {
     pub id: Uuid,
     pub name: String,
+    #[serde(skip_serializing)]
     pub stripe_price_id: Option<String>,
     pub max_agents: i32,
     pub max_events_per_day: i32,
@@ -493,6 +495,7 @@ pub struct Invoice {
     pub id: Uuid,
     pub organization_id: OrgId,
     pub subscription_id: Option<Uuid>,
+    #[serde(skip_serializing)]
     pub stripe_invoice_id: Option<String>,
     pub amount_cents: i32,
     pub currency: String,
