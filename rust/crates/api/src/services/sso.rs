@@ -26,7 +26,9 @@ use agentforge_infra::RedisClient;
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
-use crate::domain::sso::{SsoExchangeRecord, SsoPolicy, SsoProvider};
+use crate::domain::sso::{SsoExchangeRecord, SsoProvider};
+// Routes reach these SSO domain types through the service layer.
+pub(crate) use crate::domain::sso::{SSO_STATE_COOKIE_NAME, SsoFailureCode, SsoPolicy};
 use crate::services::user::UserService;
 
 const SSO_STATE_TTL_SECS: u64 = 300;

@@ -201,6 +201,26 @@ describe('AuthPage beginner guidance', () => {
     expect(window.location.search).toBe('')
   })
 
+  test.each([
+    [
+      'sso_invalid_request',
+      'Start sign-in again from this page. This sign-in link expired or could not be verified.',
+    ],
+    [
+      'sso_account_not_allowed',
+      'Ask an owner or admin to check your access. This account is not allowed to sign in here.',
+    ],
+  ])('turns the %s callback code into plain copy', async (code, copy) => {
+    window.history.replaceState({}, '', `/login?auth_error=${code}`)
+    const page = new AuthPage(createAuthManager())
+
+    await page.show()
+
+    expect(bodyText()).toContain(copy)
+    expect(bodyText()).not.toContain(code)
+    expect(window.location.search).toBe('')
+  })
+
   test('turns the bare access_denied callback code into the cancelled copy', async () => {
     window.history.replaceState({}, '', '/login?auth_error=access_denied')
     const page = new AuthPage(createAuthManager())

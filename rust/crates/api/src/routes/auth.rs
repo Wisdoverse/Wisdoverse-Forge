@@ -16,9 +16,9 @@ use uuid::Uuid;
 use agentforge_auth::AuthUser;
 use agentforge_core::{AppError, AppResult};
 
-use crate::domain::sso::SsoPolicy;
 use crate::health::AppState;
 use crate::services::auth::{AuthService, SwitchContextAxes, SwitchContextSuccessResponse};
+use crate::services::sso::{SSO_STATE_COOKIE_NAME, SsoFailureCode, SsoPolicy};
 use crate::services::user::{
     AuthErrorResponseContract, LoginResult, UserService, auth_error_response_body, auth_error_response_contract,
     auth_me_response, auth_message_response, auth_ok_response, auth_providers_response, auth_refresh_response,
@@ -188,21 +188,18 @@ pub async fn sso_callback(
         return sso_spa_fallback(&state, SsoPolicy::callback_error_code(error));
     }
     let Some(code) = query.code.as_deref() else {
-        return sso_spa_fallback(&state, "The sign-in provider did not return a code. Start sign-in again.");
+        return sso_spa_fallback(&state, SsoPolicy::missing_callback_parameter());
     };
     let Some(state_value) = query.state.as_deref() else {
-        return sso_spa_fallback(&state, "The sign-in state is missing. Start sign-in again.");
+        return sso_spa_fallback(&state, SsoPolicy::missing_callback_parameter());
     };
-    let cookie_state = read_cookie(&headers, crate::domain::sso::SSO_STATE_COOKIE_NAME);
+    let cookie_state = read_cookie(&headers, SSO_STATE_COOKIE_NAME);
     match make_sso_service(&state)
         .handle_callback(code, state_value, cookie_state.as_deref(), &redirect_uri, &state.auth_user_service())
         .await
     {
         Ok(location) => Redirect::to(&location).into_response(),
-        Err(err) => {
-            let message = SsoPolicy::start_over_message(&err);
-            sso_spa_fallback(&state, &message)
-        }
+        Err(err) => sso_spa_fallback(&state, SsoPolicy::failure_code(&err)),
     }
 }
 
@@ -343,21 +340,9 @@ fn sso_callback_uri(state: &AppState) -> String {
     format!("{}/api/v1/auth/sso/oidc/callback", state.sso_spa_base())
 }
 
-fn sso_spa_fallback(state: &AppState, message: &str) -> Response {
-    let encoded = url_query_encode(message);
-    Redirect::to(&format!("{}/login?auth_error={encoded}", state.sso_spa_base())).into_response()
-}
-
-/// Minimal RFC 3986 percent-encoding for query values.
-fn url_query_encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() * 3);
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
+/// Every SSO failure redirect carries only a code from the closed set (#1323).
+fn sso_spa_fallback(state: &AppState, code: SsoFailureCode) -> Response {
+    Redirect::to(&format!("{}/login?auth_error={}", state.sso_spa_base(), code.as_str())).into_response()
 }
 
 /// `POST /auth/deprovision` — instant-off access revocation, called by

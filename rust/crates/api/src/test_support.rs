@@ -391,7 +391,9 @@ pub fn dependency_error_client_messages(dependency_error: &str) -> Vec<(&'static
         ("credential decode", text(GitCredentialEncryptionPolicy::ciphertext_not_utf8("github", dependency_error))),
         (
             "sso login page",
-            SsoPolicy::start_over_message(&AppError::from(SsoPolicy::authorization_failed(dependency_error))),
+            SsoPolicy::failure_code(&AppError::from(SsoPolicy::authorization_failed(dependency_error)))
+                .as_str()
+                .to_string(),
         ),
     ]
 }
