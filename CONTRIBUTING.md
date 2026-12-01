@@ -87,9 +87,31 @@ Run the union of the checks for every area you touched.
 | Documentation only                    | `git diff --check`                                                                                                              |
 | Frontend / shared / scripts           | `npm run lint`, `npm run format:check`, `npm run typecheck`, `npm run test:unit`                                                |
 | Rust code                             | `cd rust && cargo fmt --all --check`, `cd rust && cargo clippy --workspace -- -D warnings`, `cd rust && cargo test --workspace` |
-| Proto or generated platform contracts | `npm run proto:gen`, `npm run proto:check` (needs `protoc` 3.21.12; CI runs `proto:check` in the ESLint job)                     |
+| Proto or generated platform contracts | `npm run proto:gen`, `npm run proto:check` (needs `protoc` 3.21.12; CI runs `proto:check` in the ESLint job)                    |
 
 If a change spans multiple areas, run the combined matrix before pushing.
+
+### Fix ledger
+
+The fix ledger (`tests/property/fix-ledger.json`) lists every past bug-fix commit
+and the kind of mistake it was (its class, such as `tenant-authz` or
+`state-machine`). It exists so one property test per class can later replace many
+one-off example tests. It is a local helper, not a CI gate.
+
+Prerequisite: a full (non-shallow) git clone and Node.
+
+- See the table and per-class counts: `node scripts/fix-ledger.mjs`
+- Validate the file: `npm run fix-ledger:check`. Success prints `fix-ledger: ok`.
+  A shallow clone prints "skipped: shallow clone" and exits 0 without checking.
+
+When you fix a bug, add a row after your commit lands on `main`: key it by the
+full commit sha, set `class` to one of the ids in the file's `classes` map, and
+leave `property` as `null` until a `prop_<class>_<statement>` test exists. If the
+commit is not a behaviour change, set `class` to `null` and `reason` to one of
+`docs|ci|build|deps|infra|test-only|ui-copy|revert|not-a-fix`.
+
+Forward rule: a behavioural fix PR must show that its new test fails with the fix
+reverted (for example, paste the failing output from reverting the fix locally).
 
 ## Branches and Commits
 
