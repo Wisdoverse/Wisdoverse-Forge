@@ -19,7 +19,8 @@ use agentforge_core::orchestration_protocol::{
 use agentforge_infra::nats::connect_nats;
 use agentforge_jobs::{
     OrchestrationOutboxPublisher, OrchestrationResultConsumerConfig, SqlxHmacSecretLookup, SqlxParticipantLookup,
-    SqlxTaskWriter, TaskWriter, handle_message_with_subject_prefix, insert_assignment_outbox_in_tx, results_filter_for,
+    SqlxTaskWriter, TaskWriter, commit_assignment_outbox, handle_message_with_subject_prefix,
+    insert_assignment_outbox_in_tx, results_filter_for,
 };
 use async_nats::jetstream::consumer::{self, PullConsumer, pull};
 use async_nats::jetstream::{self, stream};
@@ -324,7 +325,11 @@ async fn measure_assignment_outbox_latency(pool: PgPool) {
         let mut tx = pool.begin().await.expect("begin benchmark outbox transaction");
         let started = Instant::now();
         insert_assignment_outbox_in_tx(&mut tx, org_id, task_id, &assignment).await.expect("enqueue assignment");
-        tx.commit().await.expect("commit assignment");
+        if fallback {
+            tx.commit().await.expect("commit assignment without notification");
+        } else {
+            commit_assignment_outbox(tx).await.expect("commit and notify assignment");
+        }
 
         let elapsed_us = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
