@@ -434,7 +434,13 @@ jobs:
 
           base_exit=$(measure baseline)
           stop_preview
-          start_preview candidate "$GITHUB_WORKSPACE"
+          # The smoke suite already holds Vite's preview lock on the main checkout.
+          mkdir "$probe_dir/candidate"
+          git archive HEAD package.json vite.config.ts shared/defaults.ts \
+            | tar -xf - -C "$probe_dir/candidate"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$probe_dir/candidate/node_modules"
+          ln -s "$GITHUB_WORKSPACE/dist" "$probe_dir/candidate/dist"
+          start_preview candidate "$probe_dir/candidate"
           candidate_exit=$(measure candidate)
           stop_preview
 
