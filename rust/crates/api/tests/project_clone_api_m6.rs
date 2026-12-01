@@ -278,7 +278,7 @@ async fn status_projection_reflects_ready_and_failed_attempts(pool: PgPool) {
     let summary = fetched.clone.expect("failed summary");
     assert_eq!(summary.status, "failed");
     assert_eq!(summary.error_class.as_deref(), Some("auth"));
-    let msg = summary.error_message.as_deref().expect("failed error_message");
+    let msg = summary.error_message.expect("failed error_message");
     // #1323: the stored text never reaches the client; the class summary does.
     assert_eq!(msg, agentforge_api::domain::project_clone::CloneErrorClass::Auth.public_summary());
     // The redacted message must not carry a token.

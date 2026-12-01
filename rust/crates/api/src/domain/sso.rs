@@ -61,6 +61,7 @@ pub enum SsoFailureCode {
 }
 
 impl SsoFailureCode {
+    #[cfg(test)]
     pub const ALL: [Self; 4] = [Self::AccessDenied, Self::InvalidRequest, Self::AccountNotAllowed, Self::Failed];
 
     pub const fn as_str(self) -> &'static str {
