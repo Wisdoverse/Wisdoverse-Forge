@@ -70,14 +70,25 @@ async fn inventory_probe_distinguishes_method_sets_path_templates_and_fallbacks(
 #[sqlx::test(migrations = "../db/migrations")]
 async fn production_http_route_inventory(pool: PgPool) {
     let mut state = app_state_with_mock_provider(pool, "mock", "unused").await;
-    let base = inventory_router(create_router(state.clone()));
-    assert_eq!(probe(&base, "/mcp").await, None, "MCP must be opt-in");
+    let mut expected = BTreeMap::new();
+    for line in GOLDEN.lines() {
+        let (template, methods) = line.split_once(' ').expect("template followed by comma-separated methods");
+        let methods: BTreeSet<_> = methods.split(',').map(str::to_owned).collect();
+        assert!(expected.insert(template, methods).is_none(), "duplicate route template {template}");
+    }
 
     state.mcp_internal_token = Some("inventory-test-token".to_owned());
     state.mcp_tools = Some(Arc::new(UnusedMcpTools));
-    let app = inventory_router(create_router(state.clone()));
+    let with_mcp = inventory_router(create_router(state.clone()));
+    let candidates = route_literal_candidates();
+    assert_matches_inventory(&with_mcp, &expected, &candidates).await;
 
-    assert_matches_inventory(&app).await;
+    state.mcp_internal_token = None;
+    state.mcp_tools = None;
+    let base = inventory_router(create_router(state.clone()));
+    expected.remove("/mcp").expect("inventory must include the optional MCP route");
+    assert_eq!(probe(&base, "/mcp").await, None, "MCP must be opt-in");
+    assert_matches_inventory(&base, &expected, &candidates).await;
 
     let mut config = test_app_config("postgres://localhost/agentforge_test");
     config.static_dir = Some(env!("CARGO_MANIFEST_DIR").to_owned());
@@ -86,21 +97,18 @@ async fn production_http_route_inventory(pool: PgPool) {
     assert_eq!(probe(&with_spa, "/route-inventory-unregistered").await, None);
 }
 
-async fn assert_matches_inventory(app: &Router) {
-    let mut expected = BTreeMap::new();
-    for line in GOLDEN.lines() {
-        let (template, methods) = line.split_once(' ').expect("template followed by comma-separated methods");
-        let methods: BTreeSet<_> = methods.split(',').map(str::to_owned).collect();
-        assert!(expected.insert(template, methods).is_none(), "duplicate route template {template}");
-    }
-
-    for (template, methods) in &expected {
+async fn assert_matches_inventory(
+    app: &Router,
+    expected: &BTreeMap<&str, BTreeSet<String>>,
+    candidates: &BTreeSet<String>,
+) {
+    for (template, methods) in expected {
         let matched = probe(app, template).await.unwrap_or_else(|| panic!("registered route missing: {template}"));
         assert_eq!(&matched.0, template, "route template changed for {template}");
         assert_eq!(&matched.1, methods, "allowed methods changed for {template}");
     }
-    for candidate in route_literal_candidates() {
-        if let Some((template, _)) = probe(app, &candidate).await {
+    for candidate in candidates {
+        if let Some((template, _)) = probe(app, candidate).await {
             assert!(expected.contains_key(template.as_str()), "registered route absent from inventory: {template}");
         }
     }

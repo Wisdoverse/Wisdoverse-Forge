@@ -67,7 +67,7 @@ Paths are relative to the repository root. Vocabulary follows the [glossary](glo
 
 The route inventory includes implicit HEAD support on GET routes and the optional MCP mount.
 An `INVENTORY` request reads Axum's matched template and allowed methods without calling route handlers.
-The SPA fallback does not appear in the inventory.
+Both the default router and the router with MCP enabled must match the inventory. Only the latter mounts `/mcp`. The SPA fallback does not appear in the inventory.
 The test also probes source path literals under the current mount prefixes.
 Dynamic paths and new mount prefixes can require a new probe.
 The production-router test requires the repository's PostgreSQL test database.
