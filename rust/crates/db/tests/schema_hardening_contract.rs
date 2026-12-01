@@ -15,7 +15,7 @@
 //! cargo test -p agentforge-db --test schema_hardening_contract
 //! ```
 
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 /// Postgres SQLSTATE for `check_violation`.
@@ -27,6 +27,16 @@ async fn constraint_exists(pool: &PgPool, name: &str) -> bool {
         .fetch_one(pool)
         .await
         .expect("query pg_constraint")
+}
+
+async fn unvalidated_constraints(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT (pg_identify_object('pg_constraint'::regclass, oid, 0)).identity
+         FROM pg_constraint WHERE NOT convalidated ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("list unvalidated constraints")
 }
 
 async fn index_exists(pool: &PgPool, name: &str) -> bool {
@@ -119,15 +129,17 @@ async fn hardening_constraints_and_indexes_present(pool: PgPool) {
         "outbox aggregate_type partial index must exist"
     );
 
-    // The FK constraints must actually be VALIDATED (convalidated), not left
-    // NOT VALID — otherwise existing/future drift is not enforced on read paths.
-    let validated: bool = sqlx::query(
-        "SELECT bool_and(convalidated) FROM pg_constraint
-         WHERE conname IN ('enrollment_idempotency_org_id_fkey','enrollment_idempotency_user_id_fkey','agent_join_codes_organization_id_fkey')",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("query convalidated")
-    .get(0);
-    assert!(validated, "all F049 FKs must be VALIDATEd");
+    // The fresh-schema allowlist is empty. Include constraints on domains and on every schema.
+    assert_eq!(unvalidated_constraints(&pool).await, Vec::<String>::new());
+
+    sqlx::query("ALTER TABLE organizations ADD CONSTRAINT catalog_validation_probe CHECK (id IS NOT NULL) NOT VALID")
+        .execute(&pool)
+        .await
+        .expect("add unvalidated fixture");
+    assert_eq!(unvalidated_constraints(&pool).await, ["catalog_validation_probe on public.organizations"]);
+    sqlx::query("ALTER TABLE organizations VALIDATE CONSTRAINT catalog_validation_probe")
+        .execute(&pool)
+        .await
+        .expect("validate fixture");
+    assert!(unvalidated_constraints(&pool).await.is_empty());
 }
