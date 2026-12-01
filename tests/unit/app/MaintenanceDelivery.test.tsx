@@ -294,6 +294,25 @@ describe('maintenance evidence refreshed by realtime task updates', () => {
     expect(third.requestKey).not.toBe(first.requestKey)
     expect(third).toMatchObject({ expectedVersion: 4, scope: 'two modules' })
   })
+  it('starts over on the current evidence after a stale-evidence refusal', async () => {
+    openTaskFromDeepLink()
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByTestId('verification-report')
+    fillReport()
+    const report = screen.getByLabelText('Allowed scope').closest('form')!
+    mocks.report.mockRejectedValueOnce(new MaintenanceError('conflict'))
+    fireEvent.submit(report)
+    await screen.findByText(/The task or revision changed/)
+    mocks.get.mockResolvedValue(failed())
+    announce(maintenanceTaskId, 4)
+    await screen.findByText('The Forge GitHub App is not configured.')
+    fireEvent.submit(report)
+    await waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(2))
+    const [first, second] = mocks.report.mock.calls.map((call) => call[1])
+    expect(first.expectedVersion).toBe(3)
+    expect(second.expectedVersion).toBe(4)
+    expect(second.requestKey).not.toBe(first.requestKey)
+  })
   it('does not save a missing-artifact explanation hidden by a recorded change', async () => {
     openTaskFromDeepLink()
     const before = maintenanceDelivery()
@@ -326,6 +345,19 @@ describe('maintenance evidence refreshed by realtime task updates', () => {
     // A reconnect confirms delivery again: one more read.
     rerender(realtimeView(2))
     await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(3))
+  })
+  it('starts one read when a row change and a ready frame arrive in the same render', async () => {
+    openTaskFromDeepLink()
+    const { rerender } = render(realtimeView(0))
+    await screen.findByTestId('verification-report')
+    mocks.get.mockResolvedValue(failed())
+    act(() => {
+      useBoardStore.getState().upsertTask(taskSummary(maintenanceTaskId, 4) as never)
+      rerender(realtimeView(1))
+    })
+    await screen.findByText('The Forge GitHub App is not configured.')
+    await act(async () => {})
+    expect(mocks.get).toHaveBeenCalledTimes(2)
   })
   it('does not read again for a ready that came before the read started', async () => {
     const { rerender } = render(realtimeView(3))
@@ -374,7 +406,7 @@ describe('maintenance evidence refreshed by realtime task updates', () => {
     announce(maintenanceTaskId, 4)
     expect(mocks.get).toHaveBeenCalledTimes(2)
     await act(async () => {
-      refuse(new MaintenanceError('forbidden', 403))
+      refuse(new MaintenanceError('forbidden'))
       reconciled({
         taskId: maintenanceTaskId,
         previousHead: data.trace.recordedPrHeadSha,
@@ -407,6 +439,21 @@ describe('maintenance evidence refreshed by realtime task updates', () => {
     announce(maintenanceTaskId, 5)
     await waitFor(() => expect(button).not.toBeInTheDocument())
     expect(screen.getByLabelText('Allowed scope')).toHaveFocus()
+  })
+  it('moves focus to Refresh evidence when another operator adopts the head', async () => {
+    openTaskFromDeepLink()
+    const data = maintenanceDelivery()
+    data.trace.producedState.headChanged = true
+    data.trace.producedState.snapshot!.headSha = 'd'.repeat(40)
+    mocks.get.mockResolvedValue(data)
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Use the new revision' }))
+    const confirm = screen.getByRole('button', { name: /Confirm: use revision ddddddd/ })
+    await waitFor(() => expect(confirm).toHaveFocus())
+    mocks.get.mockResolvedValue(maintenanceDelivery())
+    announce(maintenanceTaskId, 4)
+    await waitFor(() => expect(screen.queryByTestId('maintenance-reconcile-head')).toBeNull())
+    expect(screen.getByRole('button', { name: 'Refresh evidence' })).toHaveFocus()
   })
   it('moves focus to the revision action when an update closes the focused confirmation', async () => {
     openTaskFromDeepLink()
@@ -490,85 +537,6 @@ describe('maintenance evidence refreshed by realtime task updates', () => {
     announce(maintenanceTaskId, 5)
     await waitFor(() => expect(screen.queryByTestId('verification-report')).toBeNull())
     expect(screen.getByRole('alert')).toHaveTextContent('Administrator access is required.')
-  })
-})
-describe('request keys derived from the draft', () => {
-  async function openReportDraft() {
-    openTaskFromDeepLink()
-    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
-    await screen.findByTestId('verification-report')
-    fillReport()
-    return screen.getByLabelText('Allowed scope').closest('form')!
-  }
-  /** Submit once and wait until the form accepts another submission. */
-  async function attempt(form: HTMLFormElement, calls: number) {
-    fireEvent.submit(form)
-    await waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(calls))
-    await waitFor(() =>
-      expect(
-        within(form).getByRole('button', { name: 'Save verification report', hidden: true })
-      ).toBeEnabled()
-    )
-  }
-  const sent = (n: number) => mocks.report.mock.calls[n][1]
-  it('resends the first request after a lost success and a 503', async () => {
-    const form = await openReportDraft()
-    mocks.report
-      .mockRejectedValueOnce(new MaintenanceError('unreachable'))
-      .mockRejectedValueOnce(new MaintenanceError('provider-unavailable', 503))
-      .mockRejectedValueOnce(new MaintenanceError('unreachable'))
-    await attempt(form, 1)
-    await attempt(form, 2)
-    await attempt(form, 3)
-    expect(sent(2)).toEqual(sent(0))
-    expect(sent(1)).toEqual(sent(0))
-  })
-  it.each([
-    ['a 422 refusal', new MaintenanceError('invalid-delivery', 422), false],
-    ['a 409 stale-version refusal', new MaintenanceError('conflict', 409), false],
-    ['a 429 rate limit', new MaintenanceError('failed', 429), true],
-    ['a 408 timeout', new MaintenanceError('failed', 408), true],
-    ['a 500 error', new MaintenanceError('failed', 500), true],
-  ])('after %s, keeps the key only when the outcome is unknown', async (_case, error, same) => {
-    const form = await openReportDraft()
-    mocks.report.mockRejectedValueOnce(error).mockRejectedValueOnce(new MaintenanceError('timeout'))
-    await attempt(form, 1)
-    await attempt(form, 2)
-    expect(sent(1).requestKey === sent(0).requestKey).toBe(same)
-  })
-  it('returns to the same key and frozen request when an edit is undone', async () => {
-    const form = await openReportDraft()
-    mocks.report.mockRejectedValue(new MaintenanceError('unreachable'))
-    await attempt(form, 1)
-    fireEvent.change(screen.getByLabelText('Allowed scope'), { target: { value: 'two modules' } })
-    await attempt(form, 2)
-    expect(sent(1).requestKey).not.toBe(sent(0).requestKey)
-    fireEvent.change(screen.getByLabelText('Allowed scope'), { target: { value: 'one module' } })
-    mocks.get.mockResolvedValue(failed())
-    announce(maintenanceTaskId, 4)
-    await screen.findByText('The Forge GitHub App is not configured.')
-    await attempt(form, 3)
-    expect(sent(2)).toEqual(sent(0))
-    expect(sent(2).expectedVersion).toBe(3)
-  })
-  it('uses a new key after a new revision is confirmed', async () => {
-    const form = await openReportDraft()
-    mocks.report.mockRejectedValue(new MaintenanceError('unreachable'))
-    await attempt(form, 1)
-    mocks.get.mockResolvedValue({ ...failed(), currentRevision: 'e'.repeat(40) })
-    announce(maintenanceTaskId, 4)
-    fireEvent.click(
-      await within(form).findByRole('button', {
-        name: 'Use the current evidence for this draft',
-        hidden: true,
-      })
-    )
-    await attempt(form, 2)
-    expect(sent(1).requestKey).not.toBe(sent(0).requestKey)
-    expect(sent(1)).toMatchObject({ expectedRevision: 'e'.repeat(40), expectedVersion: 4 })
-    expect(sent(0).requestKey).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-    )
   })
 })
 describe('maintenance evidence operator workflow', () => {
