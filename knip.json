@@ -8,8 +8,7 @@
     "tests/**/*.{ts,tsx,mjs}",
     "*.{js,ts}"
   ],
-  "ignoreBinaries": ["protoc", "flock", "shellcheck", "make"],
-  "ignoreDependencies": ["ts-proto", "@bufbuild/protobuf", "@grpc/grpc-js"],
+  "ignoreBinaries": ["flock", "shellcheck", "make", "cargo-machete"],
   "vite": { "config": ["vite.config.ts"] },
   "vitest": { "config": ["tests/vitest.config.ts"] },
   "playwright": { "config": ["tests/e2e/playwright.config.ts"] }

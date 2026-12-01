@@ -82,11 +82,11 @@ rebuilding the whole stack (see `docs/guides/deployment.md`).
 
 Run the union of the checks for every area you touched.
 
-| Change Scope                          | Minimum Validation                                                                                                              |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Documentation only                    | `git diff --check`                                                                                                              |
-| Frontend / shared / scripts           | `npm run lint`, `npm run format:check`, `npm run typecheck`, `npm run test:unit`                                                |
-| Rust code                             | `cd rust && cargo fmt --all --check`, `cd rust && cargo clippy --workspace -- -D warnings`, `cd rust && cargo test --workspace` |
+| Change Scope                  | Minimum Validation                                                                                                              |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Documentation only            | `git diff --check`                                                                                                              |
+| Frontend / shared / scripts   | `npm run lint`, `npm run format:check`, `npm run typecheck`, `npm run test:unit`                                                |
+| Rust code                     | `cd rust && cargo fmt --all --check`, `cd rust && cargo clippy --workspace -- -D warnings`, `cd rust && cargo test --workspace` |
 | Platform protobuf definitions | [Platform gRPC contract test](docs/agents/workflow.md#validation) with `protoc` installed                                       |
 
 If a change spans multiple areas, run the combined matrix before pushing.
@@ -125,7 +125,7 @@ How the unused-code tools behave:
 - `unused:report` exits 0 whatever it finds, but still exits non-zero when knip itself fails (for example a broken `knip.json`).
 - Member findings include the parent name so two enums can have distinct unused members with the same spelling.
 - `--write` only shrinks the baseline: it drops findings knip no longer reports and never adds new ones, so refreshing cannot hide a regression. To accept a new finding, add its line to `knip-baseline.json` by hand in a reviewed PR.
-- `knip.json` cannot hold comments, so its exceptions are explained here. `ignoreDependencies` lists `ts-proto` (run as a protoc plugin by `npm run proto:gen:platform`), and `@bufbuild/protobuf` and `@grpc/grpc-js` (imported by the generated platform client in `shared/generated/platform/`). They belong to that generated client and go away with it in #1407. The generated files themselves stay reported as unused, because nothing imports them. `ignoreBinaries` lists system tools (`protoc`, `flock`, `shellcheck`, `make`) that are not npm packages.
+- The `ignoreBinaries` entries in `knip.json` cover system tools (`flock`, `shellcheck`, `make`, and `cargo-machete`). The Rust dependency report invokes the pinned `cargo-machete` executable separately from npm.
 
 Paste the size ledger from before and after the change into the PR description.
 
