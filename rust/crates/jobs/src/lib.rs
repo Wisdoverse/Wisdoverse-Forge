@@ -76,7 +76,7 @@ pub use orchestration_metrics::{
     collect_control_plane_snapshot,
 };
 pub use orchestration_outbox_publisher::{
-    OrchestrationOutboxPublisher, insert_assignment_outbox_in_tx, relay_next_clone_outbox,
+    OrchestrationOutboxPublisher, commit_assignment_outbox, insert_assignment_outbox_in_tx, relay_next_clone_outbox,
 };
 pub use orchestration_result_consumer::{
     HandleError as OrchestrationResultHandleError, HmacSecretLookup, ORCHESTRATION_RESULTS_DURABLE,

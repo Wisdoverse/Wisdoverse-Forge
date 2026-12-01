@@ -26,6 +26,7 @@ Choose checks from the changed behavior and its dependencies.
 - Install `protoc` before you build or run the platform gRPC contract test.
 - Use `npm run test:unit` or `npm run test:integration` for the relevant Vitest project.
 - Use `npm run test:e2e` for browser journeys affected by the change.
+- Run the protocol and metrics CLI fixtures with `node --test scripts/__tests__/contract-gate-cli.test.mjs`.
 - Report each check's actual result.
 - Identify checks blocked by the environment.
 

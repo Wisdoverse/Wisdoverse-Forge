@@ -33,3 +33,4 @@ reqwest.workspace = true
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }
 async-trait.workspace = true
+proptest.workspace = true
