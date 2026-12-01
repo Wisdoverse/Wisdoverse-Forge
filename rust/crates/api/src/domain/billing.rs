@@ -255,8 +255,9 @@ pub(crate) fn stripe_api_response_body<T: DeserializeOwned>(body: &str) -> AppRe
     serde_json::from_str(body).map_err(|err| BillingStripeGatewayPolicy::api_response_decode_failed(err).into())
 }
 
-pub(crate) fn stripe_api_error_message(body: &str) -> Option<String> {
-    serde_json::from_str::<StripeErrorEnvelope>(body).ok().and_then(|envelope| envelope.error.message)
+/// Stripe's `error.type` and `error.message` from a failed API response body.
+pub(crate) fn stripe_api_error(body: &str) -> StripeErrorBody {
+    serde_json::from_str::<StripeErrorEnvelope>(body).map(|envelope| envelope.error).unwrap_or_default()
 }
 
 pub(crate) fn stripe_event(payload: Value) -> AppResult<StripeEvent> {
@@ -276,9 +277,11 @@ struct StripeErrorEnvelope {
     error: StripeErrorBody,
 }
 
-#[derive(Debug, Deserialize)]
-struct StripeErrorBody {
-    message: Option<String>,
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct StripeErrorBody {
+    #[serde(rename = "type")]
+    pub(crate) error_type: Option<String>,
+    pub(crate) message: Option<String>,
 }
 
 /// Billing repository lookup and conflict policy.
@@ -359,6 +362,12 @@ impl BillingPlanPolicy {
     }
 }
 
+/// One line of printable text, bounded, for a provider message shown as-is.
+fn plain_text(message: &str) -> String {
+    let flat: String = message.chars().map(|c| if c.is_control() { ' ' } else { c }).take(300).collect();
+    flat.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Stripe gateway and webhook error policy.
 pub(crate) struct BillingStripeGatewayPolicy;
 
@@ -386,21 +395,24 @@ impl BillingStripeGatewayPolicy {
         ErrorKind::Unavailable("failed to decode Stripe API response; try again in a few minutes".to_string())
     }
 
-    /// `message` is Stripe's own error text: logged, not returned.
-    pub(crate) fn api_error_from_status(status: u16, message: String) -> ErrorKind {
-        log_dependency_failure("stripe", &format!("HTTP {status}"), message);
+    /// `message` is Stripe's own error text: logged, and returned only for
+    /// `card_error`, which Stripe documents as safe to show the customer.
+    pub(crate) fn api_error_from_status(status: u16, error_type: Option<&str>, message: String) -> ErrorKind {
+        let card_message = (error_type == Some("card_error")).then(|| plain_text(&message)).filter(|m| !m.is_empty());
+        log_dependency_failure("stripe", &format!("HTTP {status} {}", error_type.unwrap_or("unknown")), message);
+        let public = |fixed: &str| card_message.clone().unwrap_or_else(|| fixed.to_string());
         match status {
-            400 => ErrorKind::Validation(
-                "Stripe rejected the billing request; check the plan and payment details, then try again".to_string(),
-            ),
+            400 => ErrorKind::Validation(public(
+                "Stripe rejected the billing request; check the plan and payment details, then try again",
+            )),
             401 | 403 => ErrorKind::Unavailable("Stripe credentials rejected".to_string()),
-            409 => ErrorKind::Conflict(
-                "Stripe reported a conflicting billing change; refresh the billing page, then try again".to_string(),
-            ),
+            409 => ErrorKind::Conflict(public(
+                "Stripe reported a conflicting billing change; refresh the billing page, then try again",
+            )),
             429 | 500 | 502 | 503 | 504 => {
-                ErrorKind::Unavailable("Stripe API unavailable; try again in a few minutes".to_string())
+                ErrorKind::Unavailable(public("Stripe API unavailable; try again in a few minutes"))
             }
-            _ => ErrorKind::Unavailable(format!("Stripe API returned HTTP {status}")),
+            _ => ErrorKind::Unavailable(public(&format!("Stripe API returned HTTP {status}"))),
         }
     }
 
@@ -727,19 +739,19 @@ mod tests {
         assert!(format!("{}", BillingStripeGatewayPolicy::invalid_invoice_object("bad")).contains("invoice object"));
 
         assert!(matches!(
-            BillingStripeGatewayPolicy::api_error_from_status(400, "bad".into()),
+            BillingStripeGatewayPolicy::api_error_from_status(400, None, "bad".into()),
             ErrorKind::Validation(_)
         ));
         assert!(matches!(
-            BillingStripeGatewayPolicy::api_error_from_status(403, "nope".into()),
+            BillingStripeGatewayPolicy::api_error_from_status(403, None, "nope".into()),
             ErrorKind::Unavailable(_)
         ));
         assert!(matches!(
-            BillingStripeGatewayPolicy::api_error_from_status(409, "conflict".into()),
+            BillingStripeGatewayPolicy::api_error_from_status(409, None, "conflict".into()),
             ErrorKind::Conflict(_)
         ));
         assert!(
-            format!("{}", BillingStripeGatewayPolicy::api_error_from_status(503, "down".into()))
+            format!("{}", BillingStripeGatewayPolicy::api_error_from_status(503, None, "down".into()))
                 .contains("unavailable")
         );
     }
@@ -754,9 +766,13 @@ mod tests {
             ("request", |e| BillingStripeGatewayPolicy::api_request_failed(e)),
             ("read", |e| BillingStripeGatewayPolicy::api_response_read_failed(e)),
             ("decode", |e| BillingStripeGatewayPolicy::api_response_decode_failed(e)),
-            ("status 400", |e| BillingStripeGatewayPolicy::api_error_from_status(400, e.to_string())),
-            ("status 409", |e| BillingStripeGatewayPolicy::api_error_from_status(409, e.to_string())),
-            ("status 503", |e| BillingStripeGatewayPolicy::api_error_from_status(503, e.to_string())),
+            ("status 400", |e| {
+                BillingStripeGatewayPolicy::api_error_from_status(400, Some("api_error"), e.to_string())
+            }),
+            ("status 409", |e| {
+                BillingStripeGatewayPolicy::api_error_from_status(409, Some("api_error"), e.to_string())
+            }),
+            ("status 503", |e| BillingStripeGatewayPolicy::api_error_from_status(503, None, e.to_string())),
         ];
         for (label, helper) in cases {
             let kind = helper(&stripe_error);
@@ -784,11 +800,39 @@ mod tests {
             format!("{}", stripe_api_response_body::<TestStripeResponse>("not-json").unwrap_err().kind)
                 .contains("failed to decode Stripe API response")
         );
-        assert_eq!(
-            stripe_api_error_message(r#"{"error":{"message":"card declined"}}"#).as_deref(),
-            Some("card declined")
+        let card = stripe_api_error(r#"{"error":{"type":"card_error","message":"card declined"}}"#);
+        assert_eq!(card.error_type.as_deref(), Some("card_error"));
+        assert_eq!(card.message.as_deref(), Some("card declined"));
+        let unparsed = stripe_api_error("not-json");
+        assert!(unparsed.error_type.is_none() && unparsed.message.is_none());
+    }
+
+    #[test]
+    fn stripe_card_error_text_passes_through_and_other_types_stay_hidden() {
+        let card = BillingStripeGatewayPolicy::api_error_from_status(
+            402,
+            Some("card_error"),
+            "Your card was declined.\n".to_string(),
         );
-        assert_eq!(stripe_api_error_message("not-json"), None);
+        assert!(matches!(card, ErrorKind::Unavailable(_)), "402 keeps its existing status mapping");
+        assert_eq!(AppError::from(card).to_string(), "service unavailable: Your card was declined.");
+
+        let card_400 =
+            BillingStripeGatewayPolicy::api_error_from_status(400, Some("card_error"), "Your card has expired.".into());
+        assert!(matches!(card_400, ErrorKind::Validation(ref m) if m == "Your card has expired."));
+
+        let marker = uuid::Uuid::new_v4().simple().to_string();
+        for status in [400, 402, 409, 503] {
+            let hidden = BillingStripeGatewayPolicy::api_error_from_status(
+                status,
+                Some("api_error"),
+                format!("No such price: price_{marker}"),
+            );
+            assert!(
+                !AppError::from(hidden).to_string().contains(&marker),
+                "an api_error message must stay hidden (marker) at every status"
+            );
+        }
     }
 
     #[test]

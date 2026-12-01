@@ -14,9 +14,9 @@ use sha2::Sha256;
 use uuid::Uuid;
 
 use crate::domain::billing::{
-    BillingStripeGatewayPolicy, StripeEvent, StripeInvoiceSnapshot, StripeSubscriptionSnapshot,
-    stripe_api_error_message, stripe_api_response_body, stripe_invoice_object_from_value,
-    stripe_subscription_object_from_value, stripe_webhook_event,
+    BillingStripeGatewayPolicy, StripeEvent, StripeInvoiceSnapshot, StripeSubscriptionSnapshot, stripe_api_error,
+    stripe_api_response_body, stripe_invoice_object_from_value, stripe_subscription_object_from_value,
+    stripe_webhook_event,
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -309,8 +309,14 @@ async fn parse_stripe_response<T: DeserializeOwned>(response: reqwest::Response)
     let body = response.text().await.map_err(BillingStripeGatewayPolicy::api_response_read_failed)?;
 
     if !status.is_success() {
-        let message = stripe_api_error_message(&body).unwrap_or_else(|| format!("Stripe API returned {status}"));
-        return Err(BillingStripeGatewayPolicy::api_error_from_status(status.as_u16(), message).into());
+        let error = stripe_api_error(&body);
+        let message = error.message.unwrap_or_else(|| format!("Stripe API returned {status}"));
+        return Err(BillingStripeGatewayPolicy::api_error_from_status(
+            status.as_u16(),
+            error.error_type.as_deref(),
+            message,
+        )
+        .into());
     }
 
     stripe_api_response_body(&body)
