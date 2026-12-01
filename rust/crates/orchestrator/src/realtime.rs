@@ -793,7 +793,10 @@ mod tests {
 
     impl Logs {
         /// Capture this thread's logs (current-thread runtime: the NATS client's tasks log here too).
-        fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+        fn capture() -> (Self, (tracing::subscriber::DefaultGuard, tracing::Dispatch)) {
+            // With one registered dispatch, tracing-core can cache disabled interest
+            // when a subscriberless thread reaches a cold callsite first.
+            let inactive_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
             let logs = Self::default();
             let writer = logs.clone();
             let subscriber = tracing_subscriber::fmt()
@@ -801,7 +804,7 @@ mod tests {
                 .with_writer(move || writer.clone())
                 .with_ansi(false)
                 .finish();
-            (logs, tracing::subscriber::set_default(subscriber))
+            (logs, (tracing::subscriber::set_default(subscriber), inactive_dispatch))
         }
 
         fn text(&self) -> String {
@@ -811,6 +814,21 @@ mod tests {
         fn count(&self, needle: &str) -> usize {
             self.text().matches(needle).count()
         }
+    }
+
+    #[test]
+    fn relay_log_capture_keeps_cold_callsites_enabled() {
+        fn emit() {
+            tracing::info!("cold relay capture probe");
+        }
+
+        let (logs, _guard) = Logs::capture();
+        std::thread::spawn(|| tracing::dispatcher::with_default(&tracing::Dispatch::none(), emit))
+            .join()
+            .expect("join subscriberless emitter");
+        emit();
+
+        assert_eq!(logs.count("cold relay capture probe"), 1);
     }
 
     /// Wait until exactly these state-change lines were written.
