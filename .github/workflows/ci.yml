@@ -60,6 +60,8 @@ jobs:
         run: node --test scripts/__tests__/release-signing-ref.test.mjs
       - name: Metrics contract checks
         run: node --test scripts/__tests__/check-metrics-contract.test.mjs
+      - name: API latency measurement tests
+        run: node --test scripts/__tests__/measure-api-latency.test.mjs
       - name: Install pinned protoc
         # Must match the `protoc` version in the shared/generated/platform/*.ts headers.
         env:
