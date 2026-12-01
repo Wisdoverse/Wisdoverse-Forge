@@ -77,6 +77,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prop_parsing_bounds_sse_frame_partition_and_size() {
+        let fixtures: &[(&str, &[&str])] =
+            &[("data:x\n\n:\n\n", &["x"]), ("data:é\r\n\r\n", &["é"]), ("data:x\r\n\n", &["x"]), ("data:x\r\n", &[])];
+        for &(wire, expected) in fixtures {
+            let bytes = wire.as_bytes();
+            // The mask selects cuts from all gaps between consecutive bytes.
+            for cuts in 0..1usize << (bytes.len() - 1) {
+                let mut chunks = Vec::new();
+                let mut start = 0;
+                for end in 1..bytes.len() {
+                    if cuts & (1 << (end - 1)) != 0 {
+                        chunks.push(bytes[start..end].to_vec());
+                        start = end;
+                    }
+                }
+                chunks.push(bytes[start..].to_vec());
+                let payloads: Vec<_> = sse_data_payloads(mk_stream(chunks)).map(|item| item.unwrap()).collect().await;
+                assert_eq!(payloads, expected, "wire {wire:?}, cuts {cuts:#b}");
+            }
+        }
+
+        // Count normalized frame bytes, including the two LF terminator bytes.
+        const LIMIT: usize = 4 * 1024 * 1024;
+        for size in [LIMIT - 1, LIMIT, LIMIT + 1] {
+            for terminator in ["", "\n\n", "\r\n\r\n"] {
+                let terminator_bytes = if terminator.is_empty() { 0 } else { 2 };
+                let payload_len = size - b"data:".len() - terminator_bytes;
+                let mut frame = b"data:".to_vec();
+                frame.resize(b"data:".len() + payload_len, b'x');
+                frame.extend_from_slice(terminator.as_bytes());
+                let last_byte = frame.split_off(frame.len() - 1);
+                let mut chunks = vec![b"data:before\n\n".to_vec(), frame, last_byte];
+                if !terminator.is_empty() {
+                    chunks.push(b"data:after\n\n".to_vec());
+                }
+                let results = sse_data_payloads(mk_stream(chunks));
+                futures::pin_mut!(results);
+                let case = format!("normalized size {size}, terminator {terminator:?}");
+                assert_eq!(results.next().await.unwrap().unwrap(), "before", "{case}");
+                match (size > LIMIT, terminator.is_empty()) {
+                    (true, _) => assert!(matches!(results.next().await, Some(Err(LlmError::Parse(_)))), "{case}"),
+                    (false, true) => {}
+                    (false, false) => {
+                        let payload = results.next().await.unwrap().unwrap();
+                        assert_eq!(payload.len(), payload_len, "{case}");
+                        assert!(payload.bytes().all(|byte| byte == b'x'), "{case}");
+                        assert_eq!(results.next().await.unwrap().unwrap(), "after", "{case}");
+                    }
+                }
+                assert!(results.next().await.is_none(), "{case}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn parses_single_frame() {
         let chunks = vec![b"data: {\"a\":1}\n\n".to_vec()];
         let payloads: Vec<_> = sse_data_payloads(mk_stream(chunks)).map(|r| r.unwrap()).collect().await;
