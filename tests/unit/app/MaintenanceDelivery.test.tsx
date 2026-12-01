@@ -117,6 +117,23 @@ function failed(data = maintenanceDelivery()): MaintenanceDelivery {
     },
   }
 }
+function realtimeView(
+  recoveryVersion: number,
+  status: 'connecting' | 'connected' | 'disconnected' = 'connected'
+) {
+  return (
+    <WebSocketContext.Provider
+      value={{
+        status,
+        delivery: { paused: false, recoveryVersion },
+        send: vi.fn(),
+        subscribe: vi.fn(),
+      }}
+    >
+      <MaintenanceDeliveryPanel taskId={maintenanceTaskId} />
+    </WebSocketContext.Provider>
+  )
+}
 describe('maintenance evidence refreshed by realtime task updates', () => {
   it('shows a newly recorded failure on a task update for this task and keeps typed drafts', async () => {
     openTaskFromDeepLink()
@@ -219,24 +236,71 @@ describe('maintenance evidence refreshed by realtime task updates', () => {
     expect(mocks.reconcile).not.toHaveBeenCalled()
   })
   it('reloads after realtime delivery recovers', async () => {
-    const view = (recoveryVersion: number) => (
-      <WebSocketContext.Provider
-        value={{
-          status: 'connected',
-          delivery: { paused: false, recoveryVersion },
-          send: vi.fn(),
-          subscribe: vi.fn(),
-        }}
-      >
-        <MaintenanceDeliveryPanel taskId={maintenanceTaskId} />
-      </WebSocketContext.Provider>
-    )
-    const { rerender } = render(view(2))
+    const { rerender } = render(realtimeView(2))
     await screen.findByTestId('verification-report')
     mocks.get.mockResolvedValue(failed())
-    rerender(view(3))
+    rerender(realtimeView(3))
     await screen.findByText('The Forge GitHub App is not configured.')
     expect(mocks.get).toHaveBeenCalledTimes(2)
+  })
+  it('reads once more when realtime delivery first becomes live after the first read', async () => {
+    const { rerender } = render(realtimeView(0, 'connecting'))
+    await screen.findByTestId('verification-report')
+    mocks.get.mockResolvedValue(failed())
+    rerender(realtimeView(0, 'connected'))
+    await screen.findByText('The Forge GitHub App is not configured.')
+    rerender(realtimeView(0, 'disconnected'))
+    rerender(realtimeView(0, 'connected'))
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+  })
+  it('coalesces updates during a slow read into exactly one more read', async () => {
+    openTaskFromDeepLink()
+    let finish!: (data: MaintenanceDelivery) => void
+    mocks.get.mockReturnValueOnce(
+      new Promise<MaintenanceDelivery>((done) => {
+        finish = done
+      })
+    )
+    mocks.get.mockResolvedValue(failed())
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1))
+    const slow = mocks.get.mock.calls[0][1] as AbortSignal
+    for (const rowVersion of [4, 5, 6, 7, 8]) announce(maintenanceTaskId, rowVersion)
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+    expect(slow.aborted).toBe(false)
+
+    await act(async () => finish(maintenanceDelivery()))
+    expect(await screen.findByText('The Forge GitHub App is not configured.')).toBeInTheDocument()
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+  })
+  it('clears the evidence and the reconcile notice when a background read is refused', async () => {
+    openTaskFromDeepLink()
+    const data = maintenanceDelivery()
+    data.trace.producedState.headChanged = true
+    data.trace.producedState.snapshot!.headSha = 'd'.repeat(40)
+    mocks.get.mockResolvedValue(data)
+    mocks.reconcile.mockResolvedValue({
+      taskId: maintenanceTaskId,
+      previousHead: data.trace.recordedPrHeadSha,
+      currentHead: 'd'.repeat(40),
+      changed: true,
+      sensitive: true,
+      reviewStatus: 'sensitive_blocked',
+    })
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Use the new revision' }))
+    fireEvent.click(screen.getByRole('button', { name: /Confirm: use revision/ }))
+    const notice = await screen.findByText(/finishing in Forge is disabled/)
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2))
+    await screen.findByText('Current GitHub observation')
+
+    mocks.get.mockRejectedValueOnce(new MaintenanceError('forbidden'))
+    announce(maintenanceTaskId, 4)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Administrator access is required.')
+    expect(notice).not.toBeInTheDocument()
+    expect(screen.queryByText(/finishing in Forge is disabled/)).toBeNull()
+    expect(screen.queryByText('Current GitHub observation')).toBeNull()
+    expect(screen.queryByTestId('verification-report')).toBeNull()
   })
   it('keeps evidence on a transient reload failure and clears it when access is refused', async () => {
     openTaskFromDeepLink()
