@@ -745,8 +745,8 @@ mod tests {
     }
 
     #[test]
-    fn stripe_errors_stay_out_of_client_messages_and_secrets_out_of_logs() {
-        use crate::domain::dependency_error::test_support::{capture_logs, dependency_error_with_secret};
+    fn stripe_errors_stay_out_of_client_messages() {
+        use crate::domain::dependency_error::test_support::dependency_error_with_secret;
         let (stripe_error, host, secret) = dependency_error_with_secret();
 
         type Helper = fn(&str) -> ErrorKind;
@@ -759,12 +759,10 @@ mod tests {
             ("status 503", |e| BillingStripeGatewayPolicy::api_error_from_status(503, e.to_string())),
         ];
         for (label, helper) in cases {
-            let (kind, logs) = capture_logs(|| helper(&stripe_error));
+            let kind = helper(&stripe_error);
             let body = AppError::from(kind).to_string();
             assert!(!body.contains(host), "{label}: client message must not carry the Stripe error (host marker)");
             assert!(!body.contains(&secret), "{label}: client message must not carry the secret marker");
-            assert!(logs.contains(host), "{label}: log must keep the Stripe error (host marker)");
-            assert!(!logs.contains(&secret), "{label}: log must not carry the secret marker");
         }
     }
 

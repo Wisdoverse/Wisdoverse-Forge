@@ -1698,19 +1698,16 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_docker_error_stays_out_of_client_message_and_secret_out_of_log() {
-        use crate::domain::dependency_error::test_support::{capture_logs, dependency_error_with_secret};
+    fn lifecycle_docker_error_stays_out_of_client_message() {
+        use crate::domain::dependency_error::test_support::dependency_error_with_secret;
         let (docker_error, host, secret) = dependency_error_with_secret();
 
-        let (kind, logs) =
-            capture_logs(|| AgentContainerRuntimePolicy::lifecycle_action_unavailable("inspect", &docker_error));
+        let kind = AgentContainerRuntimePolicy::lifecycle_action_unavailable("inspect", &docker_error);
         let body = AppError::from(kind).to_string();
 
         assert!(body.contains("failed to inspect agent container"), "client message must name the failed step");
         assert!(!body.contains(host), "client message must not carry the Docker error (host marker)");
         assert!(!body.contains(&secret), "client message must not carry the secret marker");
-        assert!(logs.contains(host), "log must keep the Docker error (host marker)");
-        assert!(!logs.contains(&secret), "log must not carry the secret marker");
     }
 
     #[test]

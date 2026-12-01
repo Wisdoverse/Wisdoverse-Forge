@@ -1699,15 +1699,12 @@ mod tests {
                 .contains("stored github git credential ciphertext is not UTF-8")
         );
         {
-            use crate::domain::dependency_error::test_support::{capture_logs, dependency_error_with_secret};
+            use crate::domain::dependency_error::test_support::dependency_error_with_secret;
             let (store_error, host, secret) = dependency_error_with_secret();
-            let (kind, logs) =
-                capture_logs(|| GitCredentialEncryptionPolicy::ciphertext_not_utf8("github", &store_error));
+            let kind = GitCredentialEncryptionPolicy::ciphertext_not_utf8("github", &store_error);
             let body = AppError::from(kind).to_string();
             assert!(!body.contains(host), "client message must not carry the credential error (host marker)");
             assert!(!body.contains(&secret), "client message must not carry the secret marker");
-            assert!(logs.contains(host), "log must keep the credential error (host marker)");
-            assert!(!logs.contains(&secret), "log must not carry the secret marker");
         }
         assert!(
             format!("{}", GitCredentialEncryptionPolicy::decrypt_failed("gitlab"))

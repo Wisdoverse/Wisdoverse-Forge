@@ -1501,7 +1501,7 @@ async fn poisoned_payload_org_mismatch_does_not_read_across_orgs(pool: PgPool) {
 async fn runtime_error_detail_never_reaches_the_clone_summary(pool: PgPool) {
     let seed = seed(&pool).await;
     let project_id = create_cloned_project(&pool, &seed, "LeakyDocker", REPO_URL).await;
-    let host_path = format!("/srv/forge-host-{}/projects", Uuid::new_v4().simple());
+    let host_path = "/srv/forge-host-1323/org-data/projects".to_string();
     let token = Uuid::new_v4().simple().to_string();
     let runner = Arc::new(LeakyErrRunner { host_path: host_path.clone(), token: token.clone() });
 
