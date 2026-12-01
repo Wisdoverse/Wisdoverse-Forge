@@ -16,8 +16,7 @@
 //! The DB-touching wrapper (`SelfFixService::open_pr`) is exercised at the route
 //! milestone; here we cover the trust-boundary-critical git half end-to-end.
 //!
-//! Gated on `SELF_FIX_IT=1` (and `git` present) so it does not run in the
-//! default `cargo test` pass.
+//! Git on PATH is required for these local-origin tests.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -45,14 +44,6 @@ static SELF_FIX_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new
 /// Acquire the env-serialization lock for the duration of a test body.
 async fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
     SELF_FIX_ENV_LOCK.lock().await
-}
-
-fn it_enabled() -> bool {
-    std::env::var("SELF_FIX_IT").as_deref() == Ok("1")
-}
-
-fn git_available() -> bool {
-    Command::new("git").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
 }
 
 /// Self-cleaning temp dir under the system temp dir.
@@ -211,14 +202,6 @@ impl GitProvider for FakeGitProvider {
 
 #[tokio::test]
 async fn happy_path_pushes_rebuilt_branch_and_selects_in_review() {
-    if !it_enabled() {
-        eprintln!("SKIP happy_path_pushes_rebuilt_branch_and_selects_in_review: set SELF_FIX_IT=1 to run");
-        return;
-    }
-    if !git_available() {
-        eprintln!("SKIP: git not available");
-        return;
-    }
     // Serialize against sibling tests: `SELF_FIX_WORK_DIR` is process-global.
     let _env = env_lock().await;
 
@@ -285,9 +268,6 @@ async fn happy_path_pushes_rebuilt_branch_and_selects_in_review() {
 /// even if origin's HEAD points elsewhere before the clone starts.
 #[tokio::test]
 async fn non_main_default_branch_is_cloned_and_used_as_pr_base() {
-    if !it_enabled() || !git_available() {
-        return;
-    }
     let _env = env_lock().await;
     let root = TempRoot::new();
     let (origin, base_sha) = setup_origin_branch(&root, "release/stable");
@@ -323,9 +303,6 @@ async fn non_main_default_branch_is_cloned_and_used_as_pr_base() {
 
 #[tokio::test]
 async fn missing_write_permission_stops_before_clone_or_push() {
-    if !it_enabled() || !git_available() {
-        return;
-    }
     let _env = env_lock().await;
     let root = TempRoot::new();
     let (origin, base_sha) = setup_origin(&root);
@@ -354,14 +331,6 @@ async fn missing_write_permission_stops_before_clone_or_push() {
 
 #[tokio::test]
 async fn sensitive_change_selects_sensitive_blocked() {
-    if !it_enabled() {
-        eprintln!("SKIP sensitive_change_selects_sensitive_blocked: set SELF_FIX_IT=1 to run");
-        return;
-    }
-    if !git_available() {
-        eprintln!("SKIP: git not available");
-        return;
-    }
     // Serialize against sibling tests: `SELF_FIX_WORK_DIR` is process-global.
     let _env = env_lock().await;
 
@@ -409,14 +378,6 @@ async fn sensitive_change_selects_sensitive_blocked() {
 
 #[tokio::test]
 async fn empty_change_fails_visibly_and_pushes_nothing() {
-    if !it_enabled() {
-        eprintln!("SKIP empty_change_fails_visibly_and_pushes_nothing: set SELF_FIX_IT=1 to run");
-        return;
-    }
-    if !git_available() {
-        eprintln!("SKIP: git not available");
-        return;
-    }
     // Serialize against sibling tests: `SELF_FIX_WORK_DIR` is process-global.
     let _env = env_lock().await;
 
@@ -477,14 +438,6 @@ async fn empty_change_fails_visibly_and_pushes_nothing() {
 /// With `--force` it succeeds. This test verifies the fix.
 #[tokio::test]
 async fn retry_with_different_commit_succeeds_via_force_push() {
-    if !it_enabled() {
-        eprintln!("SKIP retry_with_different_commit_succeeds_via_force_push: set SELF_FIX_IT=1 to run");
-        return;
-    }
-    if !git_available() {
-        eprintln!("SKIP: git not available");
-        return;
-    }
     // Serialize against sibling tests: `SELF_FIX_WORK_DIR` is process-global.
     let _env = env_lock().await;
 

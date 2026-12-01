@@ -3,16 +3,15 @@
 //! Simulates the sidecar side by publishing a signed `TaskResult` envelope on
 //! `orchestration.result.<agent_id>` and asserts the backend consumer decodes
 //! it, resolves the participant, and hands the outcome to the `TaskWriter`.
-//! Skips gracefully when no local NATS server is reachable so CI without
-//! infrastructure still passes (matches the pattern used by `event_consumer`).
+//! Requires a disposable JetStream broker at `NATS_TEST_URL`.
 
-use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::PathBuf;
+#[path = "../../../tests/support/nats.rs"]
+mod nats_support;
+
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agentforge_infra::nats::connect_nats;
 use anyhow::Result;
 use async_nats::jetstream::{self, stream};
 use async_trait::async_trait;
@@ -84,78 +83,6 @@ impl DeadEventRecorder for CapturingRecorder {
     }
 }
 
-/// Attempt to connect to a local NATS server. Returns `None` when the server
-/// is unavailable or the configured auth is wrong so the test can skip rather
-/// than fail — the CI matrix runs with and without NATS, and developers should
-/// get a passing test suite on a clean checkout.
-async fn try_connect() -> Option<async_nats::Client> {
-    let candidates = nats_candidates();
-    let mut failures = Vec::new();
-    for (label, url) in candidates {
-        match tokio::time::timeout(Duration::from_millis(500), connect_nats(&url)).await {
-            Ok(Ok(client)) => return Some(client),
-            Ok(Err(err)) => failures.push(format!("{label}: {err}")),
-            Err(_) => failures.push(format!("{label}: timeout")),
-        }
-    }
-    if failures.is_empty() {
-        eprintln!("skipping: no NATS connection candidates available");
-    } else {
-        eprintln!("skipping: failed to connect to project NATS ({})", failures.join("; "));
-    }
-    None
-}
-
-fn nats_candidates() -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let docker_env = read_docker_env();
-
-    let mut push = |label: String, url: String| {
-        if seen.insert(url.clone()) {
-            out.push((label, url));
-        }
-    };
-
-    if let Ok(url) = std::env::var("NATS_URL") {
-        push("env:NATS_URL".to_string(), url);
-    }
-    if let Some(url) = docker_env.get("NATS_URL").cloned() {
-        push("docker/.env:NATS_URL".to_string(), url);
-    }
-
-    let port = std::env::var("NATS_PORT")
-        .ok()
-        .or_else(|| docker_env.get("NATS_PORT").cloned())
-        .unwrap_or_else(|| "4222".to_string());
-    if let Some(password) =
-        std::env::var("NATS_BACKEND_PASSWORD").ok().or_else(|| docker_env.get("NATS_BACKEND_PASSWORD").cloned())
-    {
-        push("docker/.env backend user".to_string(), format!("nats://backend:{password}@127.0.0.1:{port}"));
-    }
-
-    push("localhost anonymous".to_string(), format!("nats://127.0.0.1:{port}"));
-    out
-}
-
-fn read_docker_env() -> HashMap<String, String> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docker/.env");
-    let Ok(contents) = fs::read_to_string(path) else {
-        return HashMap::new();
-    };
-    contents
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                return None;
-            }
-            let (key, value) = line.split_once('=')?;
-            Some((key.trim().to_string(), value.trim().to_string()))
-        })
-        .collect()
-}
-
 fn contract_result_config() -> OrchestrationResultConsumerConfig {
     let suffix = Uuid::now_v7().simple().to_string();
     let subject_prefix = format!("orchestration.result.contract.{suffix}");
@@ -206,9 +133,7 @@ async fn wait_for_applied(writer: &FakeWriter, expected: usize) -> bool {
 
 #[tokio::test]
 async fn sidecar_to_backend_result_round_trip() {
-    let Some(client) = try_connect().await else {
-        return;
-    };
+    let client = nats_support::connect().await;
     let consumer_config = contract_result_config();
     ensure_results_stream(client.clone(), &consumer_config).await;
 
@@ -280,9 +205,7 @@ async fn sidecar_to_backend_result_round_trip() {
 
 #[tokio::test]
 async fn worker_ignores_results_for_unregistered_agent() {
-    let Some(client) = try_connect().await else {
-        return;
-    };
+    let client = nats_support::connect().await;
     let consumer_config = contract_result_config();
     ensure_results_stream(client.clone(), &consumer_config).await;
 
@@ -339,9 +262,7 @@ async fn forged_result_is_recorded_as_a_dead_event() {
     // recorder wired via the builder, the worker must record exactly one dead
     // event carrying source/reason/subject + a truncated payload excerpt, then
     // still TERM the message (no apply, no crash).
-    let Some(client) = try_connect().await else {
-        return;
-    };
+    let client = nats_support::connect().await;
     let consumer_config = contract_result_config();
     ensure_results_stream(client.clone(), &consumer_config).await;
 
@@ -416,9 +337,7 @@ async fn deduped_success_is_not_recorded_as_a_dead_event() {
     // which the writer surfaces as Ok(()). Here a FakeWriter that returns Ok
     // models that "success / dedup" path: the worker acks and records nothing.
     // (Only the Term/Unauthorized arm records — proven by the forged test.)
-    let Some(client) = try_connect().await else {
-        return;
-    };
+    let client = nats_support::connect().await;
     let consumer_config = contract_result_config();
     ensure_results_stream(client.clone(), &consumer_config).await;
 
@@ -481,9 +400,7 @@ async fn best_effort_record_failure_still_terms_the_message() {
     // apply, no redelivery storm). This recorder observes the call but returns
     // () like a swallowed failure would; the worker must proceed exactly as if
     // recording had succeeded.
-    let Some(client) = try_connect().await else {
-        return;
-    };
+    let client = nats_support::connect().await;
     let consumer_config = contract_result_config();
     ensure_results_stream(client.clone(), &consumer_config).await;
 

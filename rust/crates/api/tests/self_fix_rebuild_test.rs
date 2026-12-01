@@ -8,7 +8,7 @@
 //!   and no symlink/gitlink mode reaches the produced tree.
 //! - Test C: a no-op change yields `EmptyChange`.
 //!
-//! The tests gate themselves on `git` being present and skip gracefully if not.
+//! These local fixtures require Git on PATH and use `mkfifo` on Unix.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,11 +17,6 @@ use agentforge_api::testing::self_fix_rebuild::{
     ImportLimits, ImportReject, RebuildError, RebuildOutcome, rebuild_branch,
 };
 use uuid::Uuid;
-
-/// True if `git` is on PATH. The tests early-return (skip) otherwise.
-fn git_available() -> bool {
-    Command::new("git").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
-}
 
 /// A self-cleaning temp directory rooted under the system temp dir.
 struct TempRoot {
@@ -89,12 +84,9 @@ fn setup_origin_and_clone(root: &TempRoot) -> (PathBuf, PathBuf, String) {
     (origin, clone, base_sha)
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn test_a_symlink_is_hard_rejected_before_commit() {
-    if !git_available() {
-        eprintln!("SKIP test_a_symlink_is_hard_rejected_before_commit: git not available");
-        return;
-    }
     let root = TempRoot::new();
     let (_origin, clone, base_sha) = setup_origin_and_clone(&root);
 
@@ -142,10 +134,6 @@ async fn test_a_symlink_is_hard_rejected_before_commit() {
 
 #[tokio::test]
 async fn test_b_clean_rebuild_diff_no_symlink_or_gitlink() {
-    if !git_available() {
-        eprintln!("SKIP test_b_clean_rebuild_diff_no_symlink_or_gitlink: git not available");
-        return;
-    }
     let root = TempRoot::new();
     let (_origin, clone, base_sha) = setup_origin_and_clone(&root);
 
@@ -228,10 +216,6 @@ async fn test_b_clean_rebuild_diff_no_symlink_or_gitlink() {
 
 #[tokio::test]
 async fn test_c_empty_change_returns_empty_change() {
-    if !git_available() {
-        eprintln!("SKIP test_c_empty_change_returns_empty_change: git not available");
-        return;
-    }
     let root = TempRoot::new();
     let (_origin, clone, base_sha) = setup_origin_and_clone(&root);
 
@@ -260,21 +244,9 @@ async fn test_c_empty_change_returns_empty_change() {
     }
 }
 
-/// True if `mkfifo` is on PATH (used to plant a FIFO in the fake workspace).
-fn mkfifo_available() -> bool {
-    Command::new("mkfifo").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
-}
-
+#[cfg(unix)]
 #[tokio::test]
 async fn test_e_fifo_is_hard_rejected_and_does_not_hang() {
-    if !git_available() {
-        eprintln!("SKIP test_e_fifo_is_hard_rejected_and_does_not_hang: git not available");
-        return;
-    }
-    if !mkfifo_available() {
-        eprintln!("SKIP test_e_fifo_is_hard_rejected_and_does_not_hang: mkfifo not available");
-        return;
-    }
     let root = TempRoot::new();
     let (_origin, clone, base_sha) = setup_origin_and_clone(&root);
 
@@ -303,10 +275,6 @@ async fn test_e_fifo_is_hard_rejected_and_does_not_hang() {
 
 #[tokio::test]
 async fn test_d_non_ascii_filename_deletion_is_captured() {
-    if !git_available() {
-        eprintln!("SKIP test_d_non_ascii_filename_deletion_is_captured: git not available");
-        return;
-    }
     let root = TempRoot::new();
 
     // Build an origin that also tracks a non-ASCII file `café.txt` (UTF-8).

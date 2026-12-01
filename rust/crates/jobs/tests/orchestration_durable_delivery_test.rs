@@ -6,9 +6,9 @@
 //! 3. Result consumer replay after restart must not reapply task effects.
 //! 4. Committed assignment outbox backlog must drain after publisher restart.
 
-use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::PathBuf;
+#[path = "../../../tests/support/nats.rs"]
+mod nats_support;
+
 use std::time::Duration;
 
 use agentforge_core::RuntimeKind;
@@ -16,7 +16,6 @@ use agentforge_core::orchestration_protocol::{
     ORCHESTRATION_ASSIGNMENTS_STREAM, SignedEnvelope, TaskAssignment, TaskOutcome, TaskResult, assign_subject,
     assign_subject_wildcard,
 };
-use agentforge_infra::nats::connect_nats;
 use agentforge_jobs::{
     OrchestrationOutboxPublisher, OrchestrationResultConsumerConfig, SqlxHmacSecretLookup, SqlxParticipantLookup,
     SqlxTaskWriter, TaskWriter, handle_message_with_subject_prefix, insert_assignment_outbox_in_tx, results_filter_for,
@@ -28,74 +27,6 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 const CONTRACT_HMAC: &str = "durable-delivery-contract-hmac";
-
-async fn try_connect() -> Option<async_nats::Client> {
-    let candidates = nats_candidates();
-    let mut failures = Vec::new();
-    for (label, url) in candidates {
-        match tokio::time::timeout(Duration::from_millis(500), connect_nats(&url)).await {
-            Ok(Ok(client)) => return Some(client),
-            Ok(Err(err)) => failures.push(format!("{label}: {err}")),
-            Err(_) => failures.push(format!("{label}: timeout")),
-        }
-    }
-    if failures.is_empty() {
-        eprintln!("skipping: no NATS connection candidates available");
-    } else {
-        eprintln!("skipping: failed to connect to project NATS ({})", failures.join("; "));
-    }
-    None
-}
-
-fn nats_candidates() -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let docker_env = read_docker_env();
-
-    let mut push = |label: String, url: String| {
-        if seen.insert(url.clone()) {
-            out.push((label, url));
-        }
-    };
-
-    if let Ok(url) = std::env::var("NATS_URL") {
-        push("env:NATS_URL".to_string(), url);
-    }
-    if let Some(url) = docker_env.get("NATS_URL").cloned() {
-        push("docker/.env:NATS_URL".to_string(), url);
-    }
-
-    let port = std::env::var("NATS_PORT")
-        .ok()
-        .or_else(|| docker_env.get("NATS_PORT").cloned())
-        .unwrap_or_else(|| "4222".to_string());
-    if let Some(password) =
-        std::env::var("NATS_BACKEND_PASSWORD").ok().or_else(|| docker_env.get("NATS_BACKEND_PASSWORD").cloned())
-    {
-        push("docker/.env backend user".to_string(), format!("nats://backend:{password}@127.0.0.1:{port}"));
-    }
-
-    push("localhost anonymous".to_string(), format!("nats://127.0.0.1:{port}"));
-    out
-}
-
-fn read_docker_env() -> HashMap<String, String> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docker/.env");
-    let Ok(contents) = fs::read_to_string(path) else {
-        return HashMap::new();
-    };
-    contents
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                return None;
-            }
-            let (key, value) = line.split_once('=')?;
-            Some((key.trim().to_string(), value.trim().to_string()))
-        })
-        .collect()
-}
 
 async fn ensure_assignments_stream(client: async_nats::Client) {
     let js = jetstream::new(client);
@@ -240,9 +171,7 @@ fn signed_result(secret: &str, agent_id: Uuid, result: &TaskResult) -> Vec<u8> {
 
 #[sqlx::test(migrations = "../db/migrations")]
 async fn assignment_outbox_publishes_only_after_commit(pool: PgPool) {
-    let Some(client) = try_connect().await else {
-        return;
-    };
+    let client = nats_support::connect().await;
     ensure_assignments_stream(client.clone()).await;
 
     let (org_id, user_id, agent_id) = seed_org_user_agent(&pool).await;
@@ -328,9 +257,7 @@ async fn assignment_outbox_publishes_only_after_commit(pool: PgPool) {
 
 #[sqlx::test(migrations = "../db/migrations")]
 async fn assignment_outbox_backlog_drains_after_publisher_restart(pool: PgPool) {
-    let Some(client) = try_connect().await else {
-        return;
-    };
+    let client = nats_support::connect().await;
     ensure_assignments_stream(client.clone()).await;
 
     let (org_id, user_id, agent_id) = seed_org_user_agent(&pool).await;
@@ -570,9 +497,7 @@ async fn failed_result_persists_owner_inbox_notification(pool: PgPool) {
 
 #[sqlx::test(migrations = "../db/migrations")]
 async fn result_redelivery_after_consumer_restart_is_idempotent(pool: PgPool) {
-    let Some(client) = try_connect().await else {
-        return;
-    };
+    let client = nats_support::connect().await;
     let consumer_config = result_contract_config();
     ensure_results_stream(client.clone(), &consumer_config).await;
 

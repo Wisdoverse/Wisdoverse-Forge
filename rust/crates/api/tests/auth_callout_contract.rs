@@ -1,42 +1,18 @@
-//! End-to-end contract test for the NATS auth-callout worker (issue #38
-//! phase 2).
-//!
-//! This test pokes the worker the same way the real NATS server does:
-//! publishes an authorization request on `$SYS.REQ.USER.AUTH` with a
-//! reply-inbox, lets the worker's `queue_subscribe` pick it up, and
-//! reads the reply off the inbox to assert the handler output.
-//!
-//! # Why this test is `#[ignore]`d by default
-//!
-//! The NATS server in a staging deployment is configured with an
-//! `authorization.auth_callout` block that intercepts `$SYS.REQ.USER.AUTH`
-//! and routes it to the registered callout user. Under that configuration
-//! a plain test client cannot publish to that subject — the server
-//! consumes it internally. So to exercise the worker's message loop
-//! end-to-end, we need a vanilla NATS server WITHOUT the auth_callout
-//! block, and even then the test assumptions (the handler mints a real
-//! JWT signed with deterministic test keys) require NATS-compatible
-//! nkey+xkey fixtures that are too heavy for a unit-scoped contract test.
-//!
-//! The full end-to-end smoke (callout-configured NATS + all six
-//! `NATS_CALLOUT__*` env vars + a forged sidecar CONNECT) is a manual
-//! runbook step documented in `docs/runbooks/nats-auth.md`. The tests
-//! here cover the message-plumbing contract the worker guarantees —
-//! `queue_subscribe` → `handle_auth_request` → publish-on-reply —
-//! assuming a running NATS server whose auth config permits anonymous
-//! publishes on the AUTH subject. Run locally with
-//! `cargo test -p agentforge-api --test auth_callout_contract -- --ignored`
-//! after `docker compose up nats` on a dev-mode NATS without callout.
+//! Integration contracts for the NATS auth-callout worker.
+//! The plumbing tests require NATS_TEST_URL without auth callout.
+//! The opt-in known Agent test starts a separate broker using docker/nats.conf.
 
 use std::collections::HashMap;
+use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
 use futures::StreamExt;
-use nkeys::KeyPair;
-use secrecy::SecretString;
+use nkeys::{KeyPair, XKey};
+use secrecy::{ExposeSecret, SecretString};
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
@@ -44,16 +20,6 @@ use agentforge_api::services::auth_callout::{AuthCalloutWorker, ConnectionTracke
 use agentforge_core::NatsCalloutConfig;
 use agentforge_jobs::NatsConnectPasswordLookup;
 use agentforge_jobs::auth_lookup::AgentNatsIdentity;
-
-/// Best-effort connect helper mirroring the pattern used by
-/// `crates/jobs/tests/orchestration_result_contract.rs`. Returns `None`
-/// when no NATS is reachable so CI without infra still passes.
-async fn try_connect(url: &str) -> Option<async_nats::Client> {
-    match tokio::time::timeout(Duration::from_millis(500), async_nats::connect(url)).await {
-        Ok(Ok(client)) => Some(client),
-        _ => None,
-    }
-}
 
 /// Static identity map for the worker's lookup. Mirrors the fake from
 /// `handler.rs` but lives in the integration-test scope so we can plug it
@@ -64,11 +30,6 @@ struct FakeLookup {
 }
 
 impl FakeLookup {
-    // Reserved for the end-to-end ignore-gated tests in this file — when
-    // we ever stand up a full callout-aware NATS fixture, the happy-path
-    // assertion will pre-seed a known agent here. Quiet the dead-code
-    // lint for now so `cargo test` stays warning-free.
-    #[allow(dead_code)]
     async fn insert(&self, id: Uuid, password: &str, runtime_kind: &str) {
         self.inner
             .lock()
@@ -85,11 +46,10 @@ impl NatsConnectPasswordLookup for FakeLookup {
 }
 
 /// Build a `NatsCalloutConfig` with fresh test keys. Every field is a
-/// freshly generated seed so runs don't clash, and the `auth_service`
-/// password is left deterministic for the test URL interpolation.
+/// freshly generated seed so runs do not clash.
 fn test_callout_config() -> NatsCalloutConfig {
     NatsCalloutConfig {
-        auth_service_password: Some(SecretString::from("test-auth-pw".to_string())),
+        auth_service_password: Some(SecretString::from(format!("fixture_{}", Uuid::new_v4().simple()))),
         issuer_seed: Some(SecretString::from(KeyPair::new_account().seed().expect("issuer seed").to_string())),
         account_signing_key_seed: Some(SecretString::from(
             KeyPair::new_account().seed().expect("account sk seed").to_string(),
@@ -102,261 +62,170 @@ fn test_callout_config() -> NatsCalloutConfig {
     }
 }
 
-/// Contract: the worker subscribes on `$SYS.REQ.USER.AUTH` and replies.
-///
-/// Ignored by default — requires a vanilla NATS server without the
-/// auth_callout block (see module docs). When run against a standard
-/// `nats-server -DV` on 127.0.0.1:4222, the worker should accept our
-/// synthetic request and publish a deny-shaped reply (because the fake
-/// request is not a valid JWT).
-// Removed the `#[ignore]` attribute: `try_connect` already short-circuits
-// and prints `skipping:` when NATS is unreachable, matching the sibling
-// `orchestration_result_contract.rs` convention (line 95 / 152 / 191).
-// When CI runs against a real NATS fixture this test exercises the worker
-// subscribe/reply path end-to-end; without NATS, it exits cleanly in <1s.
+/// Connect to the explicitly selected disposable broker for plumbing tests.
+async fn plumbing_broker() -> (String, async_nats::Client) {
+    let url = std::env::var("NATS_TEST_URL").expect("set NATS_TEST_URL to a disposable NATS broker without callout");
+    let client = tokio::time::timeout(Duration::from_secs(2), async_nats::connect(&url))
+        .await
+        .expect("NATS_TEST_URL connection timed out")
+        .expect("connect to NATS_TEST_URL");
+    (url, client)
+}
+
+async fn stop_worker(shutdown: watch::Sender<bool>, worker: tokio::task::JoinHandle<()>) {
+    shutdown.send(true).expect("signal the running callout worker");
+    tokio::time::timeout(Duration::from_secs(2), worker)
+        .await
+        .expect("callout worker shutdown timed out")
+        .expect("callout worker panicked");
+}
+
+static PLUMBING_WORKER: Mutex<()> = Mutex::const_new(());
+
+async fn start_plumbing_worker() -> (async_nats::Client, watch::Sender<bool>, tokio::task::JoinHandle<()>) {
+    let (url, client) = plumbing_broker().await;
+    let worker = tokio::time::timeout(
+        Duration::from_secs(2),
+        AuthCalloutWorker::new(&url, &test_callout_config(), "AGENTFORGE".into(), FakeLookup::default()),
+    )
+    .await
+    .expect("NATS_TEST_URL worker connection timed out")
+    .expect("construct callout worker");
+    let (shutdown, shutdown_rx) = watch::channel(false);
+    (client, shutdown, tokio::spawn(worker.run(shutdown_rx)))
+}
+
+async fn plumbing_reply(client: &async_nats::Client) -> async_nats::Message {
+    let inbox = client.new_inbox();
+    let mut replies = client.subscribe(inbox.clone()).await.expect("subscribe to response inbox");
+    // Retry across subscription setup. Even a rejected fixture must produce a reply.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            client
+                .publish_with_reply("$SYS.REQ.USER.AUTH", inbox.clone(), "not-a-valid-request".into())
+                .await
+                .expect("publish plumbing fixture");
+            if let Ok(message) = tokio::time::timeout(Duration::from_millis(100), replies.next()).await {
+                break message.expect("response inbox closed");
+            }
+        }
+    })
+    .await
+    .expect("no reply from callout worker")
+}
+
 #[tokio::test]
 async fn callout_worker_subscribes_and_replies() {
-    // We assume the caller already did `docker compose up nats` without
-    // the callout block loaded (since the block would eat the subject).
-    let Some(client) = try_connect("nats://127.0.0.1:4222").await else {
-        eprintln!("skipping: NATS not reachable on 127.0.0.1:4222");
-        return;
-    };
-
-    let lookup = FakeLookup::default();
-    let config = test_callout_config();
-    // Any non-empty string works here — the handler embeds it as `aud`
-    // on minted JWTs, and this test does not assert on a minted JWT.
-    // "AGENTFORGE" matches the account label in `docker/nats.conf` — in
-    // server-config mode this string becomes the inner JWT's `aud` and is
-    // the value NATS feeds to `LookupAccount` to place the minted user.
-    let worker = AuthCalloutWorker::new("nats://127.0.0.1:4222", &config, "AGENTFORGE".to_string(), lookup)
-        .await
-        .expect("worker construct");
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let handle = tokio::spawn(async move { worker.run(shutdown_rx).await });
-
-    // Grace period for the subscription to register.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-
-    // Garbage payload — parser rejects, handler replies with a deny JWT.
-    // The important contract is "worker produced A reply within budget".
-    let inbox = client.new_inbox();
-    let mut replies = client.subscribe(inbox.clone()).await.expect("subscribe inbox");
-    client
-        .publish_with_reply("$SYS.REQ.USER.AUTH", inbox, b"not-a-valid-request".to_vec().into())
-        .await
-        .expect("publish callout request");
-
-    let reply = tokio::time::timeout(Duration::from_secs(2), replies.next()).await;
-    assert!(reply.is_ok(), "no reply within 2s — worker did not respond");
-    let reply = reply.unwrap().expect("reply stream yielded None");
-    assert!(!reply.payload.is_empty(), "empty reply payload");
-
-    let _ = shutdown_tx.send(true);
-    let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+    // Both plumbing tests share this broker and the worker's queue group.
+    let _exclusive = PLUMBING_WORKER.lock().await;
+    let (client, shutdown, handle) = start_plumbing_worker().await;
+    assert!(!plumbing_reply(&client).await.payload.is_empty(), "empty callout response");
+    stop_worker(shutdown, handle).await;
 }
 
-/// Contract: the worker exits cleanly on shutdown signal.
-///
-/// Ignored — requires a reachable NATS (no callout block) for the same
-/// reason as the sibling test.
-// `try_connect` already short-circuits when NATS is unreachable; no
-// separate `#[ignore]` needed (see note on `callout_worker_subscribes_and_replies`).
 #[tokio::test]
 async fn callout_worker_shuts_down_on_signal() {
-    let Some(_client) = try_connect("nats://127.0.0.1:4222").await else {
-        eprintln!("skipping: NATS not reachable on 127.0.0.1:4222");
-        return;
-    };
-
-    let lookup = FakeLookup::default();
-    let config = test_callout_config();
-    let worker = AuthCalloutWorker::new("nats://127.0.0.1:4222", &config, "AGENTFORGE".to_string(), lookup)
-        .await
-        .expect("worker construct");
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let handle = tokio::spawn(async move { worker.run(shutdown_rx).await });
-    tokio::time::sleep(Duration::from_millis(200)).await;
-
-    let _ = shutdown_tx.send(true);
-    // Must join within a small budget — if the select! loop doesn't read
-    // the shutdown channel promptly, this is where we'd flake.
-    let joined = tokio::time::timeout(Duration::from_secs(2), handle).await;
-    assert!(joined.is_ok(), "worker did not shut down within 2s of signal");
+    let _exclusive = PLUMBING_WORKER.lock().await;
+    let (client, shutdown, handle) = start_plumbing_worker().await;
+    plumbing_reply(&client).await;
+    stop_worker(shutdown, handle).await;
 }
 
-/// E2E (issue #55 follow-up): spawn `AuthCalloutWorker` against a real
-/// callout-configured NATS, forge a sidecar CONNECT as a known agent, and
-/// assert the connection is accepted + the server placed us in the
-/// AGENTFORGE account with the expected pub permissions.
-///
-/// Requires the NATS service at `127.0.0.1:4222` to have been started
-/// with **matching** callout key material — i.e. the public halves of
-/// `E2E_CALLOUT_ISSUER_SEED` / `E2E_CALLOUT_XKEY_SEED` must be what
-/// `nats.conf` references as `authorization.auth_callout.issuer` /
-/// `.xkey`, and the AUTH-account password must equal
-/// `E2E_AUTH_SERVICE_PASSWORD`. Without those env vars set the test
-/// short-circuits cleanly (CI-friendly; the variant without env vars
-/// remains purely a plumbing test).
-///
-/// Invoke locally after `docker compose --profile external up -d nats`
-/// with the e2e seeds exported:
-///
-/// ```bash
-/// E2E_CALLOUT_ISSUER_SEED=$NATS_CALLOUT_ISSUER_SEED \
-///   E2E_CALLOUT_ACCOUNT_SIGNING_KEY_SEED=$NATS_CALLOUT_ACCOUNT_SIGNING_KEY_SEED \
-///   E2E_CALLOUT_XKEY_SEED=$NATS_CALLOUT_XKEY_SEED \
-///   E2E_AUTH_SERVICE_PASSWORD=$NATS_AUTH_SERVICE_PASSWORD \
-///   E2E_SERVER_NAME=$NATS_SERVER_NAME \
-///   cargo test -p agentforge-api --test auth_callout_contract \
-///     callout_forged_connect_succeeds_against_callout_nats -- --nocapture
-/// ```
-#[tokio::test]
-async fn callout_forged_connect_succeeds_against_callout_nats() {
-    // Collect env first — every missing var means "skip", not "fail".
-    let issuer_seed = match std::env::var("E2E_CALLOUT_ISSUER_SEED") {
-        Ok(v) => v,
-        Err(_) => {
-            eprintln!("skipping: E2E_CALLOUT_ISSUER_SEED unset");
-            return;
-        }
-    };
-    let account_sk_seed = match std::env::var("E2E_CALLOUT_ACCOUNT_SIGNING_KEY_SEED") {
-        Ok(v) => v,
-        Err(_) => {
-            eprintln!("skipping: E2E_CALLOUT_ACCOUNT_SIGNING_KEY_SEED unset");
-            return;
-        }
-    };
-    let xkey_seed = match std::env::var("E2E_CALLOUT_XKEY_SEED") {
-        Ok(v) => v,
-        Err(_) => {
-            eprintln!("skipping: E2E_CALLOUT_XKEY_SEED unset");
-            return;
-        }
-    };
-    let auth_pw = match std::env::var("E2E_AUTH_SERVICE_PASSWORD") {
-        Ok(v) => v,
-        Err(_) => {
-            eprintln!("skipping: E2E_AUTH_SERVICE_PASSWORD unset");
-            return;
-        }
-    };
-    let server_name = std::env::var("E2E_SERVER_NAME").unwrap_or_else(|_| "agentforge-e2e".to_string());
+struct CalloutBroker(String);
 
-    // Reachability precheck using the `auth_service` user — it is
-    // listed in `auth_callout.auth_users` in `nats.conf`, so its
-    // CONNECT bypasses the callout and we get a fast skip rather
-    // than a 60s timeout if the server is not running. A plain
-    // anonymous `connect()` would NOT work here: with callout
-    // active every non-whitelisted CONNECT is routed through the
-    // callout, which is exactly the thing we haven't started yet.
-    let precheck = tokio::time::timeout(
-        Duration::from_millis(1500),
-        async_nats::ConnectOptions::new()
-            .user_and_password("auth_service".to_string(), auth_pw.clone())
-            .connect("nats://127.0.0.1:4222"),
-    )
-    .await;
-    match precheck {
-        Ok(Ok(c)) => drop(c),
-        Ok(Err(err)) => {
-            eprintln!("skipping: auth_service precheck failed: {err}");
-            return;
-        }
-        Err(_) => {
-            eprintln!("skipping: auth_service precheck timed out");
-            return;
-        }
+impl Drop for CalloutBroker {
+    fn drop(&mut self) {
+        let _ = Command::new("docker").args(["stop", "-t", "0", &self.0]).output();
     }
+}
 
-    // Configure the worker with the SAME keys the running nats-server
-    // was configured with. Mismatched keys would have the server drop
-    // our AuthorizationResponse with `-ERR Authorization Violation` on
-    // the signer-mismatch path, and the forged CONNECT below would
-    // hang — the CONNECT-hanging case is exactly what the old bug
-    // produced, so the test doubles as a regression gate on issue #55
-    // beyond the unit pin in `jwt.rs::sign_user_jwt_aud_is_account_name_not_public_key`.
-    let config = NatsCalloutConfig {
-        auth_service_password: Some(SecretString::from(auth_pw.clone())),
-        issuer_seed: Some(SecretString::from(issuer_seed)),
-        account_signing_key_seed: Some(SecretString::from(account_sk_seed)),
-        xkey_seed: Some(SecretString::from(xkey_seed)),
-        server_name: Some(server_name),
-        sys_password: None,
-    };
+fn docker_output(command: &mut Command) -> String {
+    let output = command.output().expect("run Docker for the isolated callout fixture");
+    assert!(output.status.success(), "Docker could not start or inspect the isolated callout fixture");
+    String::from_utf8(output.stdout).expect("Docker command output").trim().to_owned()
+}
 
-    // Known agent fixture: we pre-seed the lookup so the callout
-    // handler's `ct_eq_bytes` compare succeeds on the match path.
+async fn connect_fixture(url: &str, user: &str, password: &str) -> async_nats::Client {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let client = async_nats::ConnectOptions::new()
+                .connection_timeout(Duration::from_millis(500))
+                .user_and_password(user.to_owned(), password.to_owned())
+                .connect(url)
+                .await;
+            if let Ok(client) = client {
+                return client;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("isolated fixture could not authenticate {user}"))
+}
+
+/// Verify that a legitimate per-agent connection can reach its own subject.
+#[tokio::test]
+#[ignore = "starts a separate auth-callout broker with Docker and fresh fixture keys"]
+async fn callout_forged_connect_succeeds_against_callout_nats() {
+    let config = test_callout_config();
+    let auth_pw = config.auth_service_password.as_ref().expect("auth service password").expose_secret();
+    let issuer = KeyPair::from_seed(config.issuer_seed.as_ref().expect("issuer seed").expose_secret())
+        .expect("fixture issuer")
+        .public_key();
+    let xkey = XKey::from_seed(config.xkey_seed.as_ref().expect("xkey seed").expose_secret())
+        .expect("fixture xkey")
+        .public_key();
+    let backend_pw = format!("fixture_{}", Uuid::new_v4().simple());
+    let sys_pw = format!("fixture_{}", Uuid::new_v4().simple());
+    let server = config.server_name.as_deref().expect("fixture server name");
+    let nats_conf = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../docker/nats.conf")
+        .canonicalize()
+        .expect("find repository NATS configuration");
+    let mount = format!("type=bind,source={},target=/etc/fixture-nats.conf,readonly", nats_conf.display());
+    let mut run = Command::new("docker");
+    run.args(["run", "--rm", "-d", "-p", "127.0.0.1::4222", "--mount", &mount]);
+    for (name, value) in [
+        ("NATS_SERVER_NAME", server),
+        ("NATS_BACKEND_PASSWORD", &backend_pw),
+        ("NATS_AUTH_SERVICE_PASSWORD", auth_pw),
+        ("NATS_SYS_PASSWORD", &sys_pw),
+        ("NATS_CALLOUT_ISSUER_PUBLIC", &issuer),
+        ("NATS_CALLOUT_XKEY_PUBLIC", &xkey),
+    ] {
+        run.args(["-e", name]).env(name, value);
+    }
+    run.args(["nats:2.12.7-alpine", "-c", "/etc/fixture-nats.conf"]);
+    let broker = CalloutBroker(docker_output(&mut run));
+    let url = format!("nats://{}", docker_output(Command::new("docker").args(["port", &broker.0, "4222/tcp"])));
+    let backend = connect_fixture(&url, "backend", &backend_pw).await;
+
     let agent_id = Uuid::new_v4();
-    // Generated, not hard-coded — flows into a `password` field, which a
-    // literal would trip CodeQL's hard-coded-credential rule on.
-    let test_connect_token = format!("e2e-{}", Uuid::new_v4());
+    let token = format!("fixture_{}", Uuid::new_v4().simple());
     let lookup = FakeLookup::default();
-    lookup.insert(agent_id, &test_connect_token, "container").await;
-
-    // URL includes the auth_service creds — `AuthCalloutWorker::new`
-    // rewrites them into the AUTH-account URL internally, but it
-    // still needs a base URL to derive from. We feed the bare
-    // `nats://host:port` form because the worker strips any
-    // user-info before rebuilding.
-    let worker_url = "nats://127.0.0.1:4222".to_string();
-
-    let worker = AuthCalloutWorker::new(&worker_url, &config, "AGENTFORGE".to_string(), lookup)
-        .await
-        .expect("AUTH NATS connect — check E2E_AUTH_SERVICE_PASSWORD matches the running server");
-
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let worker_handle = tokio::spawn(async move { worker.run(shutdown_rx).await });
-    // Small grace for the callout subscribe to register.
-    tokio::time::sleep(Duration::from_millis(400)).await;
-
-    // Forge a sidecar CONNECT. The server will XKey-encrypt the
-    // connect claim, publish it on `$SYS.REQ.USER.AUTH`, our worker
-    // answers, the server binds the permissions, and the CONNECT
-    // ACK returns. A 5s budget is comfortable for a local docker
-    // round trip (<100ms normally).
-    let connect_result = tokio::time::timeout(
-        Duration::from_secs(5),
-        async_nats::ConnectOptions::new()
-            .user_and_password(agent_id.to_string(), test_connect_token.clone())
-            .connect("nats://127.0.0.1:4222"),
+    lookup.insert(agent_id, &token, "container").await;
+    let worker = tokio::time::timeout(
+        Duration::from_secs(2),
+        AuthCalloutWorker::new(&url, &config, "AGENTFORGE".into(), lookup),
     )
-    .await;
+    .await
+    .expect("auth_service connection timed out")
+    .expect("construct scoped callout worker");
+    let (shutdown, shutdown_rx) = watch::channel(false);
+    let handle = tokio::spawn(worker.run(shutdown_rx));
 
-    let forged = match connect_result {
-        Ok(Ok(client)) => client,
-        Ok(Err(err)) => {
-            let _ = shutdown_tx.send(true);
-            let _ = tokio::time::timeout(Duration::from_secs(2), worker_handle).await;
-            panic!("forged CONNECT rejected by server: {err}");
-        }
-        Err(_) => {
-            let _ = shutdown_tx.send(true);
-            let _ = tokio::time::timeout(Duration::from_secs(2), worker_handle).await;
-            panic!("forged CONNECT timed out after 5s — callout response rejected or not produced");
-        }
-    };
-
-    // Prove the per-agent pub allowlist was applied: we publish on
-    // our OWN heartbeat subject (allowed) and an arbitrary
-    // subject outside the allowlist (denied). The server enforces
-    // these silently — a denied publish does not return an error
-    // to the client in core NATS, it just isn't delivered. So we
-    // also subscribe from a separate backend connection and confirm
-    // only the allowed message arrived.
+    let agent = connect_fixture(&url, &agent_id.to_string(), &token).await;
     let own_heartbeat = format!("sidecar.{agent_id}.heartbeat");
-    forged.publish(own_heartbeat.clone(), "ping".into()).await.expect("publish on own heartbeat subject");
-    forged.flush().await.expect("flush");
-
-    // Tidy up — drop the forged conn + shut the worker down. Don't
-    // assert on tracker state here; that's covered by the handler
-    // unit tests. The E2E assertion is: CONNECT succeeded AND a
-    // publish on the scoped-allowlist subject didn't error.
-    drop(forged);
-    let _ = shutdown_tx.send(true);
-    let _ = tokio::time::timeout(Duration::from_secs(2), worker_handle).await;
+    let mut received = backend.subscribe(own_heartbeat.clone()).await.expect("subscribe to fixture heartbeat");
+    backend.flush().await.expect("activate fixture heartbeat subscription");
+    agent.publish(own_heartbeat, "ping".into()).await.expect("publish own heartbeat");
+    agent.flush().await.expect("flush fixture heartbeat");
+    let message = tokio::time::timeout(Duration::from_secs(2), received.next())
+        .await
+        .expect("fixture heartbeat timed out")
+        .expect("fixture heartbeat subscription closed");
+    assert_eq!(message.payload.as_ref(), b"ping");
+    stop_worker(shutdown, handle).await;
 }
 
 /// Contract: the revoke service is a no-op when SYS creds are absent.

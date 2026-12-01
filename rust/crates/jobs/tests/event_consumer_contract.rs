@@ -1,6 +1,7 @@
-use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::PathBuf;
+#[path = "../../../tests/support/nats.rs"]
+mod nats_support;
+
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -608,10 +609,9 @@ async fn rejects_event_subject_envelope_agent_mismatch() {
 // #811 dead-letter capture for the EVENT INGEST worker (NATS-gated).
 // Mirrors `forged_result_is_recorded_as_a_dead_event` for the orchestration
 // path: a permanently-dropped events.ingest message must be captured to the
-// recorder before the worker Terms it. Skips when no NATS / DB is reachable.
+// recorder before the worker Terms it. Requires PostgreSQL and JetStream.
 // -------------------------------------------------------------------
 
-use agentforge_infra::nats::connect_nats;
 use agentforge_jobs::{
     DEAD_EVENT_PAYLOAD_MAX_BYTES, DeadEvent, DeadEventRecorder, EVENTS_FILTER, EVENTS_STREAM, EventStreamWorker,
 };
@@ -630,65 +630,6 @@ impl DeadEventRecorder for CapturingDeadEventRecorder {
     async fn record(&self, ev: DeadEvent) {
         self.events.lock().await.push(ev);
     }
-}
-
-/// Connect to a local NATS server, skipping (returning `None`) when unavailable
-/// so CI without infra still passes. Mirrors the orchestration contract test.
-async fn try_connect() -> Option<async_nats::Client> {
-    for (label, url) in nats_candidates() {
-        match tokio::time::timeout(Duration::from_millis(500), connect_nats(&url)).await {
-            Ok(Ok(client)) => return Some(client),
-            Ok(Err(err)) => eprintln!("skipping: NATS connect {label}: {err}"),
-            Err(_) => eprintln!("skipping: NATS connect {label}: timeout"),
-        }
-    }
-    None
-}
-
-fn nats_candidates() -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let docker_env = read_docker_env();
-    let mut push = |label: String, url: String| {
-        if seen.insert(url.clone()) {
-            out.push((label, url));
-        }
-    };
-    if let Ok(url) = std::env::var("NATS_URL") {
-        push("env:NATS_URL".to_string(), url);
-    }
-    if let Some(url) = docker_env.get("NATS_URL").cloned() {
-        push("docker/.env:NATS_URL".to_string(), url);
-    }
-    let port = std::env::var("NATS_PORT")
-        .ok()
-        .or_else(|| docker_env.get("NATS_PORT").cloned())
-        .unwrap_or_else(|| "4222".to_string());
-    if let Some(password) =
-        std::env::var("NATS_BACKEND_PASSWORD").ok().or_else(|| docker_env.get("NATS_BACKEND_PASSWORD").cloned())
-    {
-        push("docker/.env backend user".to_string(), format!("nats://backend:{password}@127.0.0.1:{port}"));
-    }
-    push("localhost anonymous".to_string(), format!("nats://127.0.0.1:{port}"));
-    out
-}
-
-fn read_docker_env() -> HashMap<String, String> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docker/.env");
-    let Ok(contents) = fs::read_to_string(path) else {
-        return HashMap::new();
-    };
-    contents
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                return None;
-            }
-            let (key, value) = line.split_once('=')?;
-            Some((key.trim().to_string(), value.trim().to_string()))
-        })
-        .collect()
 }
 
 /// Ensure the production `EVENTS` JetStream stream exists (the worker's `connect`
@@ -714,9 +655,7 @@ async fn malformed_event_envelope_is_recorded_as_a_dead_event(pool: PgPool) {
     // worker must dead-letter (source="events.ingest", reason="envelope_decode_failed")
     // before it acks. Pre-decode, so org_id is NULL and the DB is never touched
     // by the handler — only the recorder is exercised.
-    let Some(client) = try_connect().await else {
-        return;
-    };
+    let client = nats_support::connect().await;
     ensure_events_stream(client.clone()).await;
 
     let recorder = Arc::new(CapturingDeadEventRecorder::default());
