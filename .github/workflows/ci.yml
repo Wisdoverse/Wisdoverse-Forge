@@ -384,14 +384,21 @@ jobs:
 
           start_preview() {
             local label=$1
-            local dist=$2
-            node node_modules/vite/bin/vite.js preview --outDir "$dist" \
-              --host 127.0.0.1 --port 4174 --strictPort >"$probe_dir/$label-preview.log" 2>&1 &
+            local project=$2
+            (
+              cd "$project"
+              exec node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4174 --strictPort
+            ) >"$probe_dir/$label-preview.log" 2>&1 &
             preview_pid=$!
             for attempt in {1..30}; do
-              if ! kill -0 "$preview_pid" 2>/dev/null; then break; fi
+              if ! kill -0 "$preview_pid" 2>/dev/null; then
+                local preview_exit=0
+                wait "$preview_pid" || preview_exit=$?
+                echo "F4 $label preview exited with code $preview_exit." >&2
+                return 1
+              fi
               if curl --fail --silent --max-time 2 "$BASE_URL/" >"$probe_dir/$label-served.html" \
-                && cmp -s "$dist/index.html" "$probe_dir/$label-served.html"; then
+                && cmp -s "$project/dist/index.html" "$probe_dir/$label-served.html"; then
                 return 0
               fi
               sleep 1
@@ -403,7 +410,7 @@ jobs:
           # Isolate the canonical auth state from the regular E2E smoke artifacts.
           ln -s "$GITHUB_WORKSPACE/node_modules" "$probe_dir/node_modules"
           cp tests/e2e/global-setup.ts "$probe_dir/global-setup.ts"
-          start_preview baseline "$probe_dir/base/dist"
+          start_preview baseline "$probe_dir/base"
           if ! node --input-type=module - "$probe_dir/global-setup.ts" >"$probe_dir/auth.log" 2>&1 <<'JS'
           import { pathToFileURL } from 'node:url'
           const { default: setup } = await import(pathToFileURL(process.argv[2]))
@@ -427,7 +434,7 @@ jobs:
 
           base_exit=$(measure baseline)
           stop_preview
-          start_preview candidate "$GITHUB_WORKSPACE/dist"
+          start_preview candidate "$GITHUB_WORKSPACE"
           candidate_exit=$(measure candidate)
           stop_preview
 
