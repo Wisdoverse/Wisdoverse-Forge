@@ -148,6 +148,10 @@ list view, and the activity feed load on first use.
 | Script requests on the same visit                          |         5 |              10 |     +5 |
 | All built JavaScript, gzipped                              | 777,254 B |       799,517 B |  +2.9% |
 
+CI limits the gzipped entry to 200,000 B and all JavaScript to 800,600 B.
+The final build measured 186,034 B for the entry and 799,502 B for all JavaScript.
+Run `npm run build:client` before `node scripts/check-bundle-budget.mjs`.
+
 The baseline came from the [main CI artifact](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46686440039)
 at source commit `6f3c05e6`. The candidate used `npm run build:client` with
 Node.js 24.18.0. Byte counts use the bundle gate's Node.js gzip level 9.
