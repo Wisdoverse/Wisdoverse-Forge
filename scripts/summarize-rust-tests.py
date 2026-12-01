@@ -34,14 +34,18 @@ if len(sys.argv) > 2 and sys.argv[2] == "--nextest":
         sys.exit(f"{name} expected all {selected} selected tests to pass")
 else:
     passed = failed = ignored = 0
+    found_result = False
     for line in sys.stdin:
         sys.stdout.write(line)
         count = re.match(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;", line)
         if count:
+            found_result = True
             passed += int(count[1])
             failed += int(count[2])
             ignored += int(count[3])
 
+    if not found_result:
+        sys.exit(f"{name} produced no libtest result records")
     report(f"- {name} — {passed} passed, {failed} failed, {ignored} ignored.")
     minimum = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     if passed < minimum or failed:
