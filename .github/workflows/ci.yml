@@ -414,6 +414,8 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: npm run build:client
+      - name: Bundle size budget
+        run: npm run bundle:budget
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: client-dist
