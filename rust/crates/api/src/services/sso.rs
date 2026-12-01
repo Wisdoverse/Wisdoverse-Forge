@@ -229,9 +229,10 @@ impl SsoService {
             .map_err(|err| SsoPolicy::into_app_error(SsoPolicy::authorization_failed(err.to_string())))?;
 
         if !token_response.status().is_success() {
+            // The whole body goes to the redacted log, which redacts BEFORE it
+            // truncates, so a value cut at a length limit cannot survive (#1323).
             let detail = token_response.text().await.unwrap_or_default();
-            let snippet: String = detail.chars().take(160).collect();
-            return Err(SsoPolicy::into_app_error(SsoPolicy::authorization_failed(snippet)));
+            return Err(SsoPolicy::into_app_error(SsoPolicy::authorization_failed(detail)));
         }
 
         let tokens: serde_json::Value = token_response

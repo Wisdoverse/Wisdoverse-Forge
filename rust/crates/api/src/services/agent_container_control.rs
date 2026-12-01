@@ -22,6 +22,7 @@ use crate::domain::agent::{
     AgentContainerRuntimePolicy, AgentContainerStartOutcome, AgentContainerStopOutcome, ContainerAgent,
 };
 use crate::domain::context::{ContextFeature, ContextFeatureFlags};
+use crate::domain::dependency_error::log_dependency_failure;
 use crate::repositories::agent::AgentRepository;
 use crate::repositories::orchestration::{OrchestrationTaskRepository, ParticipantRepository};
 use crate::services::admin::PlatformAdminAuthority;
@@ -416,22 +417,16 @@ impl AgentContainerControlService {
             .await
         {
             if let Err(cleanup_err) = docker.remove_container(&container_id, true).await {
-                tracing::warn!(
-                    error = %cleanup_err,
-                    container_id = %container_id,
-                    "failed to clean up container after DB persist failure"
-                );
+                tracing::warn!(container_id = %container_id, "failed to clean up container after DB persist failure");
+                log_dependency_failure("docker", "remove agent container after DB persist failure", cleanup_err);
             }
             return Err(err);
         }
 
         if let Err(err) = docker.start_container(&container_id).await {
             if let Err(cleanup_err) = docker.remove_container(&container_id, true).await {
-                tracing::warn!(
-                    error = %cleanup_err,
-                    container_id = %container_id,
-                    "failed to clean up container after start failure"
-                );
+                tracing::warn!(container_id = %container_id, "failed to clean up container after start failure");
+                log_dependency_failure("docker", "remove agent container after start failure", cleanup_err);
             }
             match self.agents.clear_container(scope, agent_id, &container_id).await {
                 Ok(true) => {}

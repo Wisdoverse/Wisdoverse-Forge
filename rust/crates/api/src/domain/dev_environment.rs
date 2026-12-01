@@ -130,7 +130,11 @@ pub(crate) struct DevEnvironmentRuntimePolicy;
 
 impl DevEnvironmentRuntimePolicy {
     pub(crate) fn prepare_workspace_failed(err: impl std::fmt::Display) -> AppError {
-        ErrorKind::Internal(anyhow::anyhow!("unable to prepare managed dev workspace: {err}")).into()
+        log_dependency_failure("filesystem", "prepare managed dev workspace", err);
+        ErrorKind::Internal(anyhow::anyhow!(
+            "unable to prepare managed dev workspace (detail logged as a dependency failure)"
+        ))
+        .into()
     }
 
     pub(crate) fn workspace_mount_unauthorized() -> AppError {

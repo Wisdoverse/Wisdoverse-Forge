@@ -1227,6 +1227,7 @@ impl AgentContainerRuntimePolicy {
         err: impl std::fmt::Display,
     ) -> ErrorKind {
         if missing_image {
+            crate::domain::dependency_error::log_dependency_failure("docker", "create agent container", err);
             let tool = cli_tool.unwrap_or("claude");
             return ErrorKind::Validation(format!(
                 "agent image '{image}' is not installed on this host; run `make update-agents AGENT_TOOLS={tool}` or `make build-agent CLI_TOOL={tool}` before starting this agent"

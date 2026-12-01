@@ -1,8 +1,13 @@
 //! Server-side record of upstream dependency failures (#1323).
 //!
-//! Client-visible error kinds carry fixed public text. The dependency's own
-//! error text (Docker, Stripe, an OIDC provider, a credential store) goes only
-//! to this log line, after [`redact_dependency_error`] strips secrets.
+//! Scope, stated plainly. Client-visible error kinds carry fixed public text;
+//! that is the guarantee, and it does not depend on this module. The
+//! dependency's own error text (Docker, Stripe, git, an OIDC provider, a
+//! credential store) goes only to an operator log line, after
+//! [`redact_dependency_error`] has removed the secret shapes it knows. Logs are
+//! operator-only. The redactor is best-effort defence in depth for a listed set
+//! of shapes, tested by example: it is NOT a guarantee that no secret ever
+//! reaches a log. See `docs/architecture/invariants.md` (Secrets).
 
 use std::fmt::Display;
 use std::sync::LazyLock;
@@ -17,33 +22,79 @@ pub(crate) fn log_dependency_failure(dependency: &'static str, operation: &str, 
     tracing::warn!(dependency, operation, error = %error, "upstream dependency call failed");
 }
 
-/// Strip secrets from dependency error text before it is logged.
+/// Input cap (characters) for one redaction: bounds the work on a huge
+/// response body. Redaction runs on this prefix, so a value cut here can only
+/// lose its tail, and quoted values left unterminated are still redacted.
+const REDACT_INPUT_MAX: usize = 16 * 1024;
+/// Output cap (characters) after digest restoration.
+const REDACT_OUTPUT_MAX: usize = 1024;
+
+/// Values that are plain words, not secrets: `token: expired`, `basic
+/// connectivity failed`. A deliberately small stoplist.
+const PROSE_WORDS: &[&str] = &[
+    "authentication",
+    "auth",
+    "realm",
+    "credentials",
+    "access",
+    "connectivity",
+    "connection",
+    "expired",
+    "invalid",
+    "missing",
+    "required",
+    "revoked",
+    "denied",
+    "rejected",
+    "failed",
+    "empty",
+    "none",
+    "null",
+    "unset",
+    "unknown",
+];
+
+/// True when `value` is a stoplisted word, optionally followed only by
+/// punctuation (`realm=`, `expired.`).
+fn is_prose_value(value: &str) -> bool {
+    let alpha = value.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(value.len());
+    let (head, rest) = value.split_at(alpha);
+    PROSE_WORDS.contains(&head.to_ascii_lowercase().as_str()) && rest.chars().all(|c| matches!(c, '.' | '=' | '-'))
+}
+
+/// Remove known secret shapes from dependency error text before it is logged.
 ///
-/// Runs, in order: whole `Authorization` / `Proxy-Authorization` values; secret
-/// key-value pairs (`=` or `:`, bare or single/double quoted, so
-/// `password='two words'` and `"client_secret": "a b c"` lose the whole value);
-/// bare `Bearer` tokens; bare `Basic` credentials unless the next word is prose
-/// (`basic authentication`); JWTs; AWS access key ids; Stripe secret, restricted
-/// and organization keys plus webhook secrets; GitHub tokens. Then the clone
-/// redactor (URL userinfo, token query values, long opaque runs), with
-/// `sha256:<64 hex>` image digests kept so Docker diagnostics stay useful.
+/// Best effort, one pass over at most [`REDACT_INPUT_MAX`] characters, output
+/// capped at [`REDACT_OUTPUT_MAX`]. Shapes, in order: whole `Authorization` /
+/// `Proxy-Authorization` values (any scheme); secret key-value pairs, i.e. any
+/// key ending in `password`/`passwd`/`pwd`/`secret`/`token`/`_key` (so
+/// `PGPASSWORD=`, `STRIPE_SECRET_KEY=`, `identitytoken`, `registrytoken`),
+/// `api_key`, `aws_secret_access_key`, and a JSON `"auth"` key, with bare,
+/// single- or double-quoted values (escaped quotes and unterminated quotes
+/// included); bare `Bearer` tokens; bare `Basic` credentials; JWTs; AWS access
+/// key ids; Stripe `sk_`/`rk_` test, live and org keys and `whsec_` secrets;
+/// GitHub token prefixes. Then the clone redactor (URL userinfo, token query
+/// values, long opaque runs) with `sha256:<64 hex>` image digests kept. A
+/// stoplisted plain word as a value (`token: expired`) is kept.
 ///
-/// Every pattern is a sequence of bounded character classes (no nested
-/// unbounded quantifiers), and the `regex` crate matches in linear time.
+/// Every pattern is a sequence of bounded character classes, and the `regex`
+/// crate matches in linear time.
 pub(crate) fn redact_dependency_error(raw: &str) -> String {
     const R: &str = "[REDACTED]";
     static AUTH_HEADER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)\b((?:proxy-)?authorization)("?\s*[:=]\s*)(?:"[^"\r\n]*"|[^"\r\n][^\r\n]*)"#)
+        Regex::new(r#"(?i)\b((?:proxy-)?authorization)("?\s*[:=]\s*)(?:"(?:[^"\\\r\n]|\\.)*(?:"|$)|[^"\r\n][^\r\n]*)"#)
             .expect("dependency-redaction authorization header regex must compile")
     });
     static SECRET_PAIR: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r#"(?i)\b(aws_secret_access_key|(?:client_|access_|refresh_)?(?:password|passwd|pwd|secret|token|api[_-]?key))(["']?\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s&"',;]+)"#,
-        )
+        Regex::new(concat!(
+            r#"(?i)(?:\b(aws_secret_access_key|api[_-]?key|[a-z0-9_]*(?:password|passwd|pwd|secret|token)|[a-z0-9_]*_key)|"(auth)")"#,
+            r#"(["']?\s*[=:]\s*)"#,
+            r#"(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|([^\s&"',;]+))"#,
+        ))
         .expect("dependency-redaction key-value regex must compile")
     });
     static BEARER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(bearer)(\s+)[A-Za-z0-9._~+/=-]+").expect("dependency-redaction bearer regex must compile")
+        Regex::new(r"(?i)\b(bearer)(\s+)([A-Za-z0-9._~+/=-]+)").expect("dependency-redaction bearer regex must compile")
     });
     static BASIC: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b(basic)(\s+)([A-Za-z0-9._~+/=-]+)").expect("dependency-redaction basic regex must compile")
@@ -61,34 +112,46 @@ pub(crate) fn redact_dependency_error(raw: &str) -> String {
     static DIGEST: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"sha256:[0-9a-f]{64}").expect("dependency-redaction digest regex must compile"));
 
-    let s = AUTH_HEADER.replace_all(raw, format!("$1$2{R}").as_str());
-    let s = SECRET_PAIR.replace_all(&s, format!("$1$2{R}").as_str());
+    let input: String = raw.chars().take(REDACT_INPUT_MAX).collect();
+    let s = AUTH_HEADER.replace_all(&input, format!("$1$2{R}").as_str());
+    let s = SECRET_PAIR.replace_all(&s, |caps: &regex::Captures<'_>| {
+        let key = caps.get(1).or_else(|| caps.get(2)).map_or("", |m| m.as_str());
+        let quoted_key = caps.get(2).is_some();
+        // A bare stoplisted word (`token: expired`) is prose, not a secret.
+        if caps.get(4).is_some_and(|value| is_prose_value(value.as_str())) {
+            return caps[0].to_string();
+        }
+        if quoted_key { format!("\"{key}\"{}{R}", &caps[3]) } else { format!("{key}{}{R}", &caps[3]) }
+    });
     let s = BEARER.replace_all(&s, format!("$1$2{R}").as_str());
     let s = BASIC.replace_all(&s, |caps: &regex::Captures<'_>| {
-        // Prose: a known word, optionally followed only by punctuation (`realm=`, `authentication.`).
-        let word = &caps[3];
-        let prose_len = word.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(word.len());
-        let (head, rest) = word.split_at(prose_len);
-        let is_prose = matches!(
-            head.to_ascii_lowercase().as_str(),
-            "authentication" | "auth" | "realm" | "credentials" | "access"
-        ) && rest.chars().all(|c| matches!(c, '.' | '=' | '-'));
-        if is_prose { caps[0].to_string() } else { format!("{}{}{R}", &caps[1], &caps[2]) }
+        if is_prose_value(&caps[3]) { caps[0].to_string() } else { format!("{}{}{R}", &caps[1], &caps[2]) }
     });
     let s = TOKEN_SHAPES.replace_all(&s, R);
 
-    // Keep image digests out of the clone redactor's long-opaque-run fallback.
-    let digests: Vec<String> = DIGEST.find_iter(&s).map(|m| m.as_str().to_string()).collect();
-    let mut index = 0;
-    let s = DIGEST.replace_all(&s, |_: &regex::Captures<'_>| {
-        index += 1;
-        format!("\u{E000}{}\u{E001}", index - 1)
+    // Keep image digests out of the clone redactor's long-opaque-run fallback:
+    // swap them for indexed placeholders, redact, then restore in one pass.
+    let mut digests: Vec<String> = Vec::new();
+    let s = DIGEST.replace_all(&s, |caps: &regex::Captures<'_>| {
+        digests.push(caps[0].to_string());
+        format!("\u{E000}{}\u{E001}", digests.len() - 1)
     });
-    let mut out = redact(&s).into_string();
-    for (i, digest) in digests.iter().enumerate() {
-        out = out.replace(&format!("\u{E000}{i}\u{E001}"), digest);
+    let redacted = redact(&s).into_string();
+    let mut out = String::with_capacity(redacted.len());
+    let mut parts = redacted.split('\u{E000}');
+    out.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        match part.split_once('\u{E001}').and_then(|(idx, rest)| Some((digests.get(idx.parse::<usize>().ok()?)?, rest)))
+        {
+            Some((digest, rest)) => {
+                out.push_str(digest);
+                out.push_str(rest);
+            }
+            // A placeholder cut by the clone redactor's truncation: drop the fragment.
+            None => out.push_str(part.split_once('\u{E001}').map_or("", |(_, rest)| rest)),
+        }
     }
-    out
+    out.chars().take(REDACT_OUTPUT_MAX).collect()
 }
 
 #[cfg(test)]
@@ -176,15 +239,15 @@ mod tests {
         let s = letters();
         assert_shape(
             "postgres single-quoted",
-            &format!("host=db.internal password='two {s}' dbname=forge"),
+            &format!("host=db.example.com password='two {s}' dbname=forge"),
             &s,
-            &["host=db.internal", "dbname=forge"],
+            &["host=db.example.com", "dbname=forge"],
         );
         assert_shape(
             "postgres unquoted",
-            &format!("host=db.internal password={s} dbname=forge"),
+            &format!("host=db.example.com password={s} dbname=forge"),
             &s,
-            &["host=db.internal", "dbname=forge"],
+            &["host=db.example.com", "dbname=forge"],
         );
         assert_shape(
             "json secret with spaces",
@@ -236,9 +299,9 @@ mod tests {
         }
         assert_shape(
             "postgres userinfo",
-            &format!("connect postgres://forge:{s}@db.internal:5432/forge failed"),
+            &format!("connect postgres://forge:{s}@db.example.com:5432/forge failed"),
             &s,
-            &["db.internal", "failed"],
+            &["db.example.com", "failed"],
         );
         assert_shape(
             "https userinfo",
@@ -246,6 +309,71 @@ mod tests {
             &s,
             &["registry.example.com", "failed"],
         );
+    }
+
+    #[test]
+    fn redacts_env_assignments_and_docker_auth_config() {
+        let s = letters();
+        assert_shape(
+            "pgpassword env",
+            &format!("PGPASSWORD={s} psql -h db.example.com"),
+            &s,
+            &["psql -h db.example.com"],
+        );
+        assert_shape("secret env", &format!("export STRIPE_SECRET_KEY={s} && run"), &s, &["export", "&& run"]);
+        assert_shape("token env", &format!("GH_TOKEN={s} gh api"), &s, &["gh api"]);
+        assert_shape("lowercase key env", &format!("registry_key={s} rejected"), &s, &["rejected"]);
+        assert_shape(
+            "docker auth json",
+            &format!(r#"{{"auths":{{"registry.example.com":{{"auth":"{s}=="}}}}}}"#),
+            &s,
+            &["registry.example.com"],
+        );
+        assert_shape("docker identitytoken", &format!(r#"{{"identitytoken": "{s}", "ok": true}}"#), &s, &["ok"]);
+        assert_shape("docker registrytoken", &format!(r#"{{"registrytoken":"{s}"}} denied"#), &s, &["denied"]);
+    }
+
+    #[test]
+    fn redacts_escaped_and_unterminated_quoted_values() {
+        let s = letters();
+        assert_shape("escaped quote", &format!(r#"{{"client_secret":"a"b {s}","next":1}}"#), &s, &["next"]);
+        assert_shape(
+            "unterminated json value",
+            &format!(r#"error body {{"client_secret":"demo {s}"#),
+            &s,
+            &["error body"],
+        );
+        assert_shape(
+            "unterminated single quote",
+            &format!("host=db.example.com password='cut {s}"),
+            &s,
+            &["host=db.example.com"],
+        );
+        assert_shape(
+            "escaped authorization",
+            &format!(r#"{{"Authorization": "Bearer a"{s}", "host": "x"}}"#),
+            &s,
+            &["host"],
+        );
+    }
+
+    #[test]
+    fn keeps_plain_word_values() {
+        for prose in
+            ["token: expired", "basic connectivity failed", "password: required", "auth: failed for user forge"]
+        {
+            assert_eq!(redact_dependency_error(prose), prose, "a stoplisted plain word is not a secret");
+        }
+    }
+
+    #[test]
+    fn output_is_bounded_with_many_digests() {
+        let digest = format!("sha256:{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        let raw = format!("image {digest} ").repeat(500);
+        let out = redact_dependency_error(&raw);
+        assert!(out.chars().count() <= 1024, "redacted output is capped");
+        assert!(out.contains(&digest), "digests before the cap are restored");
+        assert!(!out.contains('\u{E000}') && !out.contains('\u{E001}'), "no placeholder leaks into the output");
     }
 
     #[test]
