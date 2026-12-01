@@ -119,6 +119,25 @@ For `NOT_RUN`, restore a valid auth state for the exact target origin or fix the
 missing prerequisite. For `FAIL`, use the output's fixed `issue` code to find
 the failed stage. Fix that issue. Run the full 20-context cohort again.
 
+## Navigation request order
+
+For `selectOrg`, only the latest call starts project requests or publishes
+teams, projects, and errors after its asynchronous work. A reset invalidates
+pending `selectOrg` calls. Selecting the same organization starts a new call.
+
+The navigation store property test enumerates all six completion orders for
+three selections in the sequence A, B, A. It checks team results and project
+results separately. It also checks reset and failure cases with controlled
+promises. Run this command from the repository root.
+
+```sh
+npm run test:unit -- tests/unit/app/navigation.store.test.ts -t prop_concurrency_timing_only_latest_org_selection_can_publish_navigation
+```
+
+With four teams in each of two stale results, the fixture reduces project
+requests from nine to one. The current selection supplies the one remaining request.
+The guard discards late results from requests that already started.
+
 ## Local validation (2026-10-10)
 
 This result used source commit `238c172f217f4576c5a572c08603117aee53a5e0`.
