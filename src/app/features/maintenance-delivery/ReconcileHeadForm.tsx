@@ -44,7 +44,10 @@ export function ReconcileHeadForm({
   onReconciled: (notice: string) => void
 }) {
   const heads = adoptableHead(data)
-  const [confirming, setConfirming] = useState(false)
+  // A confirmation belongs to the revisions it showed; a background reload that moves them closes it.
+  const shown = heads ? `${heads.stored}:${heads.next}` : null
+  const [confirmed, setConfirmed] = useState<string | null>(null)
+  const confirming = confirmed !== null && confirmed === shown
   const result = useRef<ReconcileHeadResult | null>(null)
   const submission = useSubmission(() => {
     if (result.current) onReconciled(reconciledNotice(result.current, data))
@@ -97,7 +100,7 @@ export function ReconcileHeadForm({
             type="button"
             className={uiStyles.secondaryButton}
             disabled={submission.busy}
-            onClick={() => setConfirming(false)}
+            onClick={() => setConfirmed(null)}
           >
             Cancel
           </button>
@@ -107,7 +110,7 @@ export function ReconcileHeadForm({
           type="button"
           className={uiStyles.secondaryButton}
           aria-describedby={consequenceId}
-          onClick={() => setConfirming(true)}
+          onClick={() => setConfirmed(shown)}
         >
           Use the new revision
         </button>

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { MaintenanceDelivery } from '@shared/types/maintenance-delivery'
-import { getMaintenanceDelivery } from '@app/entities/maintenance'
-import { useNavigationStore } from '@app/entities/navigation'
+import { getMaintenanceDelivery, MaintenanceError } from '@app/entities/maintenance'
+import { useBoardStore, useNavigationStore } from '@app/entities/navigation'
 import { useAuth } from '@app/shared/model/auth.context'
+import { useRealtimeDelivery } from '@app/shared/model/websocket.context'
 import { uiStyles } from '@app/shared/lib/uiStyles'
 import { deliveryGuidance } from './guidance'
 import { Timestamp } from './fields'
@@ -15,7 +16,9 @@ import { CheckObservation, ReportCard } from './ReportCard'
 type State =
   | { status: 'loading' }
   | { status: 'error'; message: string }
-  | { status: 'ready'; data: MaintenanceDelivery | null }
+  | { status: 'ready'; data: MaintenanceDelivery | null; message?: string }
+/** Access is rechecked on every read; these failures must not leave evidence on screen. */
+const REVOKED = new Set(['unauthenticated', 'forbidden', 'missing'])
 export function MaintenanceDeliveryPanel({ taskId }: { taskId: string }) {
   const { user, isAuthenticated, isLoading } = useAuth()
   const org = useNavigationStore((s) => s.selectedOrgId)
@@ -28,25 +31,40 @@ function Panel({ taskId }: { taskId: string }) {
     [notice, setNotice] = useState(''),
     [focusNotice, setFocusNotice] = useState(0)
   const noticeRef = useRef<HTMLParagraphElement>(null)
+  // Every committed task write bumps rowVersion (a PR preparation failure changes no other
+  // task field), and a realtime recovery may have missed one: both reload the evidence.
+  const rowVersion = useBoardStore(
+    (s) =>
+      Object.values(s.columns)
+        .flat()
+        .find((t) => t.id === taskId)?.rowVersion
+  )
+  const { recoveryVersion } = useRealtimeDelivery()
   useEffect(() => {
     if (focusNotice) noticeRef.current?.focus()
   }, [focusNotice])
   useEffect(() => {
     const controller = new AbortController()
-    setState({ status: 'loading' })
+    // Only the first load and Refresh show loading; a background reload keeps the evidence
+    // and any typed draft on screen until the new evidence arrives.
     void getMaintenanceDelivery(taskId, controller.signal).then(
       (data) => {
         if (!controller.signal.aborted) setState({ status: 'ready', data })
       },
       (error) => {
-        if (!controller.signal.aborted)
-          setState({ status: 'error', message: deliveryGuidance(error) })
+        if (controller.signal.aborted) return
+        const message = deliveryGuidance(error)
+        const revoked = error instanceof MaintenanceError && REVOKED.has(error.reason)
+        setState((old) =>
+          old.status === 'ready' && !revoked ? { ...old, message } : { status: 'error', message }
+        )
       }
     )
     return () => controller.abort()
-  }, [taskId, version])
+  }, [taskId, version, rowVersion, recoveryVersion])
   if (state.status === 'ready' && state.data === null) return null
   const data = state.status === 'ready' ? state.data : null
+  const message = state.status === 'loading' ? undefined : state.message
   const bridge = data?.recovery.bridge
   const current = (report: MaintenanceDelivery['reports'][number]) =>
     report.revision === data?.currentRevision && report.runId === data.latestRunId
@@ -93,9 +111,9 @@ function Panel({ taskId }: { taskId: string }) {
           Loading recorded evidence and checking GitHub. This takes up to 30 seconds.
         </p>
       )}
-      {state.status === 'error' && (
+      {message && (
         <p role="alert" aria-live="polite" className={uiStyles.error}>
-          {state.message}
+          {message}
         </p>
       )}
       {data && (
@@ -155,14 +173,7 @@ function Panel({ taskId }: { taskId: string }) {
             )}
           </div>
           <ReportForm data={data} onSaved={saved} />
-          {latest ? (
-            <DecisionForm data={data} report={latest} onSaved={saved} />
-          ) : (
-            <p className={uiStyles.note}>
-              Create a report for the current recorded run and revision before recording a human
-              verdict.
-            </p>
-          )}
+          <DecisionForm data={data} report={latest} onSaved={saved} />
           <HandoffForm data={data} onSaved={saved} />
           {!data.reports.length && (
             <p className={uiStyles.note}>

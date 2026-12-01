@@ -3,12 +3,14 @@ import type {
   HumanMinutes,
   HumanVerdict,
   MaintenanceDelivery,
+  ReviewDecision,
   VerificationReport,
 } from '@shared/types/maintenance-delivery'
 import { recordMaintenanceDecision } from '@app/entities/maintenance'
 import { uiStyles } from '@app/shared/lib/uiStyles'
 import { Feedback, TextField } from './fields'
 import { useSubmission } from './useSubmission'
+import { evidenceLabel, StaleDraftNotice, useDraftBinding } from './useDraftBinding'
 
 const categories: (keyof HumanMinutes)[] = [
   'setup',
@@ -18,36 +20,53 @@ const categories: (keyof HumanMinutes)[] = [
   'rework',
   'operation',
 ]
+/** Start from the totals of an earlier verdict on the same report. */
+const minutesOf = (previous: ReviewDecision | undefined) =>
+  Object.fromEntries(
+    categories.map((c) => [c, previous?.humanMinutes[c]?.toString() ?? ''])
+  ) as Record<keyof HumanMinutes, string>
 export function DecisionForm({
   data,
   report,
   onSaved,
 }: {
   data: MaintenanceDelivery
-  report: VerificationReport
+  /** The report for the current run and revision, when one exists. */
+  report: VerificationReport | undefined
   onSaved: () => void
 }) {
   const verdictId = useId()
-  const previous = data.decisions.find((d) => d.reportId === report.id)
+  const previous = report && data.decisions.find((d) => d.reportId === report.id)
   const [verdict, setVerdict] = useState<HumanVerdict>('rework'),
     [reason, setReason] = useState(''),
-    [baseline, setBaseline] = useState(previous?.baselineMinutes?.toString() ?? '')
-  const [minutes, setMinutes] = useState<Record<keyof HumanMinutes, string>>({
-    setup: previous?.humanMinutes.setup?.toString() ?? '',
-    handling: previous?.humanMinutes.handling?.toString() ?? '',
-    review: previous?.humanMinutes.review?.toString() ?? '',
-    recovery: previous?.humanMinutes.recovery?.toString() ?? '',
-    rework: previous?.humanMinutes.rework?.toString() ?? '',
-    operation: previous?.humanMinutes.operation?.toString() ?? '',
-  })
+    [baseline, setBaseline] = useState(previous?.baselineMinutes?.toString() ?? ''),
+    [minutes, setMinutes] = useState(() => minutesOf(previous)),
+    [seeded, setSeeded] = useState(previous?.id)
   const submission = useSubmission(onSaved)
+  const binding = useDraftBinding(
+    `${evidenceLabel(data)} · report ${report?.id ?? 'not created yet'}`
+  )
+  // Background reloads keep this form mounted; re-seed it while nothing is typed.
+  if (!binding.pinned && seeded !== previous?.id) {
+    setSeeded(previous?.id)
+    setMinutes(minutesOf(previous))
+    setBaseline(previous?.baselineMinutes?.toString() ?? '')
+  }
+  // A typed verdict stays on screen when its report stops being current.
+  if (!report && !binding.pinned)
+    return (
+      <p className={uiStyles.note}>
+        Create a report for the current recorded run and revision before recording a human verdict.
+      </p>
+    )
   const canAccept =
     data.currentChecks.status === 'observed' &&
     data.currentChecks.revision === data.currentRevision &&
-    report.snapshot.revisionKind === 'produced' &&
+    report?.snapshot.revisionKind === 'produced' &&
     !!report.snapshot.runtime?.finishedAt
   function save(event: FormEvent) {
     event.preventDefault()
+    if (!report || binding.stale) return
     const humanMinutes: HumanMinutes = {
       setup: null,
       handling: null,
@@ -78,7 +97,7 @@ export function DecisionForm({
         Review this report’s exact revision against its criteria. Acceptance records your judgement;
         merge still uses the repository’s separate checks and approval controls.
       </p>
-      <form className="mt-4 space-y-3" onSubmit={save}>
+      <form className="mt-4 space-y-3" onSubmit={save} onChange={binding.edit}>
         <fieldset disabled={submission.busy} className="space-y-3">
           <div className="block">
             <label htmlFor={verdictId} className={uiStyles.label}>
@@ -144,7 +163,12 @@ export function DecisionForm({
               onChange={(e) => setBaseline(e.target.value)}
             />
           </label>
-          <button type="submit" className={uiStyles.primaryButton}>
+          <StaleDraftNotice binding={binding} canConfirm={!!report} />
+          <button
+            type="submit"
+            className={uiStyles.primaryButton}
+            disabled={!report || binding.stale}
+          >
             {submission.busy ? 'Saving verdict…' : 'Save human verdict'}
           </button>
         </fieldset>
