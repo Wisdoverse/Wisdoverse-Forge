@@ -272,7 +272,6 @@ impl ProjectService {
             error_message: crate::domain::project_clone::public_clone_error_message(
                 &attempt.status,
                 attempt.error_class.as_deref(),
-                attempt.error_message.is_some(),
             ),
             resolved_branch: attempt.resolved_branch.clone(),
             head_sha: attempt.head_sha.clone(),
@@ -354,6 +353,16 @@ mod tests {
             assert!(!shown.contains(&token), "no token marker reaches the client");
             assert_eq!(summary.error_class.as_deref(), Some(class), "the class the badge reads is unchanged");
         }
+
+        // A failed row with a NULL stored message still gets its class summary.
+        let mut null_message = attempt_row("failed");
+        null_message.error_class = Some("timeout".into());
+        null_message.error_message = None;
+        assert_eq!(
+            ProjectService::clone_summary_of(&null_message).error_message,
+            Some(CloneErrorClass::Timeout.public_summary()),
+            "the summary is chosen by status and class, not by the stored column"
+        );
 
         // Missing or unknown class: the generic internal summary.
         for class in [None, Some("docker_driver".to_string())] {

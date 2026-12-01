@@ -964,21 +964,18 @@ pub fn clone_class_summary(error_class: Option<&str>) -> &'static str {
 ///
 /// By construction it never contains stored or runtime text: it is not given
 /// the stored `error_message` column (git output, Docker errors, historical
-/// rows), only whether one exists, and it returns compiled-in text. A cancelled
-/// attempt gets [`CLONE_CANCELLED_SUMMARY`]; every other attempt gets its class
-/// summary. The stored column stays available to operators in the database.
-pub fn public_clone_error_message(
-    status: &str,
-    error_class: Option<&str>,
-    has_stored_message: bool,
-) -> Option<&'static str> {
-    if !has_stored_message {
-        return None;
+/// rows) at all, and it returns compiled-in text chosen by status and class. A
+/// failed attempt always gets its class summary (even when the stored column is
+/// NULL); a cancelled attempt gets [`CLONE_CANCELLED_SUMMARY`]; any other status
+/// has no message. The stored column stays available to operators.
+pub fn public_clone_error_message(status: &str, error_class: Option<&str>) -> Option<&'static str> {
+    if status == CloneAttemptStatus::Failed.as_str() {
+        Some(clone_class_summary(error_class))
+    } else if status == CloneAttemptStatus::Cancelled.as_str() {
+        Some(CLONE_CANCELLED_SUMMARY)
+    } else {
+        None
     }
-    if status == CloneAttemptStatus::Cancelled.as_str() {
-        return Some(CLONE_CANCELLED_SUMMARY);
-    }
-    Some(clone_class_summary(error_class))
 }
 
 /// A clone failure inside Forge rather than in git. The attempt stores only the
@@ -1002,9 +999,6 @@ pub enum CloneInternalFailure {
 }
 
 impl CloneInternalFailure {
-    pub const ALL: [Self; 6] =
-        [Self::Runtime, Self::RuntimeResult, Self::Storage, Self::TargetExists, Self::Credential, Self::Database];
-
     pub fn public_summary(self) -> &'static str {
         match self {
             Self::Runtime => {

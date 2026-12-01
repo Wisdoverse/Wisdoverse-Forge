@@ -1585,8 +1585,24 @@ async fn clone_failed_event_and_audit_read_carry_no_git_output(pool: PgPool) {
     .await
     .expect("read clone.failed audit rows");
     assert!(!stored_details.is_empty(), "a clone.failed event was written");
+    let auth_summary = agentforge_api::domain::project_clone::CloneErrorClass::Auth.public_summary();
     for details in &stored_details {
         assert!(!details.contains(&marker), "the clone.failed payload must not carry the git-output marker");
+        // The audit row holds exactly the fixed class summary ("Permission denied" classifies as auth).
+        let parsed: serde_json::Value = serde_json::from_str(details).expect("audit details are JSON");
+        assert_eq!(parsed["error_class"], "auth", "git output classified as auth");
+        assert_eq!(parsed["error_message"], auth_summary, "audit payload carries the exact class summary");
+        // The realtime frame is built by the same function from the same details.
+        let frame = agentforge_api::domain::project_clone::CloneEvent::ws_frame(
+            "clone.failed",
+            "failed",
+            Uuid::now_v7(),
+            project_id,
+            &parsed,
+        );
+        let frame_text = frame.to_string();
+        assert!(frame_text.contains(auth_summary), "realtime payload carries the exact class summary");
+        assert!(!frame_text.contains(&marker), "realtime payload must not carry the git-output marker");
     }
 
     // A historical row written before #1323 with git output in its details.
