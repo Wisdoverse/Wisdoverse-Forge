@@ -23,6 +23,19 @@ export function useDraftBinding(current: string) {
   }
 }
 
+/** The draft's first field: where focus goes when its confirmation closes. */
+function focusDraft(form: HTMLFormElement | null | undefined) {
+  form?.querySelector<HTMLElement>('textarea, select')?.focus()
+}
+/** Stable ref callback: a focused confirmation removed by an update hands focus to the draft. */
+function keepFocusInDraft(button: HTMLButtonElement | null) {
+  if (!button) return
+  const form = button.form
+  return () => {
+    if (document.activeElement === button) focusDraft(form)
+  }
+}
+
 export function StaleDraftNotice({
   binding,
   canConfirm = true,
@@ -41,11 +54,12 @@ export function StaleDraftNotice({
         <button
           // A new target remounts the button, so a press that began on another target is dropped.
           key={binding.current}
+          ref={keepFocusInDraft}
           type="button"
           className={uiStyles.secondaryButton}
           onClick={(event) => {
             // The notice closes on confirmation; keep focus in the draft.
-            event.currentTarget.form?.querySelector<HTMLElement>('textarea, select')?.focus()
+            focusDraft(event.currentTarget.form)
             binding.confirm()
           }}
         >
