@@ -185,11 +185,7 @@ pub async fn sso_callback(
 ) -> Response {
     let redirect_uri = sso_callback_uri(&state);
     if let Some(error) = query.error.as_deref() {
-        let reason = match error {
-            "access_denied" => "Sign-in was cancelled at the provider.",
-            other => return sso_spa_fallback(&state, &format!("The sign-in provider reported: {other}")),
-        };
-        return sso_spa_fallback(&state, reason);
+        return sso_spa_fallback(&state, SsoPolicy::callback_error_code(error));
     }
     let Some(code) = query.code.as_deref() else {
         return sso_spa_fallback(&state, "The sign-in provider did not return a code. Start sign-in again.");

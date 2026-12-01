@@ -112,6 +112,18 @@ impl SsoPolicy {
         diff == 0
     }
 
+    /// Closed set of `auth_error` codes for a provider callback `error`
+    /// (#1323): `access_denied` stays (the login page shows "sign-in was
+    /// cancelled"); every other value becomes `sso_failed` and is logged
+    /// redacted, so provider text never reaches the redirect URL.
+    pub fn callback_error_code(error: &str) -> &'static str {
+        if error == "access_denied" {
+            return "access_denied";
+        }
+        crate::domain::dependency_error::log_dependency_failure("oidc_provider", "authorization callback", error);
+        "sso_failed"
+    }
+
     /// User-facing message for a provider error on the login page.
     pub fn start_over_message(err: &AppError) -> String {
         match &err.kind {
@@ -178,6 +190,18 @@ mod tests {
         assert!(shown.contains("did not sign you in"), "login page must explain the failure");
         assert!(!shown.contains(host), "login page must not carry the provider error (host marker)");
         assert!(!shown.contains(&secret), "login page must not carry the secret marker");
+    }
+
+    #[test]
+    fn callback_error_maps_to_a_closed_set_of_codes() {
+        assert_eq!(SsoPolicy::callback_error_code("access_denied"), "access_denied");
+        let (provider_error, host, secret) =
+            crate::domain::dependency_error::test_support::dependency_error_with_secret();
+        for raw in ["server_error", "temporarily_unavailable", "invalid_scope", provider_error.as_str()] {
+            let code = SsoPolicy::callback_error_code(raw);
+            assert_eq!(code, "sso_failed", "every non-cancel provider error maps to the fixed code");
+            assert!(!code.contains(host) && !code.contains(&secret), "the code carries no provider text (markers)");
+        }
     }
 
     #[test]
