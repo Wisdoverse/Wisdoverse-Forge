@@ -69,6 +69,30 @@ describe('check-bundle-budget.mjs', () => {
     )
   })
 
+  it('uses the exact src across quoted and unquoted module scripts', () => {
+    const html =
+      '<script data-src="/assets/missing.js" type="module" src=/assets/index-a.js></script>' +
+      "<script TYPE=MODULE title='x > y' src='/assets/vendor-b.js'></script>"
+    const measured = measureDist(fixture({ ...builtDist, 'index.html': html }))
+    expect(measured.entry).toBe('assets/index-a.js, assets/vendor-b.js')
+    expect(measured.entryGzip).toBe(gz(entryJs) + gz(lazyJs))
+  })
+
+  it.each([
+    '<script type="module" data-src="/assets/index-a.js"></script>',
+    '<script data-type="module" src="/assets/index-a.js"></script>',
+    '<script type=module-extra src="/assets/index-a.js"></script>',
+    '<body><noscript><script type=module src=/assets/index-a.js></script></noscript></body>',
+    '<template><script type=module src=/assets/index-a.js></script></template>',
+    `<script title='type="module"' src="/assets/index-a.js"></script>`,
+    `<script type="module" title='src="/assets/index-a.js"'></script>`,
+    `<script>const text = '<script type="module" src="/assets/index-a.js">'</script>`,
+  ])('does not count decoy module markup %s', (html) => {
+    expect(measureDist(fixture({ ...builtDist, 'index.html': html })).error).toMatch(
+      /No entry chunk/
+    )
+  })
+
   it('ignores a commented-out script', () => {
     const html =
       '<!-- <script type="module" src="/assets/vendor-b.js"></script> -->' + builtDist['index.html']
