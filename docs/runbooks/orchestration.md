@@ -492,6 +492,61 @@ signals. It does **not** replace the 24h trend review, canary timeline,
 rollback drill record, dashboard links, alert-routing confirmation, browser
 fallback check, or owner signoffs.
 
+## Task Prerequisite Release
+
+When a prerequisite completes, Forge queues eligible tasks that were waiting for it.
+The periodic reconciler also finds ready tasks after an interrupted release.
+Agents check prerequisites again when claiming work.
+All three paths accept compact, dashed, braced, and URN spellings of a UUID.
+
+Migration 108 adds the partial GIN index `idx_orch_tasks_waiting_dependency_ids` to an existing database.
+PostgreSQL builds the index concurrently. Existing task declarations keep their original spelling.
+These queries show the migration receipt and index state after an interrupted build.
+
+```sql
+SELECT version, success FROM _sqlx_migrations WHERE version = 108;
+SELECT indisready, indisvalid
+FROM pg_index
+WHERE indexrelid = to_regclass('public.idx_orch_tasks_waiting_dependency_ids');
+```
+
+A completed upgrade has a successful ledger entry and both index flags set to true.
+If migration 108 is pending and its build has stopped, this command removes the leftover index. Then restart the migration.
+
+```sql
+DROP INDEX CONCURRENTLY IF EXISTS public.idx_orch_tasks_waiting_dependency_ids;
+```
+
+### Measure Completion Lookup
+
+Use the repository Rust toolchain and a disposable PostgreSQL instance. The database user needs permission to create test databases.
+Set `DATABASE_URL` to that instance and run the benchmark from the repository root.
+
+```bash
+cd rust
+cargo test --locked -p agentforge-jobs --test dependency_release_benchmark -- --ignored --nocapture
+```
+
+The benchmark runs the completion transaction's dependency lookup and checks the returned task.
+It seeds 1,000, 10,000, and 100,000 completed tasks. Each size runs with zero or one percent unrelated waiting tasks.
+It measures one prerequisite, ten prerequisites, and a completion with no dependents.
+Each row reports warm p50 and p95 in microseconds from 30 calls after five warmups.
+Fixture setup and transaction rollback run outside the timed interval.
+
+A local PostgreSQL 18.7 comparison alternated the old and new SQL statements against the same data.
+The table gives database execution p95 in milliseconds from 30 warm samples per statement.
+The SQLx benchmark above also includes the client round trip and row decoding.
+
+| Completed tasks | Other waiting tasks | Prerequisites | Matching dependent | Prior p95 (ms) | Indexed p95 (ms) |
+| ---: | ---: | ---: | :--- | ---: | ---: |
+| 1,000 | 10 | 10 | Yes | 3.08 | 7.87 |
+| 10,000 | 100 | 10 | Yes | 21.31 | 10.73 |
+| 100,000 | 1,000 | 10 | Yes | 119.61 | 15.27 |
+| 100,000 | 1,000 | 1 | Yes | 123.40 | 8.85 |
+| 100,000 | 1,000 | 10 | No | 11.21 | 11.54 |
+
+With 100,000 completed tasks and 1,000 other waiting tasks, median write time for a task entering the wait set rose from 0.96 to 1.18 ms and median WAL from 1,323 to 1,973 bytes.
+
 ## Local Compose Check
 
 Use this path when reproducing against local `prod-ext`:

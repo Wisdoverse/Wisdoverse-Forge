@@ -28,6 +28,7 @@ use sqlx::PgPool;
 use tokio::sync::watch;
 use uuid::Uuid;
 
+use crate::dependency_reconcile::prerequisites_completed;
 use crate::orchestration_realtime::{publish_broadcast, publish_task_update, realtime_projector_enabled};
 use crate::presence_store::{PresenceBackend, RedisRecord};
 
@@ -206,7 +207,8 @@ pub(crate) const LOCK_PARTICIPANT_SQL: &str = r#"SELECT participant.*
            ))
          FOR UPDATE OF participant, agent"#;
 
-pub(crate) const NEXT_DISPATCHABLE_SQL: &str = r#"SELECT task.*
+pub(crate) const NEXT_DISPATCHABLE_SQL: &str = concat!(
+    r#"SELECT task.*
           FROM orchestration_tasks task
           JOIN groups task_group
             ON task_group.id = task.group_id
@@ -250,20 +252,9 @@ pub(crate) const NEXT_DISPATCHABLE_SQL: &str = r#"SELECT task.*
                       THEN jsonb_array_length(task.params->'dependency_ids')
                       ELSE 0 END,
                  0) <= 10
-           AND NOT EXISTS (
-                 SELECT 1
-                   FROM jsonb_array_elements_text(
-                            CASE
-                              WHEN jsonb_typeof(task.params->'dependency_ids') = 'array'
-                                THEN task.params->'dependency_ids'
-                              ELSE '[]'::jsonb
-                            END
-                        ) declared(id)
-                   LEFT JOIN orchestration_tasks prerequisite
-                     ON prerequisite.organization_id = task.organization_id
-                    AND prerequisite.id::text = declared.id
-                  WHERE prerequisite.status IS DISTINCT FROM 'completed'
-               )
+           AND "#,
+    prerequisites_completed!("task"),
+    r#"
            AND NOT EXISTS (
                  SELECT 1
                    FROM jsonb_array_elements_text(
@@ -323,7 +314,8 @@ pub(crate) const NEXT_DISPATCHABLE_SQL: &str = r#"SELECT task.*
            END,
            task.created_at ASC
          FOR UPDATE OF task SKIP LOCKED
-         LIMIT 1"#;
+         LIMIT 1"#
+);
 
 pub(crate) const AVAILABLE_PARTICIPANTS_SQL: &str = r#"SELECT participant.agent_id
           FROM participants participant
@@ -1331,7 +1323,11 @@ fn participant_status_for_ws(status: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agentforge_core::orchestration_protocol::{TaskOutcome, TaskResult};
     use chrono::Utc;
+    use serde_json::{Value, json};
+
+    use crate::{DependencyReconcileWorker, SqlxTaskWriter, TaskWriter};
 
     struct DispatchFixture {
         org_id: Uuid,
@@ -1685,7 +1681,9 @@ mod tests {
         assert!(NEXT_DISPATCHABLE_SQL.contains("agent.workspace_id = task_project.workspace_id"));
         assert!(NEXT_DISPATCHABLE_SQL.contains("task.requires_approval = FALSE"));
         assert!(NEXT_DISPATCHABLE_SQL.contains("parent.status = 'completed'"));
-        assert!(NEXT_DISPATCHABLE_SQL.contains("prerequisite.status IS DISTINCT FROM 'completed'"));
+        assert!(NEXT_DISPATCHABLE_SQL.contains("SELECT prerequisite.status"));
+        assert!(NEXT_DISPATCHABLE_SQL.contains("prerequisite.id = CASE"));
+        assert!(NEXT_DISPATCHABLE_SQL.contains(") IS DISTINCT FROM 'completed'"));
         assert!(NEXT_DISPATCHABLE_SQL.contains("requiredInputs"));
         assert!(CLAIM_TASK_SQL.contains("agent.workspace_id = task_project.workspace_id"));
         assert!(CLAIM_TASK_SQL.contains("task.requires_approval = FALSE"));
@@ -1832,6 +1830,279 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(invalid_states, vec!["queued"; 4]);
+    }
+
+    struct PrerequisiteCase {
+        id: Uuid,
+        title: String,
+        claimable: bool,
+        release_on_completion: bool,
+        release_on_reconcile: bool,
+    }
+
+    // Compute the expected task states using Rust's UUID parser and a known set
+    // of completed tasks, independently of the SQL normalization and joins.
+    async fn seed_prerequisite_matrix(
+        pool: &PgPool,
+        fixture: &DispatchFixture,
+        status: &str,
+    ) -> (Uuid, Vec<PrerequisiteCase>) {
+        let source = Uuid::parse_str("aBcDeF01-A2b3-c4D5-E6f7-9876543210aB").unwrap();
+        let other_done = Uuid::new_v4();
+        let unfinished = Uuid::new_v4();
+        let failed = Uuid::new_v4();
+        let canceled = Uuid::new_v4();
+        let missing = Uuid::new_v4();
+        let foreign = Uuid::new_v4();
+        let foreign_org = Uuid::new_v4();
+        let numeric_uuid = Uuid::parse_str("10000000000000000000000000000000").unwrap();
+        sqlx::query("INSERT INTO organizations (id, name, slug) VALUES ($1, 'Foreign', $2)")
+            .bind(foreign_org)
+            .bind(format!("foreign-{foreign_org}"))
+            .execute(pool)
+            .await
+            .unwrap();
+        for (id, org, state) in [
+            (source, fixture.org_id, "completed"),
+            (other_done, fixture.org_id, "completed"),
+            (numeric_uuid, fixture.org_id, "completed"),
+            (unfinished, fixture.org_id, "working"),
+            (failed, fixture.org_id, "failed"),
+            (canceled, fixture.org_id, "canceled"),
+            (foreign, foreign_org, "completed"),
+        ] {
+            sqlx::query(
+                "INSERT INTO orchestration_tasks (id, organization_id, title, status, created_by) \
+                 VALUES ($1, $2, 'prerequisite', $3, $4)",
+            )
+            .bind(id)
+            .bind(org)
+            .bind(state)
+            .bind(fixture.user_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+
+        let mut declarations = vec![
+            ("no declaration".into(), None, None),
+            ("empty list".into(), None, Some(json!([]))),
+            ("completed parent".into(), Some(source), None),
+            ("foreign completed parent".into(), Some(foreign), Some(json!([source]))),
+            ("unfinished parent".into(), Some(unfinished), Some(json!([source]))),
+            ("independent completed task".into(), None, Some(json!([other_done]))),
+            ("object with completed parent".into(), Some(source), Some(json!({"unrelated": true}))),
+            ("object with matching key".into(), None, Some(json!({source.to_string(): true}))),
+            ("scalar with matching value".into(), None, Some(json!(source))),
+            ("uppercase scalar".into(), None, Some(json!(source.to_string().to_ascii_uppercase()))),
+            ("uppercase object key".into(), None, Some(json!({source.to_string().to_ascii_uppercase(): true}))),
+            ("JSON null with completed parent".into(), Some(source), Some(Value::Null)),
+        ];
+        let mixed = "aBcDeF01-A2b3-c4D5-E6f7-9876543210aB";
+        for (name, spelling) in [
+            ("hyphenated", source.to_string()),
+            ("mixed-case", mixed.to_string()),
+            ("compact", source.simple().to_string()),
+            ("uppercase compact", source.simple().to_string().to_ascii_uppercase()),
+            ("braced", format!("{{{mixed}}}")),
+            ("URN", format!("UrN:uUiD:{mixed}")),
+        ] {
+            declarations.push((name.into(), None, Some(json!([spelling]))));
+            declarations.push((format!("{name} with duplicate"), None, Some(json!([spelling, source]))));
+            declarations.push((format!("{name} with completed peer"), None, Some(json!([other_done, spelling]))));
+            for (peer, id) in [
+                ("missing", missing),
+                ("unfinished", unfinished),
+                ("failed", failed),
+                ("canceled", canceled),
+                ("foreign", foreign),
+            ] {
+                declarations.push((format!("{name} with {peer} peer"), None, Some(json!([spelling, id]))));
+            }
+        }
+        for (name, invalid) in [
+            ("non-UUID text", json!("invalid")),
+            ("non-ASCII text", json!("Ａbcdef01-a2b3-c4d5-e6f7-9876543210ab")),
+            ("PostgreSQL-only hyphens", json!("abcd-ef01-a2b3-c4d5-e6f7-9876-5432-10ab")),
+            ("braced compact", json!(format!("{{{}}}", source.simple()))),
+            ("URN compact", json!(format!("urn:uuid:{}", source.simple()))),
+            ("trailing newline", json!(format!("{source}\n"))),
+            ("number with UUID digits", json!(1e31_f64)),
+            ("nested array", json!([source])),
+            ("object element", json!({"id": source})),
+            ("boolean element", json!(true)),
+            ("null element", Value::Null),
+        ] {
+            declarations.push((name.into(), Some(source), Some(json!([source, invalid]))));
+        }
+        declarations.push(("over claim limit".into(), None, Some(json!(vec![source; 11]))));
+
+        let completed = [source, other_done, numeric_uuid];
+        let canonical = source.to_string();
+        let declarations = declarations
+            .into_iter()
+            .map(|(title, parent, declaration)| (fixture.org_id, title, parent, declaration))
+            .chain([(
+                foreign_org,
+                "foreign object with matching key".into(),
+                None,
+                Some(json!({canonical.as_str(): true})),
+            )]);
+        let mut cases = Vec::new();
+        for (org_id, title, parent, declaration) in declarations {
+            let parsed: Option<Vec<Uuid>> = declaration.as_ref().and_then(Value::as_array).map_or_else(
+                || Some(Vec::new()),
+                |items| items.iter().map(|item| Uuid::parse_str(item.as_str()?).ok()).collect(),
+            );
+            let ready = parent.is_none_or(|id| completed.contains(&id))
+                && parsed.as_ref().is_some_and(|ids| ids.iter().all(|id| completed.contains(id)));
+            let ids = parsed.as_deref().unwrap_or_default();
+            let claim_shape = declaration.as_ref().is_none_or(Value::is_array);
+            let legacy_completion_match = declaration.as_ref().is_some_and(|value| {
+                value.as_str() == Some(canonical.as_str()) || value.get(canonical.as_str()).is_some()
+            });
+            let own_organization = org_id == fixture.org_id;
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO orchestration_tasks
+                       (id, organization_id, group_id, title, status, parent_task_id, blocked_reason, blocked_metadata, params, created_by)
+                   VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $5 = 'blocked' THEN 'waiting_dependency' END,
+                           CASE WHEN $5 = 'blocked' THEN '{"fixture":true}'::jsonb END, $7, $8)"#,
+            )
+            .bind(id)
+            .bind(org_id)
+            .bind(own_organization.then_some(fixture.group_a))
+            .bind(&title)
+            .bind(status)
+            .bind(parent)
+            .bind(declaration.map(|ids| json!({"dependency_ids": ids})))
+            .bind(fixture.user_id)
+            .execute(pool)
+            .await
+            .unwrap();
+            cases.push(PrerequisiteCase {
+                id,
+                title,
+                claimable: own_organization && ready && claim_shape && ids.len() <= 10,
+                release_on_completion: own_organization
+                    && ready
+                    && (parent == Some(source) || ids.contains(&source) || legacy_completion_match),
+                release_on_reconcile: ready && (parent.is_some() || !ids.is_empty()),
+            });
+        }
+        (source, cases)
+    }
+
+    async fn assert_prerequisite_release(
+        pool: &PgPool,
+        cases: &[PrerequisiteCase],
+        expected_release: impl Fn(&PrerequisiteCase) -> bool,
+    ) {
+        for case in cases {
+            let state: (String, Option<String>, Option<Value>) = sqlx::query_as(
+                "SELECT status, blocked_reason, blocked_metadata FROM orchestration_tasks WHERE id = $1",
+            )
+            .bind(case.id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            let expected = if expected_release(case) {
+                ("queued".to_string(), None, None)
+            } else {
+                ("blocked".to_string(), Some("waiting_dependency".to_string()), Some(json!({"fixture": true})))
+            };
+            assert_eq!(state, expected, "{}", case.title);
+        }
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn prerequisite_matrix_matches_rust_uuid_parser_on_claim(pool: PgPool) {
+        let fixture = seed_dispatch_fixture(&pool).await;
+        let agent_id = seed_agent_participant(&pool, &fixture).await;
+        let (_, cases) = seed_prerequisite_matrix(&pool, &fixture, "queued").await;
+        let writer = SqlxTaskWriter::new(pool.clone());
+        let mut claimed_ids = HashSet::new();
+        while let Some((task, participant)) = claim_next_task_for_participant(&pool, agent_id).await.unwrap() {
+            let case = cases.iter().find(|case| case.id == task.id).expect("claimed matrix task");
+            assert!(case.claimable && claimed_ids.insert(task.id), "{}", case.title);
+            assert_eq!(task.status, "working");
+            assert_eq!(participant.status, "busy");
+            assert!(task.lease_expires_at.is_some());
+            writer
+                .apply(
+                    fixture.org_id,
+                    TaskResult {
+                        task_id: task.id,
+                        agent_id,
+                        delivery_id: task.last_assignment_id,
+                        attempt: Some(task.attempt),
+                        outcome: TaskOutcome::Completed { stdout: String::new() },
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        for case in cases {
+            assert_eq!(claimed_ids.contains(&case.id), case.claimable, "{}", case.title);
+        }
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn prerequisite_matrix_matches_rust_uuid_parser_on_completion(pool: PgPool) {
+        let mut previous = sqlx::migrate!("../db/migrations");
+        previous.migrations.to_mut().retain(|migration| migration.version < 108);
+        previous.run(&pool).await.unwrap();
+
+        let fixture = seed_dispatch_fixture(&pool).await;
+        let agent_id = seed_agent_participant(&pool, &fixture).await;
+        let (source, cases) = seed_prerequisite_matrix(&pool, &fixture, "blocked").await;
+        let declarations = "SELECT id, params FROM orchestration_tasks ORDER BY id";
+        let before: Vec<(Uuid, Option<Value>)> = sqlx::query_as(declarations).fetch_all(&pool).await.unwrap();
+        agentforge_db::run_migrations(&pool).await.unwrap();
+        let index_valid: bool = sqlx::query_scalar(
+            "SELECT indisvalid FROM pg_index WHERE indexrelid = 'idx_orch_tasks_waiting_dependency_ids'::regclass",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(index_valid);
+        let after: Vec<(Uuid, Option<Value>)> = sqlx::query_as(declarations).fetch_all(&pool).await.unwrap();
+        assert_eq!(before, after, "migration preserves historical declarations");
+        assert_prerequisite_release(&pool, &cases, |_| false).await;
+
+        let delivery_id = Uuid::new_v4();
+        sqlx::query(
+            "UPDATE orchestration_tasks SET status = 'working', assigned_agent_id = $1, \
+             last_assignment_id = $2, attempt = 1 WHERE id = $3",
+        )
+        .bind(agent_id)
+        .bind(delivery_id)
+        .bind(source)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let writer = SqlxTaskWriter::new(pool.clone());
+        let result = TaskResult {
+            task_id: source,
+            agent_id,
+            delivery_id: Some(delivery_id),
+            attempt: Some(1),
+            outcome: TaskOutcome::Completed { stdout: String::new() },
+        };
+        for _ in 0..2 {
+            writer.apply(fixture.org_id, result.clone()).await.unwrap();
+            assert_prerequisite_release(&pool, &cases, |case| case.release_on_completion).await;
+        }
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn prerequisite_matrix_matches_rust_uuid_parser_on_reconcile(pool: PgPool) {
+        let fixture = seed_dispatch_fixture(&pool).await;
+        let (_, cases) = seed_prerequisite_matrix(&pool, &fixture, "blocked").await;
+        let released = DependencyReconcileWorker::tick(&pool).await.unwrap();
+        assert_eq!(released as usize, cases.iter().filter(|case| case.release_on_reconcile).count());
+        assert_prerequisite_release(&pool, &cases, |case| case.release_on_reconcile).await;
+        assert_eq!(DependencyReconcileWorker::tick(&pool).await.unwrap(), 0);
     }
 
     #[sqlx::test(migrations = "../db/migrations")]

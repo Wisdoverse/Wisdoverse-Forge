@@ -39,9 +39,59 @@ pub fn register_metrics() {
     metrics::counter!("agentforge_dependency_reconcile_tick_errors_total").increment(0);
 }
 
+macro_rules! dependency_array {
+    ($task:literal) => {
+        concat!(
+            r#"CASE WHEN jsonb_typeof("#,
+            $task,
+            r#".params->'dependency_ids') = 'array'
+                   THEN "#,
+            $task,
+            r#".params->'dependency_ids' ELSE '[]'::jsonb END"#
+        )
+    };
+}
+pub(crate) use dependency_array;
+
+// Match uuid::Uuid::parse_str's four ASCII forms. PostgreSQL accepts other
+// hyphen placements, so guard the declaration-side cast with the Rust grammar.
+// A scalar lookup keeps the prerequisite check on the task's UUID key.
+macro_rules! prerequisites_completed {
+    ($task:literal) => {
+        concat!(
+            r#"NOT EXISTS (
+                SELECT 1
+                  FROM jsonb_array_elements("#, $crate::dependency_reconcile::dependency_array!($task), r#") declaration(value)
+                 CROSS JOIN LATERAL (VALUES (declaration.value #>> '{}')) spelling(id)
+                 CROSS JOIN LATERAL (VALUES (
+                    CASE octet_length(spelling.id)
+                      WHEN 45 THEN CASE WHEN lower(left(spelling.id, 9) COLLATE "C") = 'urn:uuid:'
+                                        THEN substr(spelling.id, 10) END
+                      WHEN 38 THEN CASE WHEN left(spelling.id, 1) = '{' AND right(spelling.id, 1) = '}'
+                                        THEN substr(spelling.id, 2, 36) END
+                      ELSE spelling.id
+                    END
+                 )) normalized(id)
+                 WHERE (
+                        SELECT prerequisite.status
+                          FROM orchestration_tasks prerequisite
+                         WHERE prerequisite.organization_id = "#, $task, r#".organization_id
+                           AND prerequisite.id = CASE
+                                WHEN jsonb_typeof(declaration.value) = 'string'
+                                 AND normalized.id COLLATE "C" ~* E'\\A(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\\Z'
+                                THEN normalized.id::uuid
+                           END
+                 ) IS DISTINCT FROM 'completed'
+          )"#
+        )
+    };
+}
+pub(crate) use prerequisites_completed;
+
 /// Reconcile SQL — kept as a `pub(crate) const` so the query-shape unit
 /// test pins the tenant and current-state predicates.
-pub(crate) const RECONCILE_SQL: &str = r#"UPDATE orchestration_tasks AS child
+pub(crate) const RECONCILE_SQL: &str = concat!(
+    r#"UPDATE orchestration_tasks AS child
         SET status = 'queued',
             blocked_reason = NULL,
             blocked_metadata = NULL,
@@ -51,20 +101,9 @@ pub(crate) const RECONCILE_SQL: &str = r#"UPDATE orchestration_tasks AS child
           AND child.assigned_agent_id IS NULL
           AND child.requires_approval = FALSE
           AND (
-                (
-                  child.parent_task_id IS NOT NULL
-                  AND EXISTS (
-                        SELECT 1
-                          FROM orchestration_tasks parent
-                         WHERE parent.id = child.parent_task_id
-                           AND parent.organization_id = child.organization_id
-                           AND parent.status = 'completed'
-                  )
-                )
-                OR (
-                  jsonb_typeof(child.params->'dependency_ids') = 'array'
-                  AND jsonb_array_length(child.params->'dependency_ids') > 0
-                )
+                child.parent_task_id IS NOT NULL
+                OR (jsonb_typeof(child.params->'dependency_ids') = 'array'
+                    AND child.params->'dependency_ids' <> '[]'::jsonb)
           )
           AND (
                 child.parent_task_id IS NULL
@@ -76,36 +115,38 @@ pub(crate) const RECONCILE_SQL: &str = r#"UPDATE orchestration_tasks AS child
                         AND parent.status = 'completed'
                 )
           )
-          AND NOT EXISTS (
-                SELECT 1
-                  FROM jsonb_array_elements_text(
-                           CASE
-                             WHEN jsonb_typeof(child.params->'dependency_ids') = 'array'
-                               THEN child.params->'dependency_ids'
-                             ELSE '[]'::jsonb
-                           END
-                       ) declared(id)
-                  LEFT JOIN orchestration_tasks prerequisite
-                    ON prerequisite.organization_id = child.organization_id
-                   AND prerequisite.id::text = declared.id
-                 WHERE prerequisite.status IS DISTINCT FROM 'completed'
-          )
-        RETURNING child.*"#;
+          AND "#,
+    prerequisites_completed!("child"),
+    r#"
+        RETURNING child.*"#
+);
 
 /// Release dependents of one completed task inside the completion transaction.
 /// Shared by HTTP and sidecar-result completion paths so neither can strand
 /// ready work until the periodic reconciler runs.
-pub const RELEASE_TASK_DEPENDENTS_SQL: &str = r#"UPDATE orchestration_tasks dependent
+pub const RELEASE_TASK_DEPENDENTS_SQL: &str = concat!(
+    r#"UPDATE orchestration_tasks dependent
         SET status = 'queued',
             blocked_reason = NULL,
             blocked_metadata = NULL,
             updated_at = NOW()
         WHERE dependent.organization_id = $1
-          AND (dependent.parent_task_id = $2 OR dependent.params->'dependency_ids' ? $2::text)
+          AND (
+                dependent.parent_task_id = $2
+                OR (
+                    lower((dependent.params->'dependency_ids')::text COLLATE "C")::jsonb ?| ARRAY[
+                        $2::text, replace($2::text, '-', ''),
+                        '{' || $2::text || '}', 'urn:uuid:' || $2::text
+                    ]
+                    -- Historical scalar declarations and object keys match only the canonical spelling.
+                    AND (jsonb_typeof(dependent.params->'dependency_ids') = 'array'
+                         OR dependent.params->'dependency_ids' ? $2::text)
+                )
+          )
           AND dependent.status = 'blocked'
           AND dependent.blocked_reason = 'waiting_dependency'
           AND dependent.assigned_agent_id IS NULL
-          AND dependent.requires_approval = FALSE
+          AND NOT dependent.requires_approval
           AND (
                 dependent.parent_task_id IS NULL
                 OR EXISTS (
@@ -116,21 +157,11 @@ pub const RELEASE_TASK_DEPENDENTS_SQL: &str = r#"UPDATE orchestration_tasks depe
                         AND parent.status = 'completed'
                 )
           )
-          AND NOT EXISTS (
-                SELECT 1
-                  FROM jsonb_array_elements_text(
-                           CASE
-                             WHEN jsonb_typeof(dependent.params->'dependency_ids') = 'array'
-                               THEN dependent.params->'dependency_ids'
-                             ELSE '[]'::jsonb
-                           END
-                       ) declared(id)
-                  LEFT JOIN orchestration_tasks prerequisite
-                    ON prerequisite.organization_id = dependent.organization_id
-                   AND prerequisite.id::text = declared.id
-                 WHERE prerequisite.status IS DISTINCT FROM 'completed'
-          )
-        RETURNING dependent.*"#;
+          AND "#,
+    prerequisites_completed!("dependent"),
+    r#"
+        RETURNING dependent.*"#
+);
 
 pub async fn release_task_dependents_in_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -267,7 +298,9 @@ mod tests {
             "explicit prerequisite lookups must remain tenant-scoped"
         );
         assert!(
-            RECONCILE_SQL.contains("prerequisite.status IS DISTINCT FROM 'completed'"),
+            RECONCILE_SQL.contains("SELECT prerequisite.status")
+                && RECONCILE_SQL.contains("prerequisite.id = CASE")
+                && RECONCILE_SQL.contains(") IS DISTINCT FROM 'completed'"),
             "reconcile must retain tasks with unfinished or missing prerequisites"
         );
     }
