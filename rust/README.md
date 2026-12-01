@@ -134,3 +134,23 @@ Each named integration step enforces its required pass count.
 Run `python3 scripts/check-rust-test-skips.py` from the repository root to check formatted Rust test functions for explicit
 early success returns. This guard covers the common `return;` and `return Ok(())` forms. Assertions still need to cover
 the result of each operation, including branches that reach the end of the function.
+
+### Unused Rust dependency report
+
+Install the pinned [cargo-machete 0.10.1](https://github.com/bnjbvr/cargo-machete/releases/tag/v0.10.1).
+Run these commands from the repository root:
+
+```sh
+cargo install --locked cargo-machete --version 0.10.1
+node scripts/report-rust-unused-deps.mjs
+```
+
+The report compares the current Rust workspace with `rust/unused-dependencies-baseline.tsv`.
+Each row has a repository-relative manifest path, package name, and dependency name.
+The scanner excludes build output and the vendored SQLx sources under `rust/third_party`.
+A successful scan reports additions and removals with exit code 0.
+A tool error or an incomplete scan returns exit code 2.
+
+Review each finding before changing a dependency.
+Generated code and build scripts can account for findings such as `prost` and `tonic-prost-build`.
+Use `node scripts/report-rust-unused-deps.mjs --snapshot` to print the current rows when validating a baseline change.
