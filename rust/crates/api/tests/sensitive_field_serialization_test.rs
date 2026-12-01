@@ -8,6 +8,8 @@
 //! `#[serde(skip_serializing)]` or `#[serde(skip)]`, unless its key is in
 //! [`ALLOWLIST`] with a reason. A stale allowlist entry (one that no longer
 //! matches an unguarded sensitive field) also fails, so the list cannot rot.
+//! The allowlist applies to module-level structs only: a row struct declared
+//! inside a function body or other block must carry the attribute.
 //!
 //! Anything the scanner cannot classify fails loudly instead of being skipped:
 //! a file that does not parse, a `cfg_attr` derive, a tuple struct in scope, a
@@ -26,7 +28,7 @@ use syn::{Attribute, Fields, ItemMod, ItemStruct, Token, UseRename};
 const ALLOWLIST: &[(&str, &str)] = &[
     (
         "db/src/entities.rs::ContextPreview.task_draft_hash",
-        "digest of the caller's own task draft, a freshness check, not a credential",
+        "digest of the task draft, a freshness check, not a credential",
     ),
     (
         "db/src/entities.rs::ContextPreview.preview_hash",
@@ -34,7 +36,7 @@ const ALLOWLIST: &[(&str, &str)] = &[
     ),
     (
         "db/src/entities.rs::License.license_key",
-        "returned by the /licenses routes today, which serialise the row; hiding it changes that response (follow-up)",
+        "returned by the /licenses routes today, which serialise the row, and logged on activation; tracked in #1430",
     ),
     ("db/src/entities.rs::SshKey.public_key", "a public SSH key, shown to its owner by design, not secret material"),
     ("db/src/entities.rs::Setting.key", "the name of a setting, not key material"),
@@ -76,8 +78,10 @@ fn is_sensitive_field_name(name: &str) -> bool {
 struct ScanReport {
     /// `<file>::<path>::<Struct>` for every in-scope (`Serialize` + `FromRow`) struct.
     in_scope_structs: Vec<String>,
-    /// Key of every sensitive field WITHOUT a skip attribute.
+    /// Key of every sensitive field WITHOUT a skip attribute on a module-level struct.
     unguarded: Vec<String>,
+    /// Same, for row structs declared inside a block; these cannot be allowlisted.
+    local_unguarded: Vec<String>,
     /// Constructs the scanner refuses to guess about.
     unsupported: Vec<String>,
 }
@@ -88,7 +92,8 @@ fn sensitive_fields_on_row_structs_are_never_serialized() {
     let mut report = ScanReport::default();
     for file in crate_src_files(&crates_dir) {
         let source = fs::read_to_string(&file).expect("read rust source");
-        let label = file.strip_prefix(&crates_dir).unwrap_or(&file).display().to_string();
+        let label =
+            file.strip_prefix(&crates_dir).unwrap_or(&file).to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
         scan_source(&label, &source, &mut report);
     }
 
@@ -99,13 +104,7 @@ fn sensitive_fields_on_row_structs_are_never_serialized() {
         "scan found no `User` row struct; the scanner no longer recognises this codebase's derives"
     );
 
-    let allowed = |key: &str| ALLOWLIST.iter().any(|(entry, _)| *entry == key);
-    let violations: Vec<String> = report
-        .unguarded
-        .iter()
-        .filter(|key| !allowed(key.as_str()))
-        .map(|key| format!("{key} needs #[serde(skip_serializing)] or an ALLOWLIST entry with a reason"))
-        .collect();
+    let violations = guard_failures(&report);
     assert!(violations.is_empty(), "sensitive database fields would be serialised:\n{}", violations.join("\n"));
 
     let stale: Vec<&str> = ALLOWLIST
@@ -118,6 +117,21 @@ fn sensitive_fields_on_row_structs_are_never_serialized() {
         "stale ALLOWLIST entries (no unguarded sensitive field matches them; remove them):\n{}",
         stale.join("\n")
     );
+}
+
+/// Unguarded sensitive fields that the allowlist does not excuse.
+fn guard_failures(report: &ScanReport) -> Vec<String> {
+    let allowed = |key: &str| ALLOWLIST.iter().any(|(entry, _)| *entry == key);
+    let module_level = report
+        .unguarded
+        .iter()
+        .filter(|key| !allowed(key.as_str()))
+        .map(|key| format!("{key} needs #[serde(skip_serializing)] or an ALLOWLIST entry with a reason"));
+    let local = report
+        .local_unguarded
+        .iter()
+        .map(|key| format!("{key} is a local row struct; local row structs must carry #[serde(skip_serializing)]"));
+    module_level.chain(local).collect()
 }
 
 #[test]
@@ -161,6 +175,11 @@ mod nested {
     }
 }
 
+#[derive(serde::r#Serialize, sqlx::r#FromRow)]
+struct RawDerive {
+    session_token: String,
+}
+
 #[derive(Debug, Serialize)]
 struct NotARow {
     pub token_hash: String,
@@ -184,12 +203,44 @@ struct NotSerialized {
             "fixture.rs::Guarded.signing_key",
             "fixture.rs::OneLine.session_token",
             "fixture.rs::nested::deeper::Inner.license_key",
+            "fixture.rs::RawDerive.session_token",
         ]
     );
     assert_eq!(
         report.in_scope_structs,
-        ["fixture.rs::Leaky", "fixture.rs::Guarded", "fixture.rs::OneLine", "fixture.rs::nested::deeper::Inner"]
+        [
+            "fixture.rs::Leaky",
+            "fixture.rs::Guarded",
+            "fixture.rs::OneLine",
+            "fixture.rs::nested::deeper::Inner",
+            "fixture.rs::RawDerive",
+        ]
     );
+}
+
+#[test]
+fn sensitive_field_scan_never_allowlists_local_row_structs() {
+    // `db/src/entities.rs::Setting.key` is allowlisted; a function-local struct
+    // with the same file, name and field must still fail.
+    let source = r#"
+#[derive(Serialize, FromRow)]
+pub struct Setting { pub key: String }
+
+impl Store {
+    fn load(&self) {
+        #[derive(Serialize, sqlx::FromRow)]
+        struct Setting { key: String }
+    }
+}
+"#;
+    let mut report = ScanReport::default();
+    scan_source("db/src/entities.rs", source, &mut report);
+
+    assert!(report.unsupported.is_empty(), "{:?}", report.unsupported);
+    assert_eq!(report.unguarded, ["db/src/entities.rs::Setting.key"]);
+    let failures = guard_failures(&report);
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].contains("local row structs must carry"), "{failures:?}");
 }
 
 #[test]
@@ -237,7 +288,7 @@ fn sensitive_field_names_cover_known_secret_shapes() {
 /// Parses one file and records every in-scope struct's unguarded sensitive fields.
 fn scan_source(label: &str, source: &str, report: &mut ScanReport) {
     match syn::parse_file(source) {
-        Ok(file) => Scanner { label, modules: Vec::new(), report }.visit_file(&file),
+        Ok(file) => Scanner { label, modules: Vec::new(), block_depth: 0, report }.visit_file(&file),
         Err(error) => report.unsupported.push(format!("{label}: does not parse ({error}); the guard cannot check it")),
     }
 }
@@ -245,6 +296,8 @@ fn scan_source(label: &str, source: &str, report: &mut ScanReport) {
 struct Scanner<'a> {
     label: &'a str,
     modules: Vec<String>,
+    /// Greater than zero inside a function body or other block.
+    block_depth: usize,
     report: &'a mut ScanReport,
 }
 
@@ -267,6 +320,12 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         self.modules.pop();
     }
 
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.block_depth += 1;
+        visit::visit_block(self, block);
+        self.block_depth -= 1;
+    }
+
     fn visit_item_struct(&mut self, item: &'ast ItemStruct) {
         let path = self.path_of(&item.ident.to_string());
         if item.attrs.iter().any(|attr| attr.path().is_ident("cfg_attr") && mentions_row_derive(attr)) {
@@ -286,7 +345,8 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
     }
 
     fn visit_use_rename(&mut self, rename: &'ast UseRename) {
-        if rename.ident == "Serialize" || rename.ident == "FromRow" {
+        let imported = syn::ext::IdentExt::unraw(&rename.ident);
+        if imported == "Serialize" || imported == "FromRow" {
             let path = self.path_of(&rename.rename.to_string());
             self.report.unsupported.push(format!("{path}: `{}` is imported under another name", rename.ident));
         }
@@ -327,6 +387,7 @@ impl Scanner<'_> {
             }
             match is_serde_skipped(&field.attrs) {
                 Ok(true) => {}
+                Ok(false) if self.block_depth > 0 => self.report.local_unguarded.push(format!("{path}.{name}")),
                 Ok(false) => self.report.unguarded.push(format!("{path}.{name}")),
                 Err(error) => {
                     self.report.unsupported.push(format!("{path}.{name}: unreadable serde attribute ({error})"))
@@ -341,7 +402,12 @@ fn derive_names(attrs: &[Attribute]) -> syn::Result<Vec<String>> {
     let mut names = Vec::new();
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("derive")) {
         let paths = attr.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)?;
-        names.extend(paths.iter().filter_map(|path| path.segments.last()).map(|segment| segment.ident.to_string()));
+        names.extend(
+            paths
+                .iter()
+                .filter_map(|path| path.segments.last())
+                .map(|segment| syn::ext::IdentExt::unraw(&segment.ident).to_string()),
+        );
     }
     Ok(names)
 }

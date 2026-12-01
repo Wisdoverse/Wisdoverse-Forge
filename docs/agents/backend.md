@@ -84,9 +84,9 @@ The API uses `route -> service -> domain -> repository` boundaries.
 - Keep container security checks in `rust/crates/platform/src/security.rs`.
 - Block privileged mode, host PID, Docker socket mounts, and missing resource limits.
 - Keep defensive overrides in container creation.
-- Apply `#[serde(skip_serializing)]` to sensitive fields, as enforced for row structs by `rust/crates/api/tests/sensitive_field_serialization_test.rs`.
+- Apply `#[serde(skip_serializing)]` or `#[serde(skip)]` to sensitive fields.
 
-The guard in `rust/crates/api/tests/sensitive_field_serialization_test.rs` covers named fields on structs with direct `Serialize` and `FromRow` derives.
+`rust/crates/api/tests/sensitive_field_serialization_test.rs` checks this attribute on database row structs that derive `Serialize` and `FromRow`.
 
 Sensitive fields include password hashes, API keys, encrypted tokens, nonces, Stripe IDs, and equivalent secret material.
 
