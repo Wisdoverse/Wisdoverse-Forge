@@ -147,6 +147,28 @@ impl CloneRunner for ErrRunner {
     }
 }
 
+/// A runner whose Docker error names a host path and carries a token marker.
+struct LeakyErrRunner {
+    host_path: String,
+    token: String,
+}
+
+#[async_trait::async_trait]
+impl CloneRunner for LeakyErrRunner {
+    async fn run(&self, _spec: CloneRunSpec) -> agentforge_core::AppResult<CloneRunOutcome> {
+        Err(agentforge_core::ErrorKind::Internal(anyhow::anyhow!(
+            "docker create failed: invalid mount config for type \"bind\": bind source path does not exist: {} (registry auth token={})",
+            self.host_path,
+            self.token
+        ))
+        .into())
+    }
+
+    async fn sweep_orphans(&self) -> agentforge_core::AppResult<usize> {
+        Ok(0)
+    }
+}
+
 #[async_trait::async_trait]
 impl CloneRunner for FakeRunner {
     async fn run(&self, spec: CloneRunSpec) -> agentforge_core::AppResult<CloneRunOutcome> {
@@ -1322,8 +1344,8 @@ async fn deleted_project_mid_flight_cancels_without_publishing(pool: PgPool) {
 }
 
 /// A runner that returns `Err` (Docker create/start failed) is treated as an
-/// internal failure: staging is cleaned, the stored message is redacted (it is our
-/// own text, no token), clone.started was emitted, and a bounded retry is
+/// internal failure: staging is cleaned, the stored message is the fixed public
+/// summary (the Docker text is only logged), clone.started was emitted, and a bounded retry is
 /// scheduled. Exercises `finish_failed_redacted` via the runtime-error branch.
 #[sqlx::test(migrations = "../db/migrations")]
 async fn runner_error_cleans_staging_and_schedules_bounded_retry(pool: PgPool) {
@@ -1337,7 +1359,11 @@ async fn runner_error_cleans_staging_and_schedules_bounded_retry(pool: PgPool) {
     assert_eq!(status, "failed");
     assert_eq!(class.as_deref(), Some("internal"), "a runtime error classifies as internal");
     let stored = msg.expect("error_message set");
-    assert!(stored.contains("clone runtime error"), "the internal message is stored: {stored}");
+    assert_eq!(
+        stored,
+        agentforge_api::domain::project_clone::CloneInternalFailure::Runtime.public_summary(),
+        "a runtime error stores the fixed public summary, not the Docker text"
+    );
 
     // clone.started emitted, a bounded retry scheduled, staging cleaned.
     assert_eq!(count_audit(&pool, "clone.started", project_id).await, 1);
@@ -1465,4 +1491,42 @@ async fn poisoned_payload_org_mismatch_does_not_read_across_orgs(pool: PgPool) {
     worker.process_attempt_for_test(home.org_id, project_id, 1).await.expect("correct-org process");
     assert_eq!(runner.call_count(), 1, "the correctly-scoped payload runs the clone exactly once");
     assert_eq!(attempt_status(&pool, project_id, 1).await, "ready", "correct-org process drives the attempt ready");
+}
+
+/// #1323: a runtime error that names a host path and carries a token marker is
+/// neither persisted nor exposed through the project's `CloneSummary`; both
+/// carry the fixed public summary. (The log side is pinned in
+/// `tests/dependency_error_logging.rs`.)
+#[sqlx::test(migrations = "../db/migrations")]
+async fn runtime_error_detail_never_reaches_the_clone_summary(pool: PgPool) {
+    let seed = seed(&pool).await;
+    let project_id = create_cloned_project(&pool, &seed, "LeakyDocker", REPO_URL).await;
+    let host_path = format!("/srv/forge-host-{}/projects", Uuid::new_v4().simple());
+    let token = Uuid::new_v4().simple().to_string();
+    let runner = Arc::new(LeakyErrRunner { host_path: host_path.clone(), token: token.clone() });
+
+    // Run every attempt so the latest one (what the browser sees) is terminal.
+    let worker = worker(&pool, &seed, runner);
+    for attempt in 1..=DEFAULT_MAX_ATTEMPTS {
+        worker.process_attempt_for_test(seed.org_id, project_id, attempt).await.expect("process");
+    }
+
+    let summary_text = agentforge_api::domain::project_clone::CloneInternalFailure::Runtime.public_summary();
+    let (_status, class, stored, _b, _s, _cr) = attempt_row(&pool, project_id, 1).await;
+    let stored = stored.expect("error_message set");
+    assert_eq!(class.as_deref(), Some("internal"), "the failure-kind code stays internal");
+    assert!(!stored.contains(&host_path), "persisted message must not carry the host path marker");
+    assert!(!stored.contains(&token), "persisted message must not carry the token marker");
+    assert_eq!(stored, summary_text, "persisted message is the fixed public summary");
+
+    let exposed = agentforge_api::services::project::ProjectService::from_pool(pool.clone())
+        .get(&scope(&seed), agentforge_core::ProjectId::from(project_id))
+        .await
+        .expect("get project")
+        .clone
+        .expect("clone summary");
+    let exposed = exposed.error_message.expect("exposed error_message");
+    assert!(!exposed.contains(&host_path), "exposed summary must not carry the host path marker");
+    assert!(!exposed.contains(&token), "exposed summary must not carry the token marker");
+    assert_eq!(exposed, summary_text, "exposed summary is the fixed public summary");
 }

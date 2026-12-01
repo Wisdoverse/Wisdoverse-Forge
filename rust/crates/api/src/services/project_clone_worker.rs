@@ -65,8 +65,8 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::domain::project_clone::{
-    CloneAttemptStatus, CloneErrorClass, CloneEvent, CloneOutboxPayload, CloneWorkerError, WorkspaceDirName,
-    decode_outbox_payload, redact,
+    CloneAttemptStatus, CloneErrorClass, CloneEvent, CloneInternalFailure, CloneOutboxPayload, CloneWorkerError,
+    WorkspaceDirName, decode_outbox_payload, redact,
 };
 use crate::repositories::project_clone::{
     CloneFailure, CloneSuccess, ProjectCloneRepository, PublishOutcome, ReconcileCandidate,
@@ -427,19 +427,37 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
             WorkspaceMountScope::for_workspace(attempt.organization_id.as_uuid(), attempt.workspace_id.as_uuid());
         let projects_root = match resolve_agent_workspace_paths(&self.config.workspace_root, scope, None) {
             Ok(paths) => paths.host_projects_root,
-            Err(err) => return self.fail_internal(attempt, format!("workspace path resolution failed: {err}")).await,
+            Err(err) => {
+                return self
+                    .fail_internal(
+                        attempt,
+                        CloneInternalFailure::Storage,
+                        format!("workspace path resolution failed: {err}"),
+                    )
+                    .await;
+            }
         };
 
         // The on-disk directory name is the validated `workspace_dir_name`,
         // tenant-scoped to the attempt's own org.
         let dir_name = match self.project_dir_name(attempt.organization_id.as_uuid(), project_id).await {
             Ok(name) => name,
-            Err(err) => return self.fail_internal(attempt, format!("workspace_dir_name invalid: {err}")).await,
+            Err(err) => {
+                return self
+                    .fail_internal(attempt, CloneInternalFailure::Storage, format!("workspace_dir_name invalid: {err}"))
+                    .await;
+            }
         };
         let target_dir = match dir_name.resolve_under(&projects_root) {
             Ok(path) => path,
             Err(err) => {
-                return self.fail_internal(attempt, format!("workspace dir escapes projects root: {err}")).await;
+                return self
+                    .fail_internal(
+                        attempt,
+                        CloneInternalFailure::Storage,
+                        format!("workspace dir escapes projects root: {err}"),
+                    )
+                    .await;
             }
         };
 
@@ -447,7 +465,9 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
         // projects mount. It remains on the same filesystem for atomic publish.
         let staging_dir = clone_staging_root(&projects_root).join(attempt.id.to_string());
         if let Err(err) = self.prepare_staging(&projects_root, &staging_dir).await {
-            return self.fail_internal(attempt, format!("staging preparation failed: {err}")).await;
+            return self
+                .fail_internal(attempt, CloneInternalFailure::Storage, format!("staging preparation failed: {err}"))
+                .await;
         }
 
         // Resolve the host-matched credential and materialize the bytes ONLY now,
@@ -458,7 +478,13 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
             Ok(resolved) => resolved,
             Err(err) => {
                 let _ = self.cleanup_staging(&staging_dir).await;
-                return self.fail_internal(attempt, format!("credential resolution failed: {err}")).await;
+                return self
+                    .fail_internal(
+                        attempt,
+                        CloneInternalFailure::Credential,
+                        format!("credential resolution failed: {err}"),
+                    )
+                    .await;
             }
         };
         // Record WHICH credential we used (never the secret), then unwrap to the
@@ -474,7 +500,11 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
                 if let Err(err) = self.repo.set_credential_id(attempt.id, Some(resolved.credential_id)).await {
                     let _ = self.cleanup_staging(&staging_dir).await;
                     return self
-                        .fail_internal(attempt, format!("failed to record credential_id before launch: {err}"))
+                        .fail_internal(
+                            attempt,
+                            CloneInternalFailure::Database,
+                            format!("failed to record credential_id before launch: {err}"),
+                        )
                         .await;
                 }
                 Some(resolved.secret)
@@ -543,10 +573,11 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
                 .await
             }
             Err(err) => {
-                // The runtime itself errored (Docker create/start, etc.). Treat as
-                // an internal failure with NO raw-stderr leak (err is our own text).
+                // The runtime itself errored (Docker create/start, etc.). The
+                // Docker text is logged; the attempt stores the fixed summary.
                 let _ = self.cleanup_staging(&staging_dir).await;
-                let tail = RawStderr::new(format!("clone runtime error: {err}"));
+                CloneInternalFailure::Runtime.log(&err);
+                let tail = RawStderr::new(CloneInternalFailure::Runtime.public_summary().to_string());
                 self.finish_failed_redacted(attempt, &tail, Some(CloneErrorClass::Internal), Some(duration_ms)).await
             }
         }
@@ -605,6 +636,7 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
             return self
                 .fail_internal(
                     attempt,
+                    CloneInternalFailure::TargetExists,
                     format!("clone target {} already exists; refusing to overwrite", target_dir.display()),
                 )
                 .await;
@@ -616,7 +648,9 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
             && let Err(err) = ensure_shared_workspace_directory(Path::new(&self.config.workspace_root), parent)
         {
             let _ = self.cleanup_staging(staging_dir).await;
-            return self.fail_internal(attempt, format!("failed to ensure projects root: {err}")).await;
+            return self
+                .fail_internal(attempt, CloneInternalFailure::Storage, format!("failed to ensure projects root: {err}"))
+                .await;
         }
 
         // Publish under the project lock: the repo re-checks the project is live +
@@ -664,6 +698,7 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
                 let _ = self.cleanup_staging(staging_dir).await;
                 self.fail_internal(
                     attempt,
+                    CloneInternalFailure::Storage,
                     format!("atomic rename {} -> {} failed: {err}", repo_src.display(), target_dir.display()),
                 )
                 .await
@@ -839,11 +874,17 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
         Ok(())
     }
 
-    /// Fail with an INTERNAL error from an explicit (already-safe) message. The
-    /// message originates from our own code (never git stderr), so it carries no
-    /// token; it still passes through `redact` for uniformity + truncation.
-    async fn fail_internal(&self, attempt: &ProjectCloneAttempt, message: String) -> AppResult<()> {
-        let raw = RawStderr::new(message);
+    /// Fail with an INTERNAL error. `detail` (host paths, database or
+    /// filesystem errors) is logged redacted; the attempt stores only the
+    /// failure's fixed public summary (#1323).
+    async fn fail_internal(
+        &self,
+        attempt: &ProjectCloneAttempt,
+        failure: CloneInternalFailure,
+        detail: String,
+    ) -> AppResult<()> {
+        failure.log(detail);
+        let raw = RawStderr::new(failure.public_summary().to_string());
         self.finish_failed_redacted(attempt, &raw, Some(CloneErrorClass::Internal), None).await
     }
 

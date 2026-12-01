@@ -917,6 +917,58 @@ impl CloneWorkerError {
     }
 }
 
+/// A clone failure inside Forge rather than in git. The attempt stores only the
+/// fixed [`public_summary`](Self::public_summary), which the browser shows; the
+/// failure detail (host paths, Docker or database text) goes to the redacted
+/// dependency log (#1323). The stored `error_class` stays `internal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloneInternalFailure {
+    /// The container runtime failed to create or start the clone container.
+    Runtime,
+    /// Preparing the project folder or publishing the clone into it failed.
+    Storage,
+    /// The project folder already exists and was not created by this clone.
+    TargetExists,
+    /// The saved git credential could not be resolved.
+    Credential,
+    /// Recording clone progress in the database failed.
+    Database,
+}
+
+impl CloneInternalFailure {
+    pub fn public_summary(self) -> &'static str {
+        match self {
+            Self::Runtime => {
+                "The clone could not start because the container runtime did not respond. Try again; if it keeps failing, ask an administrator to check Settings -> Runtime."
+            }
+            Self::Storage => {
+                "The clone could not prepare the project folder on the server. Try again; if it keeps failing, ask an administrator to check the server's workspace storage."
+            }
+            Self::TargetExists => {
+                "A folder for this project already exists on the server, so the clone did not overwrite it. Ask an administrator to move or remove that folder, then retry the clone."
+            }
+            Self::Credential => {
+                "The clone could not read your saved git credential. Reconnect it in Settings, then retry the clone."
+            }
+            Self::Database => {
+                "The clone could not record its progress. Try again; if it keeps failing, ask an administrator to check the server."
+            }
+        }
+    }
+
+    /// Log the failure detail (redacted); the client sees only the summary.
+    pub(crate) fn log(self, detail: impl fmt::Display) {
+        let (dependency, operation) = match self {
+            Self::Runtime => ("docker", "run clone container"),
+            Self::Storage => ("filesystem", "prepare clone folder"),
+            Self::TargetExists => ("filesystem", "publish clone folder"),
+            Self::Credential => ("credential_store", "resolve clone credential"),
+            Self::Database => ("database", "record clone progress"),
+        };
+        crate::domain::dependency_error::log_dependency_failure(dependency, operation, detail);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Clone lifecycle event payloads (M5) — the worker owns no json! / serde directly
 // ---------------------------------------------------------------------------
