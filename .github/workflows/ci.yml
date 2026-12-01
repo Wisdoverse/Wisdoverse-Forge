@@ -313,17 +313,6 @@ jobs:
       - name: Build server (debug)
         working-directory: rust
         run: cargo build --bin agentforge-server
-      - name: Enable statement statistics on the disposable benchmark database
-        env:
-          SERVICE_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'"
-          docker restart "$SERVICE_CONTAINER"
-          for i in $(seq 1 30); do
-            if pg_isready -d "$DATABASE_URL"; then break; fi
-            sleep 1
-          done
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION pg_stat_statements'
       - name: Start backend (auto-migrates on boot)
         run: |
           ./rust/target/debug/agentforge-server &
@@ -353,42 +342,6 @@ jobs:
           echo "PLAYWRIGHT_CHROMIUM_PATH=$(node -e "console.log(require('@playwright/test').chromium.executablePath())")" >> "$GITHUB_ENV"
       - name: Run E2E smoke and UI interactions
         run: npm run test:e2e -- react-app-smoke.spec.ts provider-prompt.spec.ts ui-modernization.spec.ts
-      - name: Measure authenticated shell on the disposable runner
-        env:
-          E2E_STORAGE_STATE: tests/e2e/.auth/user.json
-        run: |
-          set -eu
-          umask 077
-          export CHROMIUM_PATH="$PLAYWRIGHT_CHROMIUM_PATH"
-          scrape() {
-            node --input-type=module - "$1" <<'JS'
-          import { readFileSync, writeFileSync } from 'node:fs'
-          import assert from 'node:assert/strict'
-          const state = JSON.parse(readFileSync(process.env.E2E_STORAGE_STATE))
-          const token = state.origins.find(o => o.origin === process.env.BASE_URL).localStorage.find(e => e.name === 'af:auth:access').value
-          const headers = { Authorization: `Bearer ${token}` }
-          const url = 'http://localhost:4003'
-          const me = await fetch(url + '/api/v1/me', {headers})
-          assert.equal(me.status, 200)
-          const metrics = await fetch(url + '/metrics', {headers})
-          assert.equal(metrics.status, 200)
-          writeFileSync(process.argv[2], await metrics.text(), {mode: 0o600})
-          JS
-          }
-          scrape "$RUNNER_TEMP/before.prom"
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'SELECT pg_stat_statements_reset()'
-          npm --silent run measure:app-shell > "$RUNNER_TEMP/shell.json" || test -s "$RUNNER_TEMP/shell.json"
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --csv -c 'SELECT queryid, sum(calls) AS calls, round(sum(total_exec_time)::numeric,2) AS total_ms FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname=current_database()) AND toplevel AND queryid IS NOT NULL GROUP BY queryid ORDER BY sum(total_exec_time) DESC, queryid LIMIT 20' > "$RUNNER_TEMP/ranking.csv"
-          scrape "$RUNNER_TEMP/after.prom"
-          node scripts/measure-api-latency.mjs "$RUNNER_TEMP/before.prom" "$RUNNER_TEMP/after.prom" > "$RUNNER_TEMP/routes.json"
-          mkdir "$RUNNER_TEMP/measurements"
-          jq '{status,attempted,failed,p75Ms,browserVersion,issue}' "$RUNNER_TEMP/shell.json" > "$RUNNER_TEMP/measurements/shell.json"
-          jq '[.routes[] | select(.route=="/api/v1/me" and .method=="GET")]' "$RUNNER_TEMP/routes.json" > "$RUNNER_TEMP/measurements/api.json"
-          mv "$RUNNER_TEMP/ranking.csv" "$RUNNER_TEMP/measurements/"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: performance-reference
-          path: ${{ runner.temp }}/measurements/
       - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -24,6 +24,39 @@ Use the job duration when evaluating the 420-second CI target. Record the runner
 | Assignment enqueue to publish                                                   | The CI smoke workload sends no assignments to JetStream                  | Unmeasured. Use the assignment cohort below.                                                    |
 | Ingest, JetStream consumer backlog, WebSocket shedding, database pool occupancy | December 1, before the F1 instrumentation phase                          | Unmeasured, blocked by F1. See [SLI coverage](observability-slo.md#not-implemented-indicators). |
 
+## Hosted shell and database sample, December 1, 2026
+
+[CI run 46704263624](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46704263624) exercised the production client, a debug Rust API, and disposable PostgreSQL 18. The measurement head was `0c7d232e`, based on `9b247816`. The runner used the fixed [browser profile](frontend-quality.md#run-the-measurement) with Chromium 156.0.8078.4 and a seeded account.
+
+| Path                         |                                Observations | Result                                                               |
+| ---------------------------- | ------------------------------------------: | -------------------------------------------------------------------- |
+| Authenticated `/tasks` shell |             20 cold contexts, zero failures | 987 ms p75                                                           |
+| `GET /api/v1/me` at the API  | 21 requests, including one additional probe | 23.75 ms p95, 24.75 ms p99, both estimates in the first 25 ms bucket |
+
+The database statistics window started immediately before the browser workload and ended before the closing metrics scrape. It includes concurrent background work in the same disposable database. The top-20 query returned 19 distinct fingerprints. Times below are cumulative execution milliseconds, rounded to two decimals. The ranking applies to this fixture only.
+
+|      Query fingerprint | Calls | Total ms |
+| ---------------------: | ----: | -------: |
+| `-3370125285239932149` |    40 |    12.81 |
+| `-5159881449449342240` |   122 |     9.14 |
+| `-4925916330800434317` |    20 |     2.13 |
+|   `548893263963134093` |    20 |     1.51 |
+|  `5822303905798945883` |    20 |     1.14 |
+|   `-47435075752521258` |    20 |     0.98 |
+|  `8753558660994420292` |    20 |     0.69 |
+|  `-828049480296357582` |     1 |     0.55 |
+| `-4802552512492053008` |    20 |     0.45 |
+|  `8005530442268061270` |     2 |     0.11 |
+|  `1903350068986015551` |    20 |     0.06 |
+| `-3808727439411052263` |     2 |     0.06 |
+|  `1440638084417724061` |     2 |     0.06 |
+| `-7450392373786268755` |     2 |     0.06 |
+|   `661881094084026386` |     2 |     0.05 |
+| `-2135640582655366661` |     2 |     0.05 |
+| `-1766915664974411800` |     2 |     0.03 |
+| `-1595458489907276210` |     2 |     0.03 |
+| `-2492770239226757681` |     2 |     0.02 |
+
 ## Repeat the CI and bundle measurements
 
 Use GitHub CLI with read access to Actions. Select a completed `main` push run and replace `RUN_ID` below.
@@ -88,5 +121,3 @@ LIMIT 20;
 ```
 
 Record the PostgreSQL major version, statistics window, fixture, and request count with the ranking. Compare only equivalent workloads. Select the slowest measured path for the next change.
-
-The `main` CI job does not retain SQL statistics or HTTP histogram snapshots. The reference collection uses a disposable seeded runner for the authenticated shell. Its results require the workflow revision and the reported request count.
