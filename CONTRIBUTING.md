@@ -91,6 +91,37 @@ Run the union of the checks for every area you touched.
 
 If a change spans multiple areas, run the combined matrix before pushing.
 
+### Deletion PRs
+
+A PR that deletes code must show it broke nothing. In practice that means:
+
+- Test names stay the same, except the deleted code's own tests. Compare the test lists before and after, and name every removed test in the PR.
+- The coverage floors in `tests/vitest.config.ts` still hold (`npm run test:coverage`).
+- Any change to the route inventory is listed explicitly in the PR. The route inventory test arrives with the Rust part of #1403.
+- `npm run protocol:contract` and `npm run metrics:contract` are green (both run inside `npm run lint`).
+- The E2E Smoke CI job is green.
+
+To find candidates and measure the result:
+
+```bash
+# Unused files, exports, types and dependencies in the TypeScript code (report only, always exits 0)
+npm run unused:report
+
+# Fails only on findings that are not in knip-baseline.json
+npm run unused:check
+
+# After removing unused code, shrink the baseline in the same PR
+node scripts/check-unused-baseline.mjs --write
+
+# Lines by area (Rust, frontend, tests, generated, docs, ...) as a markdown table
+npm run size:ledger
+
+# Unused Rust dependencies (needs `cargo install cargo-machete` once)
+cd rust && cargo machete
+```
+
+Paste the size ledger from before and after the change into the PR description.
+
 ## Branches and Commits
 
 - Use descriptive branches such as `feat/rust-workflow-runtime`, `fix/orchestrator-health`, or `docs/runtime-guides`.
