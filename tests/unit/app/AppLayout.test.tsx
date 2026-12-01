@@ -144,7 +144,9 @@ describe('AppLayout', () => {
   test('announces paused live updates and clears the notice without moving focus', () => {
     const value = { status: 'connected' as const, send: vi.fn(), subscribe: vi.fn() }
     const renderShell = (paused: boolean) => (
-      <WebSocketContext.Provider value={{ ...value, delivery: { paused, recoveryVersion: 0 } }}>
+      <WebSocketContext.Provider
+        value={{ ...value, delivery: { paused, recoveryVersion: 0, readyVersion: 0 } }}
+      >
         <MemoryRouter />
       </WebSocketContext.Provider>
     )
