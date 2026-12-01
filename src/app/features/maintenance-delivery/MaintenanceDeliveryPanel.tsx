@@ -61,12 +61,15 @@ function Panel({ taskId }: { taskId: string }) {
   // screen, and updates during a read coalesce into one more read after it settles.
   const reading = useRef<AbortController | null>(null)
   const pending = useRef(false)
-  const ready = useRef(readyVersion)
-  const readyAtRead = useRef(readyVersion)
+  // The triggers as of this render. Every read, the foreground one included, records them
+  // when it starts, so a change it already covers does not queue another read.
+  const triggers = useRef({ rowVersion, readyVersion })
+  triggers.current = { rowVersion, readyVersion }
+  const seenAtRead = useRef(triggers.current)
   function read() {
     const controller = new AbortController()
     reading.current = controller
-    readyAtRead.current = ready.current
+    seenAtRead.current = triggers.current
     void getMaintenanceDelivery(taskId, controller.signal)
       .then(
         (data) => {
@@ -108,13 +111,10 @@ function Panel({ taskId }: { taskId: string }) {
   }, [taskId, version])
   // shortcut: the two-read bound (an active read and its queued successor, each up to 25 s on GitHub, about 50 s) covers GitHub waits only; a timed-out broadcast is not replayed, and a failed final read keeps the last shown evidence until the next update, reconnect or manual refresh; split bridge state from observations if that latency matters
   // One effect for both triggers, so a row change and a ready frame in the same render
-  // start one read: the ready counter is recorded before any read can start.
-  const seenRowVersion = useRef(rowVersion)
+  // start one read.
   useEffect(() => {
-    ready.current = readyVersion
-    const rowChanged = seenRowVersion.current !== rowVersion
-    seenRowVersion.current = rowVersion
-    if (rowChanged || readyAtRead.current < readyVersion) readInBackground()
+    const seen = seenAtRead.current
+    if (seen.rowVersion !== rowVersion || seen.readyVersion < readyVersion) readInBackground()
   }, [rowVersion, readyVersion])
   if (state.status === 'ready' && state.data === null) return null
   const data = state.status === 'ready' ? state.data : null
