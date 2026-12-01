@@ -14,6 +14,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL, URL } from 'node:url'
 import zlib from 'node:zlib'
+import { JSDOM } from 'jsdom'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BUDGET_FILE = 'scripts/bundle-budget.json'
@@ -29,24 +30,19 @@ function listJs(dir) {
     .filter((file) => /\.m?js$/.test(file) && fs.statSync(file).isFile())
 }
 
-function stripHtmlComments(html) {
-  let previous
-  do {
-    previous = html
-    html = html.replace(/<!--[\s\S]*?(?:-->|$)/g, '')
-  } while (html !== previous)
-  return html
-}
-
-// Every external module script `src` in the HTML; inline modules have no src.
+// Parse the built document with script execution and resource loading disabled.
 export function entryScriptSources(html) {
-  const sources = []
-  for (const [, attrs] of stripHtmlComments(html).matchAll(/<script\b([^>]*)>/gi)) {
-    if (!/\btype\s*=\s*["']?module["']?/i.test(attrs)) continue
-    const src = attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/i)?.[1]
-    if (src && !sources.includes(src)) sources.push(src)
+  const { window } = new JSDOM(html)
+  const sources = new Set()
+  for (const script of window.document.scripts) {
+    if (script.getAttribute('type')?.toLowerCase() !== 'module' || script.closest('noscript')) {
+      continue
+    }
+    const src = script.getAttribute('src')
+    if (src) sources.add(src)
   }
-  return sources
+  window.close()
+  return [...sources]
 }
 
 // Maps a script src to a file in distDir whatever the Vite `base` prefix is:

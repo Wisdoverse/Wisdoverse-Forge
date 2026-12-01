@@ -344,6 +344,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prop_error_classification_knowledge_provider_status() {
+        let hints = [
+            (None, None),
+            (Some(0), Some("1")),
+            (Some(1), Some("1")),
+            (Some(120), Some("120")),
+            (Some(300), Some("300")),
+            (Some(301), Some("300")),
+            (Some(u64::MAX), Some("300")),
+        ];
+        for upstream in (100..=999).filter(|status| !(200..300).contains(status)) {
+            let (expected_status, expected_code) = match upstream {
+                401 | 403 => (422, Some("provider_credentials_rejected")),
+                408 | 500..=599 => (503, Some("provider_unavailable")),
+                429 => (429, Some("provider_rate_limited")),
+                400..=499 => (422, Some("provider_request_rejected")),
+                _ => (500, None),
+            };
+            for (hint, bounded_hint) in hints {
+                let err = KnowledgeError::EmbeddingProviderStatus { status: upstream, retry_after_secs: hint };
+                let (status, retry_after, body) = search_response(err).await;
+                let case = format!("upstream {upstream}, Retry-After {hint:?}");
+                assert_eq!(status.as_u16(), expected_status, "{case}");
+                assert_eq!(retry_after.as_deref(), if upstream == 429 { bounded_hint } else { None }, "{case}");
+                assert_eq!(body["ok"], false, "{case}");
+                assert_eq!(body.get("code").map(|value| value.as_str().unwrap()), expected_code, "{case}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn rejected_credentials_are_client_remediable_422() {
         for provider_status in [401, 403] {
             let (status, retry_after, body) = provider_outcome(provider_status, None).await;
