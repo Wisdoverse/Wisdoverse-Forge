@@ -93,7 +93,7 @@ Scrape metrics through the same authenticated path Prometheus uses:
 
 ```bash
 curl -fsS -H "Authorization: Bearer $ADMIN_JWT" http://127.0.0.1:4003/metrics \
-  | rg 'agentforge_orchestration_(outbox|stale|expired|result|inbox|working|busy)'
+  | rg 'agentforge_(orchestration_(outbox|stale|expired|result|inbox|working|busy)|dependency_reconcile_)'
 ```
 
 ### Release-Gate Dashboard
@@ -494,10 +494,17 @@ fallback check, or owner signoffs.
 
 ## Task Prerequisite Release
 
-When a prerequisite completes, Forge queues eligible tasks that were waiting for it.
-The periodic reconciler also finds ready tasks after an interrupted release.
+A completion transaction queues dependents that its release query sees as ready.
+Overlapping completions can each see another prerequisite as unfinished.
+The periodic reconciler can queue these tasks after all prerequisites complete.
+It also covers interrupted releases, late child inserts, and historical blocks.
+The reconcile interval is one minute by default.
 Agents check prerequisites again when claiming work.
 All three paths accept compact, dashed, braced, and URN spellings of a UUID.
+
+`agentforge_dependency_reconcile_unblocked_total` counts tasks queued by the reconciler.
+Successful overlapping completions can increase this count.
+Check `agentforge_dependency_reconcile_tick_errors_total` and error logs for failed reconcile queries.
 
 Migration 108 adds the partial GIN index `idx_orch_tasks_waiting_dependency_ids` to an existing database.
 PostgreSQL builds the index concurrently. Existing task declarations keep their original spelling.

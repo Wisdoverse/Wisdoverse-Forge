@@ -1,19 +1,12 @@
-//! Dependency reconcile worker — defense-in-depth backstop for `complete_task`.
+//! Queue dependency-blocked tasks after all prerequisites complete.
 //!
-//! Issue #37 makes `complete_task` transactional, so the parent-completion +
-//! children-unblock pair is atomic in the happy path. This worker exists for
-//! the unhappy paths the tx alone can't catch:
+//! Issue #37 makes prerequisite completion and its visible, ready dependent
+//! updates atomic. Overlapping completions can each see another prerequisite
+//! as unfinished. The sweep also covers interrupted releases, late child
+//! inserts, and historical blocks.
 //!
-//! - Crashes between commit and the application observing the commit.
-//! - Children that were inserted *after* the parent completed (race: parent
-//!   finishes, then a late `add_subtask` lands with `parent_task_id` pointing
-//!   at the just-completed parent and `status='blocked'/blocked_reason='waiting_dependency'`
-//!   because the child-side check ran against pre-commit state).
-//! - Historical orphan rows from before the transactional fix (one-time backfill).
-//!
-//! The worker periodically scans for `blocked/waiting_dependency` rows whose
-//! parent and explicit prerequisites are all `completed`, then flips them back
-//! to `queued`. Every lookup is constrained to the dependent's organization.
+//! Each pass queues tasks whose parent and explicit prerequisites have completed.
+//! Every lookup stays within the dependent's organization.
 
 use agentforge_db::entities::OrchestrationTask;
 use async_nats::Client;
@@ -28,7 +21,7 @@ use tokio::sync::watch;
 pub fn register_metrics() {
     metrics::describe_counter!(
         "agentforge_dependency_reconcile_unblocked_total",
-        "Orphan dependency blocks released by the reconcile backstop (rate>0 means the happy-path complete_task tx is failing)."
+        "Tasks queued by the dependency reconciler."
     );
     metrics::describe_counter!(
         "agentforge_dependency_reconcile_tick_errors_total",
@@ -121,9 +114,9 @@ pub(crate) const RECONCILE_SQL: &str = concat!(
         RETURNING child.*"#
 );
 
-/// Release dependents of one completed task inside the completion transaction.
-/// Shared by HTTP and sidecar-result completion paths so neither can strand
-/// ready work until the periodic reconciler runs.
+/// Release dependents that are visible and ready in this lookup.
+/// HTTP and sidecar completions use this lookup inside their transactions.
+/// Later reconcile passes can release dependents that are still blocked.
 pub const RELEASE_TASK_DEPENDENTS_SQL: &str = concat!(
     r#"UPDATE orchestration_tasks dependent
         SET status = 'queued',
@@ -214,10 +207,7 @@ impl DependencyReconcileWorker {
                         Ok(tasks) if tasks.is_empty() => {}
                         Ok(tasks) => {
                             let n = tasks.len() as u64;
-                            tracing::warn!(
-                                unblocked = n,
-                                "dependency reconcile released orphan blocks — investigate why complete_task tx didn't"
-                            );
+                            tracing::info!(unblocked = n, "dependency reconcile queued ready tasks");
                             metrics::counter!("agentforge_dependency_reconcile_unblocked_total").increment(n);
                             if let Some(client) = self.realtime_client.as_ref() {
                                 for task in &tasks {
