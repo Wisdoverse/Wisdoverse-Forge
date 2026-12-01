@@ -15,14 +15,21 @@ export function useSubmission(onSaved: () => void) {
     },
     []
   )
+  /** Forget the remembered request: an explicit rebind starts a new one. */
+  function reset() {
+    reference.current = null
+  }
   async function submit<T extends object>(
     payload: T,
-    write: (key: string, payload: T, signal: AbortSignal) => Promise<unknown>
+    write: (key: string, payload: T, signal: AbortSignal) => Promise<unknown>,
+    bound: string
   ) {
     if (active.current) return
     // A background reload can change only the task version between attempts. Resend the
     // remembered request then, so a lost success is replayed by the server, not duplicated.
-    const fingerprint = JSON.stringify({ ...payload, expectedVersion: undefined })
+    // `bound` names the revision and run the draft is for (not every payload carries the
+    // run), so any change to them starts a new request.
+    const fingerprint = JSON.stringify([bound, { ...payload, expectedVersion: undefined }])
     if (reference.current?.fingerprint !== fingerprint)
       reference.current = { fingerprint, key: crypto.randomUUID(), payload }
     const { key } = reference.current
@@ -51,5 +58,5 @@ export function useSubmission(onSaved: () => void) {
       }
     }
   }
-  return { busy, message, submit }
+  return { busy, message, submit, reset }
 }

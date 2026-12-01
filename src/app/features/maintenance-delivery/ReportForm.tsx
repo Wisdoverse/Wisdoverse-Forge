@@ -18,7 +18,7 @@ export function ReportForm({ data, onSaved }: { data: MaintenanceDelivery; onSav
     [comparison, setComparison] = useState('')
   const [checks, setChecks] = useState<ReportedCheck[]>([])
   const submission = useSubmission(onSaved)
-  const binding = useDraftBinding(evidenceLabel(data))
+  const binding = useDraftBinding(evidenceLabel(data), submission.reset)
   function change(index: number, patch: Partial<ReportedCheck>) {
     setChecks((items) => items.map((item, i) => (i === index ? { ...item, ...patch } : item)))
   }
@@ -43,8 +43,11 @@ export function ReportForm({ data, onSaved }: { data: MaintenanceDelivery; onSav
       cliVersion: cliVersion.trim() || null,
       comparisonKey: comparison.trim() || null,
     }
-    void submission.submit(input, (requestKey, sent, signal) =>
-      createVerification(data.trace.taskId, { ...sent, requestKey }, signal)
+    void submission.submit(
+      input,
+      (requestKey, sent, signal) =>
+        createVerification(data.trace.taskId, { ...sent, requestKey }, signal),
+      evidenceLabel(data)
     )
   }
   return (
@@ -135,7 +138,10 @@ export function ReportForm({ data, onSaved }: { data: MaintenanceDelivery; onSav
                 <button
                   type="button"
                   className={uiStyles.subtleButton}
-                  onClick={() => setChecks((items) => items.filter((_, i) => i !== index))}
+                  onClick={() => {
+                    binding.edit()
+                    setChecks((items) => items.filter((_, i) => i !== index))
+                  }}
                 >
                   Remove check {index + 1}
                 </button>
@@ -145,12 +151,13 @@ export function ReportForm({ data, onSaved }: { data: MaintenanceDelivery; onSav
               type="button"
               className={uiStyles.secondaryButton}
               disabled={checks.length >= 20}
-              onClick={() =>
+              onClick={() => {
+                binding.edit()
                 setChecks((items) => [
                   ...items,
                   { name: '', command: '', status: 'not_run', evidence: '' },
                 ])
-              }
+              }}
             >
               Add reported check
             </button>

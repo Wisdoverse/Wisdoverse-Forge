@@ -63,13 +63,14 @@ export function ReconcileHeadForm({
   useEffect(() => {
     if (confirming) confirmRef.current?.focus()
   }, [confirming])
-  // A focused confirmation removed by an update hands focus to the action replacing it.
+  // Focus inside a control or the whole group that an update removes goes to the action
+  // replacing it, or to Refresh evidence when the group itself is gone.
   const openRef = useRef<HTMLButtonElement>(null)
   const refocus = useRef(false)
-  const keepFocus = useCallback((button: HTMLButtonElement | null) => {
-    if (!button) return
+  const keepFocus = useCallback((element: HTMLElement | null) => {
+    if (!element) return
     return () => {
-      if (document.activeElement === button) refocus.current = true
+      if (element.contains(document.activeElement)) refocus.current = true
     }
   }, [])
   const bindConfirm = useCallback(
@@ -89,12 +90,17 @@ export function ReconcileHeadForm({
   function adopt() {
     if (!heads) return
     const input = { expectedStoredHead: heads.stored, expectedNewHead: heads.next }
-    void submission.submit(input, async (_key, sent, signal) => {
-      result.current = await reconcileMaintenanceHead(data.trace.taskId, sent, signal)
-    })
+    void submission.submit(
+      input,
+      async (_key, sent, signal) => {
+        result.current = await reconcileMaintenanceHead(data.trace.taskId, sent, signal)
+      },
+      `${heads.stored}:${heads.next}`
+    )
   }
   return (
     <div
+      ref={keepFocus}
       className={`${uiStyles.cardPadded} space-y-3`}
       data-testid="maintenance-reconcile-head"
       role="group"
@@ -139,7 +145,11 @@ export function ReconcileHeadForm({
           type="button"
           className={uiStyles.secondaryButton}
           aria-describedby={consequenceId}
-          onClick={() => setConfirmed(shown)}
+          onClick={() => {
+            // Choosing a target is an explicit rebind: start a new request.
+            submission.reset()
+            setConfirmed(shown)
+          }}
         >
           Use the new revision
         </button>

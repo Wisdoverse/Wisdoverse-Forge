@@ -12,14 +12,17 @@ export const evidenceLabel = (data: MaintenanceDelivery) =>
  * its text but waits for an explicit confirmation instead of being rebound.
  * A task version change alone does not change `current` and is adopted.
  */
-export function useDraftBinding(current: string) {
+export function useDraftBinding(current: string, onConfirm: () => void) {
   const [pinned, setPinned] = useState<string | null>(null)
   return {
     stale: pinned !== null && pinned !== current,
     pinned,
     current,
     edit: () => setPinned((old) => old ?? current),
-    confirm: () => setPinned(current),
+    confirm: () => {
+      setPinned(current)
+      onConfirm()
+    },
   }
 }
 

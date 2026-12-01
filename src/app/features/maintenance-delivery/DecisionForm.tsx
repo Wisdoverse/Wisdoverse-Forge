@@ -44,7 +44,8 @@ export function DecisionForm({
     [seeded, setSeeded] = useState(previous?.id)
   const submission = useSubmission(onSaved)
   const binding = useDraftBinding(
-    `${evidenceLabel(data)} · report ${report?.id ?? 'not created yet'}`
+    `${evidenceLabel(data)} · report ${report?.id ?? 'not created yet'}`,
+    submission.reset
   )
   // Background reloads keep this form mounted; re-seed it while nothing is typed.
   if (!binding.pinned && seeded !== previous?.id) {
@@ -86,8 +87,11 @@ export function DecisionForm({
       humanMinutes,
       baselineMinutes: baseline.trim() === '' ? null : Number(baseline),
     }
-    void submission.submit(input, (requestKey, sent, signal) =>
-      recordMaintenanceDecision(data.trace.taskId, { ...sent, requestKey }, signal)
+    void submission.submit(
+      input,
+      (requestKey, sent, signal) =>
+        recordMaintenanceDecision(data.trace.taskId, { ...sent, requestKey }, signal),
+      evidenceLabel(data)
     )
   }
   return (

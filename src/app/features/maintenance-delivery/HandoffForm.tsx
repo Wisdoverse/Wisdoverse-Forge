@@ -10,7 +10,7 @@ export function HandoffForm({ data, onSaved }: { data: MaintenanceDelivery; onSa
   const [reason, setReason] = useState(''),
     [nextStep, setNextStep] = useState('')
   const submission = useSubmission(onSaved)
-  const binding = useDraftBinding(evidenceLabel(data))
+  const binding = useDraftBinding(evidenceLabel(data), submission.reset)
   const active = ['working', 'queued'].includes(data.recovery.taskState)
   function save(event: FormEvent) {
     event.preventDefault()
@@ -21,8 +21,11 @@ export function HandoffForm({ data, onSaved }: { data: MaintenanceDelivery; onSa
       reason,
       nextStep,
     }
-    void submission.submit(input, (requestKey, sent, signal) =>
-      recordMaintenanceHandoff(data.trace.taskId, { ...sent, requestKey }, signal)
+    void submission.submit(
+      input,
+      (requestKey, sent, signal) =>
+        recordMaintenanceHandoff(data.trace.taskId, { ...sent, requestKey }, signal),
+      evidenceLabel(data)
     )
   }
   return (
