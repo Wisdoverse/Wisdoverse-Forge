@@ -335,6 +335,7 @@ mod tests {
             ],
             "the recorded failure and the PR save are announced once each; the foreign job and replay are not"
         );
+        assert_eq!(recorder.failure_visible(), vec![true, false], "each announcement follows its commit");
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
@@ -408,11 +409,12 @@ mod tests {
         assert_eq!(delivery.bridge(&scope, next.task_id).await.unwrap().unwrap().status, "dead");
     }
 
-    /// Records each announcement with the PR number a separate connection sees
-    /// at that moment, which is set only if the save already committed.
+    /// Records each announcement with the PR number and whether a recorded bridge
+    /// failure exists, both as a separate connection sees them at that moment:
+    /// they are visible only if the write already committed.
     struct Recorder {
         pool: PgPool,
-        seen: std::sync::Mutex<Vec<(Uuid, String, Option<i32>)>>,
+        seen: std::sync::Mutex<Vec<(Uuid, String, Option<i32>, bool)>>,
     }
 
     impl Recorder {
@@ -421,7 +423,12 @@ mod tests {
         }
 
         fn seen(&self) -> Vec<(Uuid, String, Option<i32>)> {
-            self.seen.lock().unwrap().clone()
+            self.seen.lock().unwrap().iter().map(|(id, action, pr, _)| (*id, action.clone(), *pr)).collect()
+        }
+
+        /// Per announcement: was the persisted bridge failure already visible?
+        fn failure_visible(&self) -> Vec<bool> {
+            self.seen.lock().unwrap().iter().map(|seen| seen.3).collect()
         }
     }
 
@@ -430,7 +437,12 @@ mod tests {
             async move {
                 let task =
                     OrchestrationTaskRepository::new(self.pool.clone()).find_by_id(scope, task_id).await.unwrap();
-                self.seen.lock().unwrap().push((task_id, action.to_owned(), task.pr_number));
+                let failure = MaintenanceDeliveryRepository::new(self.pool.clone())
+                    .bridge(scope, task_id)
+                    .await
+                    .unwrap()
+                    .is_some_and(|bridge| bridge.failure.is_some());
+                self.seen.lock().unwrap().push((task_id, action.to_owned(), task.pr_number, failure));
             }
             .boxed()
         }
@@ -471,6 +483,7 @@ mod tests {
         assert_eq!((bridge.status.as_str(), bridge.attempts), ("dead", 3));
         assert!(bridge.failure.is_some());
         assert_eq!(recorder.seen(), vec![(payload.task_id, "self_fix.delivery_changed".to_owned(), None)]);
+        assert_eq!(recorder.failure_visible(), vec![true], "the failure is announced only after it commits");
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
@@ -487,6 +500,7 @@ mod tests {
         let claim = queue::dequeue(&pool, SELF_FIX_PR_QUEUE, &worker.worker_id).await.unwrap().unwrap();
         assert!(worker.finish_claim(&scope, task_id, &claim, &Err(failure.clone())).await.unwrap());
         assert_eq!(recorder.seen(), vec![(task_id, "self_fix.delivery_changed".to_owned(), None)]);
+        assert_eq!(recorder.failure_visible(), vec![true], "the failure is announced only after it commits");
         // Browsers reload on a rowVersion change; the failure changes no other task field.
         let task = repo.find_by_id(&scope, task_id).await.unwrap();
         assert!(task.row_version > before, "the recorded failure must bump the task's row version");
