@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url'
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const ledgerPath = path.join(repoRoot, 'tests/property/fix-ledger.json')
 const FIX_SUBJECT = /\bfix|bug/i
+const FULL_SHA = /^[0-9a-f]{40}$/
+const PROPERTY_NAME = /^prop_[a-z0-9_]+$/
 const REASONS = [
   'docs',
   'ci',
@@ -36,32 +38,59 @@ export function prNumber(subject) {
   return m ? m[1] : ''
 }
 
+export function isFullSha(value) {
+  return typeof value === 'string' && FULL_SHA.test(value)
+}
+
 /**
- * Pure validation. `commits` = [{sha, subject}] up to the cutoff, `history` =
- * Set of every sha on the history, `propertyExists(name)` = boolean.
+ * True when `sources` (array of file texts) declares a test named `name`: a
+ * Rust `fn name(` or a TS `it('name'` / `test('name'` title. `name` must be a
+ * legal property identifier; anything else is never found.
+ */
+export function hasPropertyTest(name, sources) {
+  if (!PROPERTY_NAME.test(name)) return false
+  const rust = new RegExp(`\\bfn\\s+${name}\\s*(?:<[^>]*>)?\\s*\\(`)
+  const ts = new RegExp(`\\b(?:it|test)(?:\\.\\w+)*\\(\\s*(['"\`])${name}\\1`)
+  return sources.some((s) => rust.test(s) || ts.test(s))
+}
+
+/**
+ * Pure validation. `commits` = [{sha, subject}] for the cutoff's full
+ * ancestry; `propertyExists(name)` = boolean, called only for legal names.
  * Returns a list of failure strings (empty = valid).
  */
-export function checkLedger({ ledger, commits, history, propertyExists }) {
+export function checkLedger({ ledger, commits, propertyExists }) {
   const failures = []
   const classes = ledger.classes ?? {}
   const fixes = ledger.fixes ?? {}
+  if (!isFullSha(ledger.cutoff)) failures.push('cutoff must be a full 40-hex commit sha')
+  if (Object.keys(fixes).length === 0) failures.push('ledger has no entries')
+  const matching = new Set()
   for (const { sha, subject } of commits) {
-    if (isFixSubject(subject) && !fixes[sha]) {
-      failures.push(`missing entry: ${sha.slice(0, 8)} ${subject}`)
-    }
+    if (!isFixSubject(subject)) continue
+    matching.add(sha)
+    if (!Object.hasOwn(fixes, sha)) failures.push(`missing entry: ${sha.slice(0, 8)} ${subject}`)
   }
   for (const [sha, entry] of Object.entries(fixes)) {
     const id = sha.slice(0, 8)
-    if (!history.has(sha)) failures.push(`${id}: sha is not on the history`)
+    if (!matching.has(sha)) {
+      failures.push(`${id}: not a fix-subject commit in the cutoff's ancestry`)
+    }
     if (entry.class === null) {
       if (!REASONS.includes(entry.reason)) {
         failures.push(`${id}: null class needs a reason from ${REASONS.join('|')}`)
       }
-    } else if (!(entry.class in classes)) {
+    } else if (typeof entry.class !== 'string' || !Object.hasOwn(classes, entry.class)) {
       failures.push(`${id}: unknown class "${entry.class}"`)
     }
-    if (entry.property != null && !propertyExists(entry.property)) {
-      failures.push(`${id}: property "${entry.property}" not found under rust/, tests/ or src/`)
+    if (entry.property != null) {
+      if (typeof entry.property !== 'string' || !PROPERTY_NAME.test(entry.property)) {
+        failures.push(`${id}: property "${entry.property}" must match ${PROPERTY_NAME}`)
+      } else if (!propertyExists(entry.property)) {
+        failures.push(
+          `${id}: property "${entry.property}" has no test declaration under rust/, tests/ or src/`
+        )
+      }
     }
   }
   return failures
@@ -83,6 +112,16 @@ export function summarize(ledger) {
 const git = (...args) =>
   execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 }).trim()
 
+const gitOk = (...args) => {
+  try {
+    execFileSync('git', args, { cwd: repoRoot, stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+// `ref` is HEAD or a validated full sha, so it can never be read as an option.
 function readCommits(ref) {
   return git('log', '--format=%H%x09%s', ref)
     .split('\n')
@@ -102,33 +141,40 @@ function* walk(dir) {
   }
 }
 
-function makePropertyExists() {
-  const files = ['rust', 'tests', 'src'].flatMap((d) => {
+function readSources() {
+  return ['rust', 'tests', 'src'].flatMap((d) => {
     const dir = path.join(repoRoot, d)
-    return fs.existsSync(dir) ? [...walk(dir)] : []
+    return fs.existsSync(dir) ? [...walk(dir)].map((f) => fs.readFileSync(f, 'utf8')) : []
   })
-  const text = files.map((f) => fs.readFileSync(f, 'utf8')).join('\n')
-  return (name) => new RegExp(`\\b${name.replace(/[^\w]/g, '')}\\b`).test(text)
 }
 
 function main() {
   const check = process.argv.includes('--check')
   const ledger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'))
-  if (git('rev-parse', '--is-shallow-repository') === 'true') {
-    if (check) {
-      process.stderr.write('fix-ledger: skipped: shallow clone (full history is required)\n')
-      return 0
-    }
-    process.stderr.write('fix-ledger: shallow clone, the table below may be incomplete\n')
+  const shallow = git('rev-parse', '--is-shallow-repository') === 'true'
+  if (shallow && check) {
+    process.stderr.write('fix-ledger: skipped: shallow clone (full history is required)\n')
+    return 0
+  }
+  if (!isFullSha(ledger.cutoff)) {
+    process.stderr.write('fix-ledger: cutoff must be a full 40-hex commit sha\n')
+    return 1
   }
 
   if (check) {
-    const commits = readCommits(ledger.cutoff)
+    if (!gitOk('cat-file', '-e', `${ledger.cutoff}^{commit}`)) {
+      process.stderr.write(`fix-ledger: cutoff ${ledger.cutoff} is not a commit in this clone\n`)
+      return 1
+    }
+    if (!gitOk('merge-base', '--is-ancestor', ledger.cutoff, 'HEAD')) {
+      process.stderr.write(`fix-ledger: cutoff ${ledger.cutoff} is not an ancestor of HEAD\n`)
+      return 1
+    }
+    let sources
     const failures = checkLedger({
       ledger,
-      commits,
-      history: new Set(commits.map((c) => c.sha)),
-      propertyExists: makePropertyExists(),
+      commits: readCommits(ledger.cutoff),
+      propertyExists: (name) => hasPropertyTest(name, (sources ??= readSources())),
     })
     if (failures.length) {
       process.stderr.write(`fix-ledger: ${failures.length} problem(s)\n${failures.join('\n')}\n`)
@@ -138,7 +184,13 @@ function main() {
     return 0
   }
 
-  const subjects = new Map(readCommits(ledger.cutoff).map((c) => [c.sha, c.subject]))
+  if (shallow) {
+    process.stderr.write('fix-ledger: shallow clone, subjects below may be missing\n')
+  }
+  // A shallow clone may not contain the cutoff, so read subjects from HEAD there.
+  const subjects = new Map(
+    readCommits(shallow ? 'HEAD' : ledger.cutoff).map((c) => [c.sha, c.subject])
+  )
   const rows = ['| sha | PR | class | property / reason | subject |', '|---|---|---|---|---|']
   for (const [sha, e] of Object.entries(ledger.fixes)) {
     const subject = (subjects.get(sha) ?? '').replace(/\|/g, '\\|')
@@ -155,5 +207,5 @@ function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exit(main())
+  process.exitCode = main()
 }
