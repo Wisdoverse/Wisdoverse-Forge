@@ -88,6 +88,24 @@ describe('check-unused-baseline.mjs', () => {
     expect(JSON.parse(fs.readFileSync(baselineFile, 'utf8'))).toEqual(all.slice(1))
   })
 
+  it('reports a new unused enum member even when another enum has the same member', () => {
+    const file = 'src/status.ts'
+    const ready = (namespace: string) => ({ namespace, name: 'Ready' })
+    const known = findingsFromReport({ issues: [{ file, enumMembers: [ready('First')] }] })
+    const report = { issues: [{ file, enumMembers: [ready('First'), ready('Second')] }] }
+    const stderr = sink()
+    expect(
+      runUnusedCheck({
+        argv: [],
+        report,
+        baselineFile: baselineWith(known),
+        stdout: sink(),
+        stderr,
+      })
+    ).toBe(1)
+    expect(stderr.text()).toContain('enumMembers src/status.ts Second.Ready')
+  })
+
   it('keys duplicate exports independently of member order', () => {
     const swapped = {
       issues: [{ file: 'src/app/a.ts', duplicates: [[{ name: 'b' }, { name: 'a' }]] }],

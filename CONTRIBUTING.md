@@ -123,6 +123,7 @@ cd rust && cargo machete
 How the unused-code tools behave:
 
 - `unused:report` exits 0 whatever it finds, but still exits non-zero when knip itself fails (for example a broken `knip.json`).
+- Member findings include the parent name so two enums can have distinct unused members with the same spelling.
 - `--write` only shrinks the baseline: it drops findings knip no longer reports and never adds new ones, so refreshing cannot hide a regression. To accept a new finding, add its line to `knip-baseline.json` by hand in a reviewed PR.
 - `knip.json` cannot hold comments, so its exceptions are explained here. `ignoreDependencies` lists `ts-proto` (run as a protoc plugin by `npm run proto:gen:platform`), and `@bufbuild/protobuf` and `@grpc/grpc-js` (imported by the generated platform client in `shared/generated/platform/`). They belong to that generated client and go away with it in #1407. The generated files themselves stay reported as unused, because nothing imports them. `ignoreBinaries` lists system tools (`protoc`, `flock`, `shellcheck`, `make`) that are not npm packages.
 

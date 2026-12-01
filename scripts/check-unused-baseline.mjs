@@ -23,6 +23,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BASELINE = 'knip-baseline.json'
 
+function qualifiedName(item) {
+  return item.namespace ? `${item.namespace}.${item.name}` : item.name
+}
+
 // knip JSON report -> sorted, de-duplicated finding lines.
 export function findingsFromReport(report) {
   const findings = new Set()
@@ -33,11 +37,8 @@ export function findingsFromReport(report) {
         // `duplicates` items are arrays of the names exported twice.
         // Members are sorted so their order cannot change the key.
         const name = Array.isArray(item)
-          ? item
-              .map((entry) => entry.name)
-              .sort()
-              .join('|')
-          : item.name
+          ? item.map(qualifiedName).sort().join('|')
+          : qualifiedName(item)
         findings.add(`${type} ${issue.file} ${name}`)
       }
     }
