@@ -8,10 +8,12 @@
 // yet; a later PR makes it blocking.
 //
 //   npm run unused:check                                 # compare with baseline
-//   node scripts/check-unused-baseline.mjs --write       # rewrite the baseline
+//   node scripts/check-unused-baseline.mjs --write       # shrink the baseline
 //
-// Rewrite the baseline in the same PR that removes or adds unused code, so the
-// diff of knip-baseline.json shows exactly what changed.
+// `--write` only shrinks: it keeps the baseline lines knip still reports and
+// drops the fixed ones. It never adds a finding, so a regression cannot be
+// absorbed by refreshing. To accept a new finding, a person adds its line to
+// knip-baseline.json by hand in a reviewed PR.
 
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -29,7 +31,13 @@ export function findingsFromReport(report) {
       if (type === 'file' || type === 'owners' || !Array.isArray(items)) continue
       for (const item of items) {
         // `duplicates` items are arrays of the names exported twice.
-        const name = Array.isArray(item) ? item.map((entry) => entry.name).join('|') : item.name
+        // Members are sorted so their order cannot change the key.
+        const name = Array.isArray(item)
+          ? item
+              .map((entry) => entry.name)
+              .sort()
+              .join('|')
+          : item.name
         findings.add(`${type} ${issue.file} ${name}`)
       }
     }
@@ -69,31 +77,31 @@ export function runUnusedCheck({
   stderr = process.stderr,
 } = {}) {
   const current = findingsFromReport(report)
-  if (argv.includes('--write')) {
-    fs.writeFileSync(baselineFile, `${JSON.stringify(current, null, 2)}\n`)
-    stdout.write(`[unused] Wrote ${current.length} findings to ${BASELINE}.\n`)
-    return 0
-  }
   if (!fs.existsSync(baselineFile)) {
-    stderr.write(`[unused] FAIL: ${BASELINE} is missing. Run with --write to create it.\n`)
+    stderr.write(`[unused] FAIL: ${BASELINE} is missing. Restore it from git.\n`)
     return 1
   }
-  const baseline = JSON.parse(fs.readFileSync(baselineFile, 'utf8'))
+  let baseline = JSON.parse(fs.readFileSync(baselineFile, 'utf8'))
   const { added, removed } = compareFindings(current, baseline)
-  if (removed.length > 0) {
+  if (removed.length > 0 && argv.includes('--write')) {
+    baseline = baseline.filter((finding) => !removed.includes(finding))
+    fs.writeFileSync(baselineFile, `${JSON.stringify(baseline, null, 2)}\n`)
+    stdout.write(`[unused] Removed ${removed.length} fixed findings from ${BASELINE}.\n`)
+  } else if (removed.length > 0) {
     stdout.write(
       `[unused] ${removed.length} baseline findings are gone. ` +
         'Run `node scripts/check-unused-baseline.mjs --write` to shrink the baseline.\n'
     )
   }
   if (added.length === 0) {
-    stdout.write(`[unused] OK: no new findings (${current.length} known in ${BASELINE}).\n`)
+    stdout.write(`[unused] OK: no new findings (${baseline.length} known in ${BASELINE}).\n`)
     return 0
   }
   stderr.write(`[unused] FAIL: ${added.length} new findings not in ${BASELINE}:\n`)
   for (const finding of added) stderr.write(`- ${finding}\n`)
   stderr.write(
-    'Remove the unused code, or if it is used in a way knip cannot see, adjust knip.json.\n'
+    'Remove the unused code, adjust knip.json if knip cannot see a real use, or add the ' +
+      'line to the baseline by hand in a reviewed PR. `--write` never adds findings.\n'
   )
   return 1
 }

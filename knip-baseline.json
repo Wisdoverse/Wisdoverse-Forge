@@ -1,7 +1,4 @@
 [
-  "dependencies package.json @bufbuild/protobuf",
-  "dependencies package.json @grpc/grpc-js",
-  "devDependencies package.json ts-proto",
   "exports shared/types/index.ts STREAM_EXCLUDED_RAW_TYPES",
   "exports shared/types/index.ts VALID_STREAM_TYPES",
   "exports shared/types/index.ts decodeCursor",

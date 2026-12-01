@@ -1,6 +1,17 @@
-import { describe, expect, it } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 
-import { AREAS, classifyPath, renderLedger } from '../../../scripts/size-ledger.mjs'
+import { AREAS, classifyPath, renderLedger, runSizeLedger } from '../../../scripts/size-ledger.mjs'
+
+let tempRoots: string[] = []
+
+afterEach(() => {
+  for (const root of tempRoots) fs.rmSync(root, { recursive: true, force: true })
+  tempRoots = []
+})
 
 describe('size-ledger.mjs', () => {
   it.each([
@@ -9,6 +20,9 @@ describe('size-ledger.mjs', () => {
     ['rust/crates/api/tests/routes.rs', 'Rust tests'],
     ['rust/crates/db/src/repo/agent_test.rs', 'Rust tests'],
     ['rust/crates/api/src/routes/tests.rs', 'Rust tests'],
+    ['rust/crates/api/src/router_tests.rs', 'Rust tests'],
+    ['rust/bins/sidecar/src/windows_runtime_tests.rs', 'Rust tests'],
+    ['rust/crates/api/src/latest.rs', 'Rust production'],
     ['rust/crates/api/src/routes/tests/mod.rs', 'Rust tests'],
     ['src/app/main.tsx', 'src/app and shared production'],
     ['shared/types/protocol.ts', 'src/app and shared production'],
@@ -48,4 +62,22 @@ describe('size-ledger.mjs', () => {
     expect(table).toContain('| TypeScript and JS tests | 1 | 10 | 25.0% |')
     expect(table).toContain('| **Total** | **2** | **40** | **100.0%** |')
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'counts a symlink as zero lines instead of counting its target twice',
+    () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'size-ledger-'))
+      tempRoots.push(root)
+      fs.writeFileSync(path.join(root, 'AGENTS.md'), 'one\ntwo\nthree\n')
+      fs.symlinkSync('AGENTS.md', path.join(root, 'CLAUDE.md'))
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'ignore' })
+      git('init', '-q')
+      git('add', '.')
+      git('-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'init')
+
+      let text = ''
+      runSizeLedger({ cwd: root, stdout: { write: (chunk: string) => (text += chunk) } })
+      expect(text).toContain('| Docs | 2 | 3 | 100.0% |')
+    }
+  )
 })

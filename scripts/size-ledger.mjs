@@ -7,7 +7,8 @@
 //
 //   node scripts/size-ledger.mjs
 //
-// Binary files (any NUL byte) count as files but not as lines.
+// Binary files (any NUL byte) and symlinks count as files but not as lines;
+// symlinks are not followed, so a link's target is never counted twice.
 
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -43,7 +44,7 @@ export function classifyPath(file) {
   if (file.startsWith('shared/generated/')) return 'Generated'
   if (/(^|\/)migrations\/[^/]+\.sql$/.test(file)) return 'SQL migrations'
   if (file.startsWith('rust/') && file.endsWith('.rs')) {
-    return /(^|\/)tests\//.test(file) || base.endsWith('_test.rs') || base === 'tests.rs'
+    return /(^|\/)tests\//.test(file) || /_tests?\.rs$/.test(base) || base === 'tests.rs'
       ? 'Rust tests'
       : 'Rust production'
   }
@@ -91,9 +92,14 @@ export function runSizeLedger({ cwd = repoRoot, stdout = process.stdout } = {}) 
   const git = (args) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 << 20 })
   const files = git(['ls-files', '-z']).split('\0').filter(Boolean)
   const entries = files
-    // `git ls-files` lists deleted-but-unstaged files and submodule dirs; skip non-files.
-    .filter((file) => fs.statSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile())
-    .map((file) => ({ file, lines: countLines(fs.readFileSync(path.join(cwd, file))) }))
+    .map((file) => {
+      const full = path.join(cwd, file)
+      // `git ls-files` also lists deleted-but-unstaged files and submodule dirs; skip them.
+      const stat = fs.lstatSync(full, { throwIfNoEntry: false })
+      if (stat?.isSymbolicLink()) return { file, lines: 0 }
+      return stat?.isFile() ? { file, lines: countLines(fs.readFileSync(full)) } : null
+    })
+    .filter(Boolean)
   const sha = git(['rev-parse', '--short', 'HEAD']).trim()
   stdout.write(renderLedger(entries, `Size ledger at ${sha} (tracked files, \`git ls-files\`)`))
   return 0

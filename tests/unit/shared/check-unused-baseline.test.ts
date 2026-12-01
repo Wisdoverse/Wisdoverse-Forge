@@ -53,21 +53,46 @@ describe('check-unused-baseline.mjs', () => {
     expect(compareFindings(['x', 'y'], ['y', 'z'])).toEqual({ added: ['x'], removed: ['z'] })
   })
 
-  it('fails on a new finding and passes when every finding is known', () => {
+  function baselineWith(findings: string[]) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'unused-baseline-'))
     tempRoots.push(root)
     const baselineFile = path.join(root, 'knip-baseline.json')
-    const run = () =>
-      runUnusedCheck({ argv: [], report, baselineFile, stdout: sink(), stderr: sink() })
+    fs.writeFileSync(baselineFile, JSON.stringify(findings))
+    return baselineFile
+  }
+  const all = findingsFromReport(report)
 
-    expect(runUnusedCheck({ argv: ['--write'], report, baselineFile, stdout: sink() })).toBe(0)
-    expect(run()).toBe(0)
+  it('fails on a new finding and passes when every finding is known', () => {
+    const run = (baselineFile: string, stderr = sink()) =>
+      runUnusedCheck({ argv: [], report, baselineFile, stdout: sink(), stderr })
 
-    const known = JSON.parse(fs.readFileSync(baselineFile, 'utf8')) as string[]
-    fs.writeFileSync(baselineFile, JSON.stringify(known.slice(1)))
+    expect(run(baselineWith(all))).toBe(0)
+
     const stderr = sink()
-    expect(runUnusedCheck({ argv: [], report, baselineFile, stdout: sink(), stderr })).toBe(1)
+    expect(run(baselineWith(all.slice(1)), stderr)).toBe(1)
     expect(stderr.text()).toContain('- dependencies package.json left-pad')
+  })
+
+  it('--write only shrinks the baseline and never adds new findings', () => {
+    const fixed = 'exports src/app/gone.ts oldHelper'
+    const baselineFile = baselineWith([fixed, ...all.slice(1)])
+    const code = runUnusedCheck({
+      argv: ['--write'],
+      report,
+      baselineFile,
+      stdout: sink(),
+      stderr: sink(),
+    })
+    // The new finding (all[0]) still fails the run and stays out of the baseline.
+    expect(code).toBe(1)
+    expect(JSON.parse(fs.readFileSync(baselineFile, 'utf8'))).toEqual(all.slice(1))
+  })
+
+  it('keys duplicate exports independently of member order', () => {
+    const swapped = {
+      issues: [{ file: 'src/app/a.ts', duplicates: [[{ name: 'b' }, { name: 'a' }]] }],
+    }
+    expect(findingsFromReport(swapped)).toEqual(['duplicates src/app/a.ts a|b'])
   })
 
   it('fails closed when the baseline file is missing', () => {
