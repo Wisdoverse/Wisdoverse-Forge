@@ -875,8 +875,9 @@ impl AgentContainerControlService {
                 }
             }
             Err(err) => {
+                // Docker text goes only through the redacted helper (warn level) (#1323).
+                log_dependency_failure("docker", "reconcile: inspect agent container", &err);
                 tracing::debug!(
-                    error = %err,
                     agent_id = %agent_id,
                     container_id = %container_id,
                     "reconcile: inspect failed; leaving reference for the next sweep"

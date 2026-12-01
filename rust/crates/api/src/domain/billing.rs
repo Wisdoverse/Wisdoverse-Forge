@@ -387,21 +387,22 @@ fn plain_text(message: &str) -> String {
     static DIGIT_RUN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"[0-9](?:[ -]*[0-9]){11,}").expect("card-number mask regex must compile")
     });
-    let mut input: String = message.chars().take(STRIPE_MESSAGE_INPUT_MAX).collect();
-    if message.chars().nth(STRIPE_MESSAGE_INPUT_MAX).is_some() {
+    let is_bidi =
+        |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let flat: String = message.chars().filter(|c| !is_bidi(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    // Normalise whitespace before the cut and the mask, so neither "1234  5678" nor
+    // tab padding at the input bound can leave a digit run unmasked.
+    let normalised = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut input: String = normalised.chars().take(STRIPE_MESSAGE_INPUT_MAX).collect();
+    if normalised.chars().nth(STRIPE_MESSAGE_INPUT_MAX).is_some() {
         // Cut at the input bound: drop a digit run cut there so no partial number survives.
         let keep = input.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ' || c == '-').len();
         input.truncate(keep);
     }
-    let is_bidi =
-        |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-    let flat: String = input.chars().filter(|c| !is_bidi(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
-    // Normalise whitespace first, so "1234  5678" cannot dodge the mask and then collapse.
-    let normalised = flat.split_whitespace().collect::<Vec<_>>().join(" ");
-    DIGIT_RUN.replace_all(&normalised, "[number removed]").into_owned()
+    DIGIT_RUN.replace_all(&input, "[number removed]").into_owned()
 }
 
-/// Characters of a Stripe message read before reduction (bounds the work).
+/// Characters of a normalised Stripe message that are masked (bounds the regex work).
 const STRIPE_MESSAGE_INPUT_MAX: usize = 4096;
 
 /// The longest client-facing Stripe message, including the error-type prefix
@@ -913,6 +914,21 @@ mod tests {
 
         let cut = format!("{}1234 5678 9012 3456", "x".repeat(STRIPE_MESSAGE_INPUT_MAX - 8));
         assert!(!plain_text(&cut).contains("1234"), "a digit run cut at the input bound does not survive");
+
+        // The raw first 4096 characters end, after tab/space padding, in the first
+        // eight digits of a 16-digit number; normalising first keeps them masked.
+        for (pad, gap) in [("\t \t", "\t"), (" \t\t ", " \t"), ("\t\t", "\t \t")] {
+            let head = "1234 5678";
+            let filler = STRIPE_MESSAGE_INPUT_MAX - pad.chars().count() - head.len() - gap.chars().count();
+            let raw = format!("{}{pad}{head}{gap}9012 3456 declined", "x".repeat(filler));
+            assert!(raw.chars().take(STRIPE_MESSAGE_INPUT_MAX).collect::<String>().ends_with(&format!("{head}{gap}")));
+            let logged = plain_text(&raw);
+            let kind = BillingStripeGatewayPolicy::api_error_from_status(402, Some("card_error"), raw);
+            let shown = AppError::from(kind).to_string();
+            for (label, text) in [("log", &logged), ("client", &shown)] {
+                assert!(!text.chars().any(|c| c.is_ascii_digit()), "no card digit survives the padded cut ({label})");
+            }
+        }
 
         let hyphenated = "1234-5678-9012-3456";
         let kind = BillingStripeGatewayPolicy::api_error_from_status(

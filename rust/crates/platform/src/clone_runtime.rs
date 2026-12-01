@@ -142,6 +142,9 @@ pub const DEFAULT_CLONE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Must stay in lockstep with `clone-entrypoint.sh`.
 const CLONE_EXIT_TOO_LARGE: i64 = 5;
 
+/// Tail for a [`CloneRunOutcome::TooLarge`] run whose container log could not be read.
+const CLONE_TOO_LARGE_FALLBACK_TAIL: &str = "clone aborted: cloned tree exceeded CLONE_MAX_BYTES";
+
 /// Exit code `clone-entrypoint.sh` uses when the clone succeeded but writing
 /// the result file failed (`fail 4`). An infrastructure failure, not git's.
 const CLONE_EXIT_RESULT_WRITE: i64 = 4;
@@ -938,10 +941,11 @@ impl<B: CloneDockerBackend + 'static> CloneRuntime<B> {
                 attempt_id = %spec.attempt_id,
                 "clone aborted by the disk guard: cloned tree exceeded CLONE_MAX_BYTES"
             );
-            return match self.capture_log_tail(container_id).await {
-                Ok(tail) => CloneRunOutcome::TooLarge { stderr_tail: RawStderr::new(tail) },
-                Err(detail) => CloneRunOutcome::Infrastructure { detail },
-            };
+            // The exit code alone classifies this run: an unreadable log only loses
+            // the tail, so a fixed tail stands in and the driver error is dropped.
+            let tail =
+                self.capture_log_tail(container_id).await.unwrap_or_else(|_| CLONE_TOO_LARGE_FALLBACK_TAIL.into());
+            return CloneRunOutcome::TooLarge { stderr_tail: RawStderr::new(tail) };
         }
 
         if exit_code == CLONE_EXIT_RESULT_WRITE {
@@ -1821,6 +1825,26 @@ mod tests {
         match outcome {
             CloneRunOutcome::TooLarge { stderr_tail } => {
                 assert!(stderr_tail.as_raw().contains("CLONE_MAX_BYTES"));
+            }
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+        assert_eq!(backend.take_removed(), vec!["ctr-clone".to_string()], "must reap on TooLarge");
+        cleanup(&spec);
+    }
+
+    #[tokio::test]
+    async fn run_clone_too_large_exit_with_unreadable_logs_stays_too_large() {
+        // Exit 5 classifies the run by itself: an unreadable log keeps `too_large`
+        // with the fixed tail, and the driver error never becomes the tail (#1323).
+        let attempt_id = Uuid::now_v7();
+        let spec = spec_with(attempt_id, None);
+        let backend = MockBackend::with_exit(CLONE_EXIT_TOO_LARGE);
+        *backend.logs_error.lock().unwrap() = Some("driver says: /var/lib/docker/containers/x unreadable".to_string());
+        let runtime = CloneRuntime::new(backend.clone(), Duration::from_secs(600));
+        let outcome = runtime.run_clone(spec_with(attempt_id, None)).await.unwrap();
+        match outcome {
+            CloneRunOutcome::TooLarge { stderr_tail } => {
+                assert_eq!(stderr_tail.as_raw(), CLONE_TOO_LARGE_FALLBACK_TAIL);
             }
             other => panic!("expected TooLarge, got {other:?}"),
         }

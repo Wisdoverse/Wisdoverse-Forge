@@ -50,7 +50,7 @@ pub(crate) fn bounded_display(value: &impl Display, max: usize) -> String {
 /// Input cap (characters) for one redaction: bounds the work on a huge
 /// response body. Redaction runs on this prefix, so a value cut here can only
 /// lose its tail, and quoted values left unterminated are still redacted.
-const REDACT_INPUT_MAX: usize = 16 * 1024;
+pub(crate) const REDACT_INPUT_MAX: usize = 16 * 1024;
 /// Output cap (characters) after digest restoration.
 const REDACT_OUTPUT_MAX: usize = 1024;
 
@@ -142,10 +142,11 @@ pub(crate) fn redact_dependency_error(raw: &str) -> String {
     let s = SECRET_PAIR.replace_all(&s, |caps: &regex::Captures<'_>| {
         let key = caps.get(1).or_else(|| caps.get(2)).map_or("", |m| m.as_str());
         let quoted_key = caps.get(2).is_some();
-        // Only the bare `token: <plain word>` form (`token: expired`) is prose;
-        // every other assignment (`PGPASSWORD=access`) is masked whatever its value.
+        // Only the unquoted `token: <plain word>` form (`token: expired`) is prose;
+        // every other assignment (`PGPASSWORD=access`, `"token": access`) is masked
+        // whatever its value. A quoted key leaves its closing quote first in group 3.
         let bare_token_word = key.eq_ignore_ascii_case("token")
-            && caps[3].contains(':')
+            && caps[3].trim_start().starts_with(':')
             && caps.get(4).is_some_and(|value| is_prose_value(value.as_str()));
         if bare_token_word {
             return caps[0].to_string();
@@ -410,6 +411,9 @@ mod tests {
             );
         }
         assert_eq!(redact_dependency_error("password: required"), "password: [REDACTED]");
+        // A quoted key is an explicit assignment, not prose.
+        assert_eq!(redact_dependency_error(r#""token": access"#), r#""token": [REDACTED]"#);
+        assert_eq!(redact_dependency_error("'token': access"), "'token': [REDACTED]");
     }
 
     #[test]

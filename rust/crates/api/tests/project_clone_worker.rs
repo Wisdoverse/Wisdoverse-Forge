@@ -1600,9 +1600,12 @@ async fn clone_failed_event_and_audit_read_carry_no_git_output(pool: PgPool) {
             project_id,
             &parsed,
         );
-        let frame_text = frame.to_string();
-        assert!(frame_text.contains(auth_summary), "realtime payload carries the exact class summary");
-        assert!(!frame_text.contains(&marker), "realtime payload must not carry the git-output marker");
+        assert_eq!(
+            frame.pointer("/payload/details/error_message").and_then(serde_json::Value::as_str),
+            Some(auth_summary),
+            "realtime payload carries exactly the class summary"
+        );
+        assert!(!frame.to_string().contains(&marker), "realtime payload must not carry the git-output marker");
     }
 
     // A historical row written before #1323 with git output in its details.

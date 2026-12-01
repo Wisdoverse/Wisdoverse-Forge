@@ -79,8 +79,11 @@ impl SsoPolicy {
         ErrorKind::Validation("Single sign-on is not configured for this instance".into())
     }
 
+    /// `detail` is provider or HTTP client text: logged redacted, not kept in
+    /// the error, whose internal text is logged as-is (#1323).
     pub fn discovery_failed(detail: impl Into<String>) -> ErrorKind {
-        ErrorKind::Internal(anyhow::anyhow!("Could not reach the single sign-on provider settings: {}", detail.into()))
+        crate::domain::dependency_error::log_dependency_failure("oidc_provider", "discovery", detail.into());
+        ErrorKind::Internal(anyhow::anyhow!("Could not reach the single sign-on provider settings"))
     }
 
     pub fn invalid_state() -> ErrorKind {
@@ -160,7 +163,9 @@ impl SsoPolicy {
     /// service failures). Known account outcomes keep their own code; the
     /// error itself is logged redacted and never reaches the redirect.
     pub fn failure_code(err: &AppError) -> SsoFailureCode {
-        let text = err.kind.to_string();
+        use crate::domain::dependency_error::{REDACT_INPUT_MAX, bounded_display};
+        // Capped copy: the known outcomes below are short, so equality is unaffected.
+        let text = bounded_display(&err.kind, REDACT_INPUT_MAX);
         let is = |kind: ErrorKind| kind.to_string() == text;
         if is(Self::invalid_state()) || is(Self::invalid_exchange_code()) {
             SsoFailureCode::InvalidRequest
