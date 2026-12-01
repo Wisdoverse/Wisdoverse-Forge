@@ -42,16 +42,82 @@ export function isFullSha(value) {
   return typeof value === 'string' && FULL_SHA.test(value)
 }
 
+// Source lines with `//` comments and `/* */` blocks blanked out (index kept).
+function codeLines(source) {
+  let inBlock = false
+  return source.split('\n').map((raw) => {
+    let line = ''
+    let rest = raw
+    while (rest) {
+      if (inBlock) {
+        const end = rest.indexOf('*/')
+        if (end < 0) break
+        inBlock = false
+        rest = rest.slice(end + 2)
+        continue
+      }
+      const start = rest.search(/\/\/|\/\*/)
+      if (start < 0) {
+        line += rest
+        break
+      }
+      line += rest.slice(0, start)
+      if (rest.startsWith('//', start)) break
+      inBlock = true
+      rest = rest.slice(start + 2)
+    }
+    return line.trim()
+  })
+}
+
+const RUST_TEST_ATTR = /^#\[(?:tokio::test|sqlx::test|test)\b/
+
+function hasRustTest(name, lines) {
+  const fn = new RegExp(
+    `^(?:pub(?:\\([^)]*\\))?\\s+)?(?:async\\s+)?fn\\s+${name}\\s*(?:<[^>]*>)?\\s*\\(`
+  )
+  let depth = 0
+  let proptestDepth = -1
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (proptestDepth < 0 && /\bproptest!\s*\{/.test(line)) proptestDepth = depth
+    if (fn.test(line)) {
+      const attrs = []
+      for (let j = i - 1; j >= 0 && (lines[j] === '' || lines[j].startsWith('#[')); j--) {
+        if (lines[j]) attrs.push(lines[j])
+      }
+      const inProptest = proptestDepth >= 0 && depth > proptestDepth
+      const ignored = attrs.some((a) => /^#\[ignore\b/.test(a))
+      if (!ignored && (inProptest || attrs.some((a) => RUST_TEST_ATTR.test(a)))) return true
+    }
+    depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length
+    if (proptestDepth >= 0 && depth <= proptestDepth) proptestDepth = -1
+  }
+  return false
+}
+
+function hasTsTest(name, lines) {
+  // it/test, optionally .only/.concurrent/.sequential or .each(...)(; never
+  // .skip/.todo/xit/xtest, and the title must be one literal equal to `name`.
+  const call = new RegExp(
+    `^(?:it|test)(?:\\.(?:only|concurrent|sequential))*(?:\\.each\\(.*\\))?\\(\\s*(['"\`])${name}\\1\\s*[,)]`
+  )
+  return lines.some((line) => call.test(line))
+}
+
 /**
- * True when `sources` (array of file texts) declares a test named `name`: a
- * Rust `fn name(` or a TS `it('name'` / `test('name'` title. `name` must be a
- * legal property identifier; anything else is never found.
+ * True when `sources` (array of file texts) declares a runnable test named
+ * `name`: a Rust `fn name(` under a test attribute or inside `proptest! {}`
+ * (not `#[ignore]`), or a TS `it('name'` / `test('name'` call. `name` must be
+ * a legal property identifier; anything else is never found.
  */
+// shortcut: line-based matcher, not a parser; upgrade to a real parser if a property is ever credited wrongly
 export function hasPropertyTest(name, sources) {
   if (!PROPERTY_NAME.test(name)) return false
-  const rust = new RegExp(`\\bfn\\s+${name}\\s*(?:<[^>]*>)?\\s*\\(`)
-  const ts = new RegExp(`\\b(?:it|test)(?:\\.\\w+)*\\(\\s*(['"\`])${name}\\1`)
-  return sources.some((s) => rust.test(s) || ts.test(s))
+  return sources.some((s) => {
+    const lines = codeLines(s)
+    return hasRustTest(name, lines) || hasTsTest(name, lines)
+  })
 }
 
 /**

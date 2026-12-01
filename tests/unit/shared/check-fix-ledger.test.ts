@@ -102,29 +102,63 @@ describe('fix ledger check', () => {
 describe('property test lookup', () => {
   const name = 'prop_parsing_bounds_rejects_oversize'
 
-  it('finds a Rust test function', () => {
-    expect(hasPropertyTest(name, [`#[test]\nfn ${name}() {}`])).toBe(true)
-    expect(hasPropertyTest(name, [`proptest! {\n  fn ${name}(n in 0u32..9) {}\n}`])).toBe(true)
-  })
-
-  it('finds a TS test title equal to the name', () => {
-    expect(hasPropertyTest(name, [`it('${name}', () => {})`])).toBe(true)
-    expect(hasPropertyTest(name, [`test.concurrent("${name}", () => {})`])).toBe(true)
+  it.each([
+    ['#[test]', `#[test]\nfn ${name}() {}`],
+    ['tokio::test with args', `#[tokio::test(flavor = "multi_thread")]\nasync fn ${name}() {}`],
+    [
+      'sqlx::test, other attributes, blank line',
+      `#[sqlx::test]\n#[serial]\n\npub async fn ${name}(pool: PgPool) {}`,
+    ],
+    ['a doc comment between', `#[test]\n/// Oversize input is rejected.\nfn ${name}() {}`],
+    [
+      'proptest! block',
+      `proptest! {\n  #![proptest_config(Config::default())]\n  fn ${name}(n in 0u32..9) {\n    prop_assert!(n < 9);\n  }\n}`,
+    ],
+  ])('credits a Rust test: %s', (_label, source) => {
+    expect(hasPropertyTest(name, [source])).toBe(true)
   })
 
   it.each([
-    `const propertyExists = () => true`,
-    `const fixes = { ${name}: true }`,
-    `// ${name}`,
-    `it('${name} extra words', () => {})`,
-    `fn ${name}_more() {}`,
-    `let ${name} = 1; ${name}(2)`,
-  ])('does not match %j', (source) => {
+    ['it', `it('${name}', () => {})`],
+    ['test.concurrent', `test.concurrent("${name}", () => {})`],
+    ['it.each', `it.each([[1], [2]])('${name}', (n) => {})`],
+    ['test.each, indented', `  test.each([1, 2])(\`${name}\`, (n) => {})`],
+  ])('credits a TS test: %s', (_label, source) => {
+    expect(hasPropertyTest(name, [source])).toBe(true)
+  })
+
+  it.each([
+    ['a free-standing reference', `const propertyExists = () => true`],
+    ['a key name', `const fixes = { ${name}: true }`],
+    ['a line comment', `// ${name}`],
+    ['a longer title', `it('${name} extra words', () => {})`],
+    ['a longer fn name', `#[test]\nfn ${name}_more() {}`],
+    ['a call site', `let ${name} = 1; ${name}(2)`],
+    ['a commented-out Rust test', `// #[test]\n// fn ${name}() {}`],
+    ['a Rust test in a block comment', `/*\n#[test]\nfn ${name}() {}\n*/`],
+    ['a plain Rust helper', `fn ${name}() -> u32 { 1 }`],
+    ['a helper after a non-test attribute', `#[inline]\nfn ${name}() {}`],
+    ['an ignored Rust test', `#[test]\n#[ignore]\nfn ${name}() {}`],
+    ['an ignored proptest', `proptest! {\n  #[ignore]\n  fn ${name}(n in 0u32..9) {}\n}`],
+    [
+      'a helper after a proptest! block',
+      `proptest! {\n  fn other(n in 0u32..9) {}\n}\nfn ${name}() {}`,
+    ],
+    ['it.skip', `it.skip('${name}', () => {})`],
+    ['test.skip.each', `test.skip.each([1])('${name}', () => {})`],
+    ['it.todo', `it.todo('${name}')`],
+    ['xit', `xit('${name}', () => {})`],
+    ['xtest', `xtest('${name}', () => {})`],
+    ['a concatenated title', `it('prop_parsing_bounds_' + 'rejects_oversize', () => {})`],
+    ['a concatenated title starting with the name', `it('${name}' + '', () => {})`],
+    ['a templated title', `it(\`prop_parsing_bounds_\${'rejects_oversize'}\`, () => {})`],
+    ['a commented-out TS test', `// it('${name}', () => {})`],
+  ])('does not credit %s', (_label, source) => {
     expect(hasPropertyTest(name, [source])).toBe(false)
   })
 
   it('never matches an illegal name', () => {
-    expect(hasPropertyTest('!!', ['fn !!() {}', "it('!!', () => {})"])).toBe(false)
-    expect(hasPropertyTest('propertyExists', ['fn propertyExists() {}'])).toBe(false)
+    expect(hasPropertyTest('!!', ['#[test]\nfn !!() {}', "it('!!', () => {})"])).toBe(false)
+    expect(hasPropertyTest('propertyExists', ['#[test]\nfn propertyExists() {}'])).toBe(false)
   })
 })
