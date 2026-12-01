@@ -269,7 +269,8 @@ function main() {
   )
   const rows = ['| sha | PR | class | property / reason | subject |', '|---|---|---|---|---|']
   for (const [sha, e] of Object.entries(ledger.fixes)) {
-    const subject = (subjects.get(sha) ?? '').replace(/\|/g, '\\|')
+    // Escape backslashes first, or a subject ending in "\" would unescape the pipe.
+    const subject = (subjects.get(sha) ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|')
     rows.push(
       `| ${sha.slice(0, 8)} | ${prNumber(subject)} | ${e.class ?? '-'} | ${e.class === null ? e.reason : (e.property ?? '')} | ${subject} |`
     )
