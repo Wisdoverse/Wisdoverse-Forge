@@ -96,22 +96,44 @@ If a change spans multiple areas, run the combined matrix before pushing.
 The fix ledger (`tests/property/fix-ledger.json`) lists every past bug-fix commit
 and the kind of mistake it was (its class, such as `tenant-authz` or
 `state-machine`). It exists so one property test per class can later replace many
-one-off example tests. It is a local helper, not a CI gate.
+one-off example tests.
+
+A commit counts as a fix when its subject line contains a word starting with
+`fix` (such as `fix`, `fixes` or `fixture`) or contains `bug` anywhere (such as
+`debug`), in any letter case.
+The ledger must hold exactly one row for every such commit in the full history
+of its `cutoff` commit (all ancestors, merges included) and no other rows.
 
 Prerequisite: a full (non-shallow) git clone and Node.
 
 - See the table and per-class counts: `node scripts/fix-ledger.mjs`
-- Validate the file: `npm run fix-ledger:check`. Success prints `fix-ledger: ok`.
-  A shallow clone prints "skipped: shallow clone" and exits 0 without checking.
+- Validate the file: `npm run fix-ledger:check`. Success prints
+  `fix-ledger: ok (<n> entries)`. A shallow clone prints "skipped: shallow clone"
+  and exits 0 without checking.
 
-When you fix a bug, add a row after your commit lands on `main`: key it by the
-full commit sha, set `class` to one of the ids in the file's `classes` map, and
-leave `property` as `null` until a `prop_<class>_<statement>` test exists. If the
-commit is not a behaviour change, set `class` to `null` and `reason` to one of
-`docs|ci|build|deps|infra|test-only|ui-copy|revert|not-a-fix`.
+This check is a local command, not a CI gate. CI only runs the checker's unit
+tests through `npm run test:unit`.
 
-Forward rule: a behavioural fix PR must show that its new test fails with the fix
-reverted (for example, paste the failing output from reverting the fix locally).
+To add rows for newer fixes, update the ledger in one change:
+
+1. Set `cutoff` to the full sha of the current `main` commit
+   (`git rev-parse origin/main`). It must be a 40-character sha that is an
+   ancestor of your branch.
+2. Add a row for every fix commit between the old and the new cutoff. List them
+   with `git log --format='%H %s' <old-cutoff>..<new-cutoff>` and keep the ones
+   that match the subject rule above; the check fails on a missing or extra row.
+3. Key each row by the full commit sha. Set `class` to one of the ids in the
+   file's `classes` map. If the commit does not change shipped behaviour, set
+   `class` to `null` and `reason` to one of
+   `docs|ci|build|deps|infra|test-only|ui-copy|revert|not-a-fix`.
+4. Leave `property` as `null` until a property test exists. Its name must match
+   `prop_[a-z0-9_]+`, for example `prop_parsing_bounds_rejects_oversize`, and it
+   must be declared as a Rust `fn prop_parsing_bounds_rejects_oversize(` or a
+   TypeScript test titled exactly `'prop_parsing_bounds_rejects_oversize'`.
+5. Run `npm run fix-ledger:check` until it prints `fix-ledger: ok`.
+
+Review expectation (not checked by any tool): a behavioural fix PR shows that its
+new test fails with the fix reverted.
 
 ## Branches and Commits
 
