@@ -233,7 +233,90 @@ describe('maintenance evidence refreshed by realtime task updates', () => {
     await screen.findByText(/newer revision on GitHub fffffff/)
     expect(screen.queryByRole('button', { name: /Confirm: use revision/ })).toBeNull()
     expect(screen.getByRole('button', { name: 'Use the new revision' })).toBeInTheDocument()
+
+    // Back to the pair it was opened for: the confirmation stays closed.
+    mocks.get.mockResolvedValue(data)
+    announce(maintenanceTaskId, 5)
+    await screen.findByText(/newer revision on GitHub ddddddd/)
+    expect(screen.queryByRole('button', { name: /Confirm: use revision/ })).toBeNull()
     expect(mocks.reconcile).not.toHaveBeenCalled()
+  })
+  it('remounts the draft confirmation for each new target and keeps focus in the draft', async () => {
+    openTaskFromDeepLink()
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByTestId('verification-report')
+    fillReport()
+    const report = screen.getByLabelText('Allowed scope').closest('form')!
+    const confirm = () =>
+      within(report).getByRole('button', {
+        name: 'Use the current evidence for this draft',
+        hidden: true,
+      })
+    mocks.get.mockResolvedValue({ ...failed(), currentRevision: 'e'.repeat(40) })
+    announce(maintenanceTaskId, 4)
+    await within(report).findByText(new RegExp(`current evidence is revision ${'e'.repeat(40)}`))
+    const first = confirm()
+
+    mocks.get.mockResolvedValue({ ...failed(), currentRevision: 'f'.repeat(40) })
+    announce(maintenanceTaskId, 5)
+    await within(report).findByText(new RegExp(`current evidence is revision ${'f'.repeat(40)}`))
+    expect(first).not.toBeInTheDocument()
+
+    fireEvent.click(confirm())
+    expect(screen.getByLabelText('Allowed scope')).toHaveFocus()
+    fireEvent.submit(report)
+    await waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(1))
+    expect(mocks.report.mock.calls[0][1].expectedRevision).toBe('f'.repeat(40))
+  })
+  it('resends the same payload and key after an unconfirmed result and a version-only reload', async () => {
+    openTaskFromDeepLink()
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByTestId('verification-report')
+    fillReport()
+    const report = screen.getByLabelText('Allowed scope').closest('form')!
+    mocks.report.mockRejectedValueOnce(new MaintenanceError('unreachable'))
+    fireEvent.submit(report)
+    await screen.findByText(/The result is unconfirmed/)
+
+    mocks.get.mockResolvedValue(failed())
+    announce(maintenanceTaskId, 4)
+    await screen.findByText('The Forge GitHub App is not configured.')
+    mocks.report.mockRejectedValueOnce(new MaintenanceError('timeout'))
+    fireEvent.submit(report)
+    await waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(2))
+    const [first, second] = mocks.report.mock.calls.map((call) => call[1])
+    expect(first.expectedVersion).toBe(3)
+    expect(second).toEqual(first)
+
+    // An edit starts a fresh submission on the current evidence.
+    await screen.findByText(/The result is unconfirmed/)
+    fireEvent.change(screen.getByLabelText('Allowed scope'), { target: { value: 'two modules' } })
+    fireEvent.submit(report)
+    await waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(3))
+    const third = mocks.report.mock.calls[2][1]
+    expect(third.requestKey).not.toBe(first.requestKey)
+    expect(third).toMatchObject({ expectedVersion: 4, scope: 'two modules' })
+  })
+  it('does not save a missing-artifact explanation hidden by a recorded change', async () => {
+    openTaskFromDeepLink()
+    const before = maintenanceDelivery()
+    before.trace.recordedPrHeadSha = null
+    mocks.get.mockResolvedValue(before)
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByLabelText('Why no change artifact is available')
+    fillReport()
+    fireEvent.change(screen.getByLabelText('Why no change artifact is available'), {
+      target: { value: 'the pull request was not created yet' },
+    })
+
+    mocks.get.mockResolvedValue(maintenanceDelivery())
+    announce(maintenanceTaskId, 4)
+    await waitFor(() =>
+      expect(screen.queryByLabelText('Why no change artifact is available')).toBeNull()
+    )
+    fireEvent.submit(screen.getByLabelText('Allowed scope').closest('form')!)
+    await waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(1))
+    expect(mocks.report.mock.calls[0][1].noArtifactReason).toBeNull()
   })
   it('reloads after realtime delivery recovers', async () => {
     const { rerender } = render(realtimeView(2))
