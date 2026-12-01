@@ -31,6 +31,7 @@ function Panel({ taskId }: { taskId: string }) {
     [notice, setNotice] = useState(''),
     [focusNotice, setFocusNotice] = useState(0)
   const noticeRef = useRef<HTMLParagraphElement>(null)
+  const refreshRef = useRef<HTMLButtonElement>(null)
   // Every committed task write bumps rowVersion; a PR preparation failure changes no
   // other task field.
   const rowVersion = useBoardStore(
@@ -105,17 +106,16 @@ function Panel({ taskId }: { taskId: string }) {
       pending.current = false
     }
   }, [taskId, version])
-  // shortcut: a recorded failure can take about 50 s to show (an active read and its queued successor may each wait 25 s on GitHub), and a timed-out broadcast is not replayed until the next task update or reconnect; split bridge state from observations if that latency matters
+  // shortcut: the two-read bound (an active read and its queued successor, each up to 25 s on GitHub, about 50 s) covers GitHub waits only; a timed-out broadcast is not replayed, and a failed final read keeps the last shown evidence until the next update, reconnect or manual refresh; split bridge state from observations if that latency matters
+  // One effect for both triggers, so a row change and a ready frame in the same render
+  // start one read: the ready counter is recorded before any read can start.
   const seenRowVersion = useRef(rowVersion)
   useEffect(() => {
-    if (seenRowVersion.current === rowVersion) return
-    seenRowVersion.current = rowVersion
-    readInBackground()
-  }, [rowVersion])
-  useEffect(() => {
     ready.current = readyVersion
-    if (readyAtRead.current < readyVersion) readInBackground()
-  }, [readyVersion])
+    const rowChanged = seenRowVersion.current !== rowVersion
+    seenRowVersion.current = rowVersion
+    if (rowChanged || readyAtRead.current < readyVersion) readInBackground()
+  }, [rowVersion, readyVersion])
   if (state.status === 'ready' && state.data === null) return null
   const data = state.status === 'ready' ? state.data : null
   const message = state.status === 'loading' ? undefined : state.message
@@ -152,6 +152,7 @@ function Panel({ taskId }: { taskId: string }) {
           Verification, recovery and human review
         </h2>
         <button
+          ref={refreshRef}
           type="button"
           className={uiStyles.secondaryButton}
           disabled={state.status === 'loading'}
@@ -183,7 +184,11 @@ function Panel({ taskId }: { taskId: string }) {
             </p>
             <CheckObservation checks={data.currentChecks} label="Current GitHub observation" />
           </div>
-          <ReconcileHeadForm data={data} onReconciled={reconciled} />
+          <ReconcileHeadForm
+            data={data}
+            onReconciled={reconciled}
+            onFocusLost={() => refreshRef.current?.focus()}
+          />
           <div className={`${uiStyles.cardPadded} space-y-2`}>
             <h3 className="font-medium">Recovery state</h3>
             <p>

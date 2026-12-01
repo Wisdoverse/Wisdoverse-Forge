@@ -39,9 +39,12 @@ export function reconciledNotice(result: ReconcileHeadResult, data: MaintenanceD
 export function ReconcileHeadForm({
   data,
   onReconciled,
+  onFocusLost,
 }: {
   data: MaintenanceDelivery
   onReconciled: (notice: string) => void
+  /** Where focus goes when the whole group disappears (another operator adopted the head). */
+  onFocusLost: () => void
 }) {
   const heads = adoptableHead(data)
   // A confirmation belongs to the revisions it showed; a background reload that moves them closes it.
@@ -79,19 +82,16 @@ export function ReconcileHeadForm({
   useEffect(() => {
     if (!refocus.current) return
     refocus.current = false
-    openRef.current?.focus()
+    if (openRef.current) openRef.current.focus()
+    else onFocusLost()
   })
   if (!heads) return null
   function adopt() {
     if (!heads) return
     const input = { expectedStoredHead: heads.stored, expectedNewHead: heads.next }
-    void submission.submit(
-      input,
-      async (_key, sent, signal) => {
-        result.current = await reconcileMaintenanceHead(data.trace.taskId, sent, signal)
-      },
-      `reconcile:${data.trace.taskId}`
-    )
+    void submission.submit(input, async (_key, sent, signal) => {
+      result.current = await reconcileMaintenanceHead(data.trace.taskId, sent, signal)
+    })
   }
   return (
     <div
