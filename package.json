@@ -64,6 +64,7 @@
     "fsd:check": "node scripts/check-fsd-boundaries.mjs",
     "metrics:contract": "node scripts/check-metrics-contract.mjs",
     "protocol:contract": "node scripts/check-protocol-contract.mjs",
+    "fix-ledger:check": "node scripts/fix-ledger.mjs --check",
     "lint": "npm run fsd:check && npm run beginner:ux:copy && npm run metrics:contract && npm run protocol:contract && eslint shared scripts src/app",
     "lint:fix": "eslint shared scripts src/app --fix",
     "format:check": "prettier --check \"shared/**/*.ts\" \"src/**/*.ts\"",
