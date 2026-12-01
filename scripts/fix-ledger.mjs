@@ -6,13 +6,18 @@
 //
 // The mapping lives in tests/property/fix-ledger.json. This is a local helper,
 // not a CI gate. See CONTRIBUTING.md ("Fix ledger").
+//
+// FIX_LEDGER_REPO (optional) points at another repository root; its ledger is
+// read from the same relative path. The script's tests use it.
 
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const repoRoot = path.resolve(
+  process.env.FIX_LEDGER_REPO || path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+)
 const ledgerPath = path.join(repoRoot, 'tests/property/fix-ledger.json')
 const FIX_SUBJECT = /\bfix|bug/i
 const FULL_SHA = /^[0-9a-f]{40}$/
@@ -187,9 +192,10 @@ const gitOk = (...args) => {
   }
 }
 
-// `ref` is HEAD or a validated full sha, so it can never be read as an option.
+// `ref` is HEAD or a validated full sha, so it can never be read as an option;
+// the trailing `--` stops a file named like a ref from being read as a path.
 function readCommits(ref) {
-  return git('log', '--format=%H%x09%s', ref)
+  return git('log', '--format=%H%x09%s', ref, '--')
     .split('\n')
     .filter(Boolean)
     .map((line) => {
@@ -228,7 +234,11 @@ function main() {
   }
 
   if (check) {
-    if (!gitOk('cat-file', '-e', `${ledger.cutoff}^{commit}`)) {
+    // Exactly `commit`: an annotated tag's sha would otherwise peel to its commit.
+    if (
+      !gitOk('cat-file', '-e', ledger.cutoff) ||
+      git('cat-file', '-t', ledger.cutoff) !== 'commit'
+    ) {
       process.stderr.write(`fix-ledger: cutoff ${ledger.cutoff} is not a commit in this clone\n`)
       return 1
     }
