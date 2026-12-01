@@ -1237,3 +1237,19 @@ Compare p50 and p99 on the same runner and service configuration.
 The target is p50 at or below 20 ms and p99 at or below 100 ms.
 The workload measures one isolated assignment at a time.
 It does not measure dispatch API work, Agent execution, or latency under queue contention.
+
+### Hosted measurement on 2026-12-01
+
+The [paired GitHub Actions run](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46720972929) used one 4-vCPU Ubuntu runner, PostgreSQL 18.7, and NATS 2.12.7.
+It compared polling at `5f39e28a` with commit notification at `db2590bd`.
+
+| Latency |    Polling | Commit notification | Speedup |
+| ------- | ---------: | ------------------: | ------: |
+| p50     | 217.308 ms |            5.020 ms |   43.3× |
+| p95     | 475.255 ms |            6.412 ms |   74.1× |
+| p99     | 488.514 ms |            6.637 ms |   73.6× |
+
+Both runs passed all 100 measured deliveries and left zero unpublished rows.
+Both runs retired the stale row without publishing it to either subject.
+The raw commit fallback took 112.041 ms before and 114.306 ms after.
+The commit notification met both latency targets in this run.
