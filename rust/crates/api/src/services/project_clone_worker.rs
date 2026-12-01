@@ -65,8 +65,9 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::domain::project_clone::{
-    CloneAttemptStatus, CloneErrorClass, CloneEvent, CloneInternalFailure, CloneOutboxPayload, CloneWorkerError,
-    WorkspaceDirName, decode_outbox_payload, redact,
+    CLONE_CANCELLED_PROJECT_CHANGED, CLONE_CANCELLED_PROJECT_DELETED, CLONE_WORKER_LOST, CloneAttemptStatus,
+    CloneErrorClass, CloneEvent, CloneInternalFailure, CloneOutboxPayload, CloneWorkerError, WorkspaceDirName,
+    decode_outbox_payload, redact,
 };
 use crate::repositories::project_clone::{
     CloneFailure, CloneSuccess, ProjectCloneRepository, PublishOutcome, ReconcileCandidate,
@@ -396,7 +397,7 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
         // retry). The publish path re-checks under a lock for the mid-flight race.
         if !self.repo.project_is_live(ProjectId::from(project_id)).await? {
             tracing::info!(%project_id, attempt, "project no longer live; cancelling the clone attempt");
-            self.cancel_attempt(&attempt_row, "project was deleted before the clone ran").await;
+            self.cancel_attempt(&attempt_row, CLONE_CANCELLED_PROJECT_DELETED).await;
             return Ok(());
         }
 
@@ -572,13 +573,22 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
                 )
                 .await
             }
+            Ok(CloneRunOutcome::Infrastructure { detail }) => {
+                // Unreadable logs or a missing result file: the detail names host
+                // paths or driver errors, so it is logged, never persisted (#1323).
+                self.finish_infrastructure(
+                    attempt,
+                    &staging_dir,
+                    CloneInternalFailure::RuntimeResult,
+                    detail.as_raw(),
+                    duration_ms,
+                )
+                .await
+            }
             Err(err) => {
-                // The runtime itself errored (Docker create/start, etc.). The
-                // Docker text is logged; the attempt stores the fixed summary.
-                let _ = self.cleanup_staging(&staging_dir).await;
-                CloneInternalFailure::Runtime.log(&err);
-                let tail = RawStderr::new(CloneInternalFailure::Runtime.public_summary().to_string());
-                self.finish_failed_redacted(attempt, &tail, Some(CloneErrorClass::Internal), Some(duration_ms)).await
+                // The runtime itself errored (Docker create/start, etc.).
+                self.finish_infrastructure(attempt, &staging_dir, CloneInternalFailure::Runtime, &err, duration_ms)
+                    .await
             }
         }
     }
@@ -689,7 +699,7 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
                 // The project was soft-deleted / renamed mid-flight. Do NOT publish
                 // (no rename happened); cancel the attempt and remove staging.
                 let _ = self.cleanup_staging(staging_dir).await;
-                self.cancel_attempt(attempt, "project was deleted or renamed before the clone published").await;
+                self.cancel_attempt(attempt, CLONE_CANCELLED_PROJECT_CHANGED).await;
                 Ok(())
             }
             PublishOutcome::RenameFailed(err) => {
@@ -872,6 +882,22 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
 
         self.maybe_schedule_retry(attempt).await;
         Ok(())
+    }
+
+    /// Fail a run that ended in an infrastructure failure: clean staging, log
+    /// the detail redacted, store only the fixed public summary.
+    async fn finish_infrastructure(
+        &self,
+        attempt: &ProjectCloneAttempt,
+        staging_dir: &Path,
+        failure: CloneInternalFailure,
+        detail: impl std::fmt::Display,
+        duration_ms: i64,
+    ) -> AppResult<()> {
+        let _ = self.cleanup_staging(staging_dir).await;
+        failure.log(detail);
+        let tail = RawStderr::new(failure.public_summary().to_string());
+        self.finish_failed_redacted(attempt, &tail, Some(CloneErrorClass::Internal), Some(duration_ms)).await
     }
 
     /// Fail with an INTERNAL error. `detail` (host paths, database or
@@ -1097,7 +1123,7 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
 
         let failure = CloneFailure {
             error_class: CloneErrorClass::Internal.as_str().to_string(),
-            error_message: "worker lost the clone".to_string(),
+            error_message: CLONE_WORKER_LOST.to_string(),
             duration_ms: None,
         };
         if let Err(err) = self.repo.finalize_failed(candidate.id, &failure).await {

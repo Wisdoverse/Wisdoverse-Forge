@@ -267,7 +267,11 @@ impl ProjectService {
         CloneSummary {
             status: attempt.status.clone(),
             error_class: attempt.error_class.clone(),
-            error_message: attempt.error_message.clone(),
+            // #1323: legacy internal rows may name host paths; serve a fixed summary.
+            error_message: crate::domain::project_clone::public_clone_error_message(
+                attempt.error_class.as_deref(),
+                attempt.error_message.as_deref(),
+            ),
             resolved_branch: attempt.resolved_branch.clone(),
             head_sha: attempt.head_sha.clone(),
             attempt: attempt.attempt,
@@ -338,6 +342,33 @@ mod tests {
         assert_eq!(summary.status, "failed");
         assert_eq!(summary.error_class.as_deref(), Some("auth"));
         assert_eq!(summary.error_message.as_deref(), Some("Authentication failed for github.com [REDACTED]"));
+    }
+
+    #[test]
+    fn clone_summary_serves_legacy_internal_rows_as_the_fixed_summary() {
+        use crate::domain::project_clone::{CLONE_INTERNAL_GENERIC_SUMMARY, CloneInternalFailure};
+        // A row written before #1323: internal class, raw Docker text with a host path.
+        let mut legacy = attempt_row("failed");
+        legacy.error_class = Some("internal".into());
+        legacy.error_message =
+            Some("clone runtime error: bind source path does not exist: /srv/forge-host-1323/org-data".into());
+        let summary = ProjectService::clone_summary_of(&legacy);
+        assert_eq!(summary.error_class.as_deref(), Some("internal"), "the class the badge reads is unchanged");
+        assert_eq!(summary.error_message.as_deref(), Some(CLONE_INTERNAL_GENERIC_SUMMARY), "legacy internal text");
+
+        // A row this version wrote keeps its specific fixed summary.
+        let mut current = attempt_row("failed");
+        current.error_class = Some("internal".into());
+        current.error_message = Some(CloneInternalFailure::Storage.public_summary().to_string());
+        let summary = ProjectService::clone_summary_of(&current);
+        assert_eq!(summary.error_message.as_deref(), Some(CloneInternalFailure::Storage.public_summary()));
+
+        // A classified git failure keeps its (already redacted) message.
+        let mut git = attempt_row("failed");
+        git.error_class = Some("not_found".into());
+        git.error_message = Some("remote: Repository not found.".into());
+        let summary = ProjectService::clone_summary_of(&git);
+        assert_eq!(summary.error_message.as_deref(), Some("remote: Repository not found."));
     }
 
     #[test]

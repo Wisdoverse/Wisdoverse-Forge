@@ -1530,3 +1530,30 @@ async fn runtime_error_detail_never_reaches_the_clone_summary(pool: PgPool) {
     assert!(!exposed.contains(&token), "exposed summary must not carry the token marker");
     assert_eq!(exposed, summary_text, "exposed summary is the fixed public summary");
 }
+
+/// #1323: an infrastructure outcome (unreadable logs, missing result file) whose
+/// detail names a host path persists only the fixed `RuntimeResult` summary.
+#[sqlx::test(migrations = "../db/migrations")]
+async fn infrastructure_outcome_persists_the_fixed_summary(pool: PgPool) {
+    let seed = seed(&pool).await;
+    let project_id = create_cloned_project(&pool, &seed, "NoResultFile", REPO_URL).await;
+    let host_path = "/srv/forge-host-1323/staging/attempt";
+    let runner = FakeRunner::new(move || CloneRunOutcome::Infrastructure {
+        detail: RawStderr::new(format!(
+            "result-file error: failed to read clone result file {host_path}/.clone-result.json"
+        )),
+    });
+
+    worker(&pool, &seed, runner).process_attempt_for_test(seed.org_id, project_id, 1).await.expect("process");
+
+    let (status, class, stored, _b, _s, _cr) = attempt_row(&pool, project_id, 1).await;
+    assert_eq!(status, "failed");
+    assert_eq!(class.as_deref(), Some("internal"), "the failure-kind code stays internal");
+    let stored = stored.expect("error_message set");
+    assert!(!stored.contains(host_path), "persisted message must not carry the host path marker");
+    assert_eq!(
+        stored,
+        agentforge_api::domain::project_clone::CloneInternalFailure::RuntimeResult.public_summary(),
+        "persisted message is the fixed RuntimeResult summary"
+    );
+}

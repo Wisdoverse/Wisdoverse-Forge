@@ -917,6 +917,36 @@ impl CloneWorkerError {
     }
 }
 
+/// Cancel reason: the project was deleted before the clone ran.
+pub const CLONE_CANCELLED_PROJECT_DELETED: &str = "project was deleted before the clone ran";
+/// Cancel reason: the project was deleted or renamed before the clone published.
+pub const CLONE_CANCELLED_PROJECT_CHANGED: &str = "project was deleted or renamed before the clone published";
+/// Reconciler failure: the worker that owned the clone disappeared.
+pub const CLONE_WORKER_LOST: &str = "worker lost the clone";
+/// Served for an `internal`-class attempt whose stored text is not one of the
+/// fixed messages above, e.g. a row written before #1323 that may name host
+/// paths or Docker errors.
+pub const CLONE_INTERNAL_GENERIC_SUMMARY: &str = "The clone failed inside Forge. Retry the clone; if it keeps failing, ask an administrator to check the server logs.";
+
+/// The client-facing text for a stored clone attempt error (#1323).
+///
+/// Rows with a user-actionable class (auth, not found, network, timeout, too
+/// large) already went through [`redact`] and keep their text. An `internal`
+/// row keeps its text only when it is one of the fixed messages this crate
+/// writes; anything else (legacy rows) is served as
+/// [`CLONE_INTERNAL_GENERIC_SUMMARY`]. Read-path only: stored rows are untouched.
+pub fn public_clone_error_message(error_class: Option<&str>, stored: Option<&str>) -> Option<String> {
+    let stored = stored?;
+    if error_class != Some(CloneErrorClass::Internal.as_str()) {
+        return Some(stored.to_string());
+    }
+    let fixed = [CLONE_CANCELLED_PROJECT_DELETED, CLONE_CANCELLED_PROJECT_CHANGED, CLONE_WORKER_LOST]
+        .into_iter()
+        .chain(CloneInternalFailure::ALL.iter().map(|failure| failure.public_summary()));
+    let safe = fixed.into_iter().any(|text| text == stored);
+    Some(if safe { stored } else { CLONE_INTERNAL_GENERIC_SUMMARY }.to_string())
+}
+
 /// A clone failure inside Forge rather than in git. The attempt stores only the
 /// fixed [`public_summary`](Self::public_summary), which the browser shows; the
 /// failure detail (host paths, Docker or database text) goes to the redacted
@@ -925,6 +955,8 @@ impl CloneWorkerError {
 pub enum CloneInternalFailure {
     /// The container runtime failed to create or start the clone container.
     Runtime,
+    /// The clone container ran, but its logs or result could not be read back.
+    RuntimeResult,
     /// Preparing the project folder or publishing the clone into it failed.
     Storage,
     /// The project folder already exists and was not created by this clone.
@@ -936,10 +968,16 @@ pub enum CloneInternalFailure {
 }
 
 impl CloneInternalFailure {
+    pub const ALL: [Self; 6] =
+        [Self::Runtime, Self::RuntimeResult, Self::Storage, Self::TargetExists, Self::Credential, Self::Database];
+
     pub fn public_summary(self) -> &'static str {
         match self {
             Self::Runtime => {
                 "The clone could not start because the container runtime did not respond. Try again; if it keeps failing, ask an administrator to check Settings -> Runtime."
+            }
+            Self::RuntimeResult => {
+                "The clone ran, but Forge could not read its result. Try again; if it keeps failing, ask an administrator to check Settings -> Runtime."
             }
             Self::Storage => {
                 "The clone could not prepare the project folder on the server. Try again; if it keeps failing, ask an administrator to check the server's workspace storage."
@@ -960,6 +998,7 @@ impl CloneInternalFailure {
     pub(crate) fn log(self, detail: impl fmt::Display) {
         let (dependency, operation) = match self {
             Self::Runtime => ("docker", "run clone container"),
+            Self::RuntimeResult => ("docker", "read clone result"),
             Self::Storage => ("filesystem", "prepare clone folder"),
             Self::TargetExists => ("filesystem", "publish clone folder"),
             Self::Credential => ("credential_store", "resolve clone credential"),
