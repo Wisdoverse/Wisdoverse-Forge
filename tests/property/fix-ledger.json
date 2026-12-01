@@ -97,7 +97,7 @@
       "reason": "infra"
     },
     "271a40e30170a5079a65188906d416d1e78ee126": {
-      "class": "other-behavioural",
+      "class": "concurrency-timing",
       "property": null
     },
     "4d9480214350593cdcbb132fa2e514bd1ffd89b5": {
@@ -278,9 +278,8 @@
       "property": null
     },
     "50ed9461847a07e20556df75ec176ec9ecdd8593": {
-      "class": null,
-      "property": null,
-      "reason": "not-a-fix"
+      "class": "other-behavioural",
+      "property": null
     },
     "029657e9c0c9cc82ae8acc5e2a05d7edc5c4ddb4": {
       "class": "contract-drift",
@@ -432,7 +431,7 @@
       "property": null
     },
     "1efc5154e6eca1f8b9646779efb1c65f442a8d10": {
-      "class": "other-behavioural",
+      "class": "tenant-authz",
       "property": null
     },
     "9b00fa0548b517bf5bd10ce196aa1e25b78fdf61": {
