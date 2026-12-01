@@ -928,7 +928,8 @@ impl OrchestrationTaskRepository {
         Ok(())
     }
 
-    /// Completion and every newly-ready dependent commit or roll back together.
+    /// Release dependents that are visible and ready in this lookup.
+    /// Their updates and prerequisite completion commit or roll back together.
     pub async fn unblock_children_of_in_tx(
         tx: &mut Transaction<'_, Postgres>,
         scope: &TenantScope,
