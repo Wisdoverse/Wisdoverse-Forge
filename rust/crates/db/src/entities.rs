@@ -325,6 +325,7 @@ pub struct TeamInvite {
     pub team_id: Uuid,
     pub email: String,
     pub role: String,
+    #[serde(skip_serializing)]
     pub token_hash: String,
     pub created_by: UserId,
     pub created_at: DateTime<Utc>,
@@ -459,6 +460,7 @@ pub struct LlmProviderConfig {
 pub struct BillingPlan {
     pub id: Uuid,
     pub name: String,
+    #[serde(skip_serializing)]
     pub stripe_price_id: Option<String>,
     pub max_agents: i32,
     pub max_events_per_day: i32,
@@ -493,6 +495,7 @@ pub struct Invoice {
     pub id: Uuid,
     pub organization_id: OrgId,
     pub subscription_id: Option<Uuid>,
+    #[serde(skip_serializing)]
     pub stripe_invoice_id: Option<String>,
     pub amount_cents: i32,
     pub currency: String,
@@ -1467,8 +1470,12 @@ mod tests {
             created_at: Utc::now(),
         };
         let json = serde_json::to_string(&inv).unwrap();
+        // The Stripe invoice ID never leaves the server, so a JSON round trip drops it.
+        assert!(!json.contains("stripe_invoice_id"));
+        assert!(!json.contains("inv_abc"));
         let deserialized: Invoice = serde_json::from_str(&json).unwrap();
         assert_eq!(inv.id, deserialized.id);
+        assert_eq!(deserialized.stripe_invoice_id, None);
         assert_eq!(deserialized.amount_cents, 2999);
         assert_eq!(deserialized.currency, "usd");
     }
