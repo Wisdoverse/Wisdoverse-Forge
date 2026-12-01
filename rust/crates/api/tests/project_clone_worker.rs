@@ -1528,7 +1528,11 @@ async fn runtime_error_detail_never_reaches_the_clone_summary(pool: PgPool) {
     let exposed = exposed.error_message.expect("exposed error_message");
     assert!(!exposed.contains(&host_path), "exposed summary must not carry the host path marker");
     assert!(!exposed.contains(&token), "exposed summary must not carry the token marker");
-    assert_eq!(exposed, summary_text, "exposed summary is the fixed public summary");
+    assert_eq!(
+        exposed,
+        agentforge_api::domain::project_clone::CLONE_INTERNAL_GENERIC_SUMMARY,
+        "exposed summary is the fixed internal-class summary"
+    );
 }
 
 /// #1323: an infrastructure outcome (unreadable logs, missing result file) whose
@@ -1556,4 +1560,53 @@ async fn infrastructure_outcome_persists_the_fixed_summary(pool: PgPool) {
         agentforge_api::domain::project_clone::CloneInternalFailure::RuntimeResult.public_summary(),
         "persisted message is the fixed RuntimeResult summary"
     );
+}
+
+/// #1323: the `clone.failed` audit row and realtime details carry only the class
+/// summary, and the audit list never returns git output, for new and old rows.
+#[sqlx::test(migrations = "../db/migrations")]
+async fn clone_failed_event_and_audit_read_carry_no_git_output(pool: PgPool) {
+    let seed = seed(&pool).await;
+    let project_id = create_cloned_project(&pool, &seed, "GitMarker", REPO_URL).await;
+    let marker = format!("marker-{}", Uuid::new_v4().simple());
+    let git_output = format!("fatal: unable to access '/srv/forge-host-1323/{marker}': Permission denied");
+    let runner = FakeRunner::new(move || CloneRunOutcome::Failed {
+        exit_code: 128,
+        stderr_tail: RawStderr::new(git_output.clone()),
+    });
+    worker(&pool, &seed, runner).process_attempt_for_test(seed.org_id, project_id, 1).await.expect("process");
+
+    let stored_details: Vec<String> = sqlx::query_scalar(
+        "SELECT details::text FROM audit_log WHERE organization_id = $1 AND action = 'clone.failed' AND resource_id = $2",
+    )
+    .bind(seed.org_id)
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await
+    .expect("read clone.failed audit rows");
+    assert!(!stored_details.is_empty(), "a clone.failed event was written");
+    for details in &stored_details {
+        assert!(!details.contains(&marker), "the clone.failed payload must not carry the git-output marker");
+    }
+
+    // A historical row written before #1323 with git output in its details.
+    sqlx::query(
+        "INSERT INTO audit_log (organization_id, action, resource_type, resource_id, details)
+         VALUES ($1, 'clone.failed', 'project_clone', $2, $3)",
+    )
+    .bind(seed.org_id)
+    .bind(project_id)
+    .bind(serde_json::json!({ "error_class": "auth", "error_message": format!("permission denied {marker}") }))
+    .execute(&pool)
+    .await
+    .expect("seed historical audit row");
+
+    let listed = agentforge_api::services::audit::AuditService::from_pool(pool.clone())
+        .list(&scope(&seed), Some("clone.failed"), None, 50, 0)
+        .await
+        .expect("list audit");
+    assert!(listed.len() >= 2, "both the new and the historical row are listed");
+    for entry in listed {
+        assert!(!entry.details.to_string().contains(&marker), "the audit read must not carry the git-output marker");
+    }
 }

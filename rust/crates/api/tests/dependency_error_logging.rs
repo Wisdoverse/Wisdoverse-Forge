@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agentforge_api::domain::project_clone::CloneInternalFailure;
+use agentforge_api::domain::project_clone::CLONE_INTERNAL_GENERIC_SUMMARY;
 use agentforge_api::repositories::project::{CloneRequest, ProjectCreateTx, ProjectRepository};
 use agentforge_api::services::git_credential::GitCredentialService;
 use agentforge_api::services::project::ProjectService;
@@ -98,7 +98,7 @@ async fn dependency_errors_are_logged_redacted_and_never_shown(pool: PgPool) {
         .clone
         .and_then(|summary| summary.error_message)
         .expect("exposed clone error_message");
-    assert_eq!(exposed, CloneInternalFailure::Runtime.public_summary(), "clone summary is the fixed public text");
+    assert_eq!(exposed, CLONE_INTERNAL_GENERIC_SUMMARY, "clone summary is the fixed internal-class text");
     assert!(!exposed.contains(&host_path), "clone summary must not carry the host path marker");
     assert!(!exposed.contains(&clone_token), "clone summary must not carry the clone token marker");
 

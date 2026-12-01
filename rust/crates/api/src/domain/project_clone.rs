@@ -473,6 +473,28 @@ impl CloneErrorClass {
         }
     }
 
+    /// The fixed, client-facing summary for a failed attempt of this class
+    /// (#1323). The API and the `clone.failed` event never carry stored or
+    /// runtime text; this summary is all a client receives.
+    pub const fn public_summary(self) -> &'static str {
+        match self {
+            Self::Auth => {
+                "The code host rejected Forge's access to this repository. Check the saved code access in Settings, then retry the clone."
+            }
+            Self::NotFound => {
+                "Forge could not find this repository. Check the project's code link, then retry the clone."
+            }
+            Self::Network => {
+                "Forge could not reach the code host. Check the project's code link and the server's network, then retry the clone."
+            }
+            Self::Timeout => "The code host took too long to respond. Wait a few minutes, then retry the clone.",
+            Self::TooLarge => {
+                "This repository is larger than the server's clone size limit. Ask an administrator about the limit, then retry the clone."
+            }
+            Self::Internal => CLONE_INTERNAL_GENERIC_SUMMARY,
+        }
+    }
+
     /// Best-effort classification from a (possibly multi-line) git stderr blob.
     ///
     /// Order matters: timeout is checked before generic network, and auth
@@ -923,28 +945,33 @@ pub const CLONE_CANCELLED_PROJECT_DELETED: &str = "project was deleted before th
 pub const CLONE_CANCELLED_PROJECT_CHANGED: &str = "project was deleted or renamed before the clone published";
 /// Reconciler failure: the worker that owned the clone disappeared.
 pub const CLONE_WORKER_LOST: &str = "worker lost the clone";
-/// Served for an `internal`-class attempt whose stored text is not one of the
-/// fixed messages above, e.g. a row written before #1323 that may name host
-/// paths or Docker errors.
+/// Summary for the `internal` class and for any missing or unknown class.
 pub const CLONE_INTERNAL_GENERIC_SUMMARY: &str = "The clone failed inside Forge. Retry the clone; if it keeps failing, ask an administrator to check the server logs.";
+/// Summary for a cancelled attempt (the project was deleted or renamed).
+pub const CLONE_CANCELLED_SUMMARY: &str =
+    "The clone was cancelled because the project was deleted or renamed before it finished.";
 
-/// The client-facing text for a stored clone attempt error (#1323).
+/// The fixed summary for a class slug; unknown or missing → internal.
+pub fn clone_class_summary(error_class: Option<&str>) -> &'static str {
+    error_class
+        .and_then(|class| class.parse::<CloneErrorClass>().ok())
+        .unwrap_or(CloneErrorClass::Internal)
+        .public_summary()
+}
+
+/// The client-facing `errorMessage` for a clone attempt (#1323).
 ///
-/// Rows with a user-actionable class (auth, not found, network, timeout, too
-/// large) already went through [`redact`] and keep their text. An `internal`
-/// row keeps its text only when it is one of the fixed messages this crate
-/// writes; anything else (legacy rows) is served as
-/// [`CLONE_INTERNAL_GENERIC_SUMMARY`]. Read-path only: stored rows are untouched.
-pub fn public_clone_error_message(error_class: Option<&str>, stored: Option<&str>) -> Option<String> {
-    let stored = stored?;
-    if error_class != Some(CloneErrorClass::Internal.as_str()) {
-        return Some(stored.to_string());
+/// By construction it never contains stored or runtime text: the stored
+/// `error_message` column (git output, Docker errors, historical rows) is used
+/// only to decide whether there is a message at all. A cancelled attempt gets
+/// [`CLONE_CANCELLED_SUMMARY`]; every other attempt gets its class summary.
+/// The stored column stays available to operators in the database only.
+pub fn public_clone_error_message(status: &str, error_class: Option<&str>, stored: Option<&str>) -> Option<String> {
+    stored?;
+    if status == CloneAttemptStatus::Cancelled.as_str() {
+        return Some(CLONE_CANCELLED_SUMMARY.to_string());
     }
-    let fixed = [CLONE_CANCELLED_PROJECT_DELETED, CLONE_CANCELLED_PROJECT_CHANGED, CLONE_WORKER_LOST]
-        .into_iter()
-        .chain(CloneInternalFailure::ALL.iter().map(|failure| failure.public_summary()));
-    let safe = fixed.into_iter().any(|text| text == stored);
-    Some(if safe { stored } else { CLONE_INTERNAL_GENERIC_SUMMARY }.to_string())
+    Some(clone_class_summary(error_class).to_string())
 }
 
 /// A clone failure inside Forge rather than in git. The attempt stores only the
@@ -1070,10 +1097,29 @@ impl CloneEvent {
         serde_json::json!({ "reason": reason })
     }
 
-    /// The `extra` fields for a `clone.failed` event (class + ALREADY-redacted
-    /// message — the worker scrubs the raw stderr before this is ever built).
-    pub fn failed_extra(error_class: &str, error_message: &str) -> serde_json::Value {
-        serde_json::json!({ "error_class": error_class, "error_message": error_message })
+    /// The `extra` fields for a `clone.failed` event: the class and its fixed
+    /// summary. No stored or runtime text, so the audit log and the realtime
+    /// frame carry nothing a client could not already see (#1323).
+    pub fn failed_extra(error_class: &str) -> serde_json::Value {
+        serde_json::json!({ "error_class": error_class, "error_message": clone_class_summary(Some(error_class)) })
+    }
+
+    /// Audit details as a client may read them (#1323): a `clone.failed` row's
+    /// `error_message` is replaced by its class summary, so rows written before
+    /// this change (which held redacted git or Docker text) are safe to list.
+    /// Every other row is returned unchanged.
+    pub fn public_audit_details(action: &str, mut details: serde_json::Value) -> serde_json::Value {
+        if action != "clone.failed" {
+            return details;
+        }
+        if let Some(obj) = details.as_object_mut()
+            && obj.contains_key("error_message")
+        {
+            let class = obj.get("error_class").and_then(serde_json::Value::as_str);
+            let summary = clone_class_summary(class);
+            obj.insert("error_message".to_string(), serde_json::Value::String(summary.to_string()));
+        }
+        details
     }
 
     /// The `extra` fields for a `clone.retry` event (the scheduled next attempt +
@@ -1758,9 +1804,19 @@ mod tests {
     #[test]
     fn event_extras_carry_their_fields() {
         assert_eq!(CloneEvent::cancelled_extra("gone")["reason"], "gone");
-        let failed = CloneEvent::failed_extra("auth", "denied [REDACTED]");
+        let failed = CloneEvent::failed_extra("auth");
         assert_eq!(failed["error_class"], "auth");
-        assert_eq!(failed["error_message"], "denied [REDACTED]");
+        assert_eq!(failed["error_message"], CloneErrorClass::Auth.public_summary());
+        // Historical audit rows are served with the class summary.
+        let historical =
+            serde_json::json!({ "error_class": "auth", "error_message": "permission denied: /var/lib/docker/x" });
+        let shown = CloneEvent::public_audit_details("clone.failed", historical);
+        assert_eq!(shown["error_message"], CloneErrorClass::Auth.public_summary());
+        let other = serde_json::json!({ "error_message": "kept" });
+        assert_eq!(CloneEvent::public_audit_details("clone.ready", other)["error_message"], "kept");
+        // An unknown class still yields fixed text, never the input.
+        let unknown = CloneEvent::failed_extra("Authentication failed for https://bot:secret@host");
+        assert_eq!(unknown["error_message"], CLONE_INTERNAL_GENERIC_SUMMARY);
         let when = chrono::Utc::now();
         let retry = CloneEvent::retry_extra(3, when);
         assert_eq!(retry["next_attempt"], 3);

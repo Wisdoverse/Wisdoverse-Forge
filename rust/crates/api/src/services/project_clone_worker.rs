@@ -849,9 +849,15 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
         forced_class: Option<CloneErrorClass>,
         duration_ms: Option<i64>,
     ) -> AppResult<()> {
-        // Redaction boundary: raw stderr -> RedactedError -> stored string.
+        // Redaction boundary: raw stderr -> RedactedError -> stored string. The
+        // stored column is for operators only; clients get the class summary
+        // (`CloneErrorClass::public_summary`) from every read path (#1323).
         let redacted = redact(raw.as_raw());
         let error_class = forced_class.unwrap_or_else(|| CloneErrorClass::classify(raw.as_raw()));
+        if error_class != CloneErrorClass::Internal {
+            // Internal failures already logged their detail; this is git output.
+            crate::domain::dependency_error::log_dependency_failure("git", "clone repository", raw.as_raw());
+        }
         let error_message = redacted.into_string();
 
         self.repo
@@ -865,8 +871,7 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
             )
             .await?;
 
-        self.emit_event(attempt, "clone.failed", Some(CloneEvent::failed_extra(error_class.as_str(), &error_message)))
-            .await;
+        self.emit_event(attempt, "clone.failed", Some(CloneEvent::failed_extra(error_class.as_str()))).await;
         metrics::counter!("agentforge_project_clone_completed_total", "status" => "failed").increment(1);
         metrics::counter!(
             "agentforge_project_clone_failures_total",
@@ -1132,12 +1137,7 @@ impl<R: CloneRunner + 'static> ProjectCloneWorker<R> {
         }
         metrics::counter!("agentforge_project_clone_reconcile_recovered_total").increment(1);
         // Emit the clone.failed event + failure metrics like a normal failure (#10).
-        self.emit_event(
-            &attempt,
-            "clone.failed",
-            Some(CloneEvent::failed_extra(&failure.error_class, &failure.error_message)),
-        )
-        .await;
+        self.emit_event(&attempt, "clone.failed", Some(CloneEvent::failed_extra(&failure.error_class))).await;
         metrics::counter!("agentforge_project_clone_completed_total", "status" => "failed").increment(1);
         metrics::counter!("agentforge_project_clone_failures_total", "class" => failure.error_class.clone())
             .increment(1);

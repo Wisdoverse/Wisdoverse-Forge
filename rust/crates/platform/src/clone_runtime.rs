@@ -142,6 +142,10 @@ pub const DEFAULT_CLONE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Must stay in lockstep with `clone-entrypoint.sh`.
 const CLONE_EXIT_TOO_LARGE: i64 = 5;
 
+/// Exit code `clone-entrypoint.sh` uses when the clone succeeded but writing
+/// the result file failed (`fail 4`). An infrastructure failure, not git's.
+const CLONE_EXIT_RESULT_WRITE: i64 = 4;
+
 /// Host file mode for the materialized credential. NOT 0400: the unprivileged
 /// backend (uid 100) cannot chown to the clone uid (1011), so an owner-only file
 /// would be unreadable cross-uid. Confidentiality is the 0700 secret-root dir
@@ -938,6 +942,11 @@ impl<B: CloneDockerBackend + 'static> CloneRuntime<B> {
                 Ok(tail) => CloneRunOutcome::TooLarge { stderr_tail: RawStderr::new(tail) },
                 Err(detail) => CloneRunOutcome::Infrastructure { detail },
             };
+        }
+
+        if exit_code == CLONE_EXIT_RESULT_WRITE {
+            tracing::warn!(attempt_id = %spec.attempt_id, "clone succeeded but the entrypoint could not write its result");
+            return self.result_file_failure(container_id, "entrypoint exit 4: result file write failed").await;
         }
 
         if exit_code != 0 {
@@ -1834,6 +1843,19 @@ mod tests {
             }
             other => panic!("expected Infrastructure, got {other:?}"),
         }
+        cleanup(&spec);
+    }
+
+    #[tokio::test]
+    async fn run_clone_result_write_exit_is_an_infrastructure_failure() {
+        // #1323: the entrypoint's exit 4 (result write failed) is not git output.
+        let attempt_id = Uuid::now_v7();
+        let spec = spec_with(attempt_id, None);
+        let backend = MockBackend::with_exit(CLONE_EXIT_RESULT_WRITE);
+        backend.set_logs("clone succeeded but failed to write result file /staging/.clone-result.json");
+        let runtime = CloneRuntime::new(backend.clone(), Duration::from_secs(600));
+        let outcome = runtime.run_clone(spec_with(attempt_id, None)).await.unwrap();
+        assert!(matches!(outcome, CloneRunOutcome::Infrastructure { .. }), "got {outcome:?}");
         cleanup(&spec);
     }
 
