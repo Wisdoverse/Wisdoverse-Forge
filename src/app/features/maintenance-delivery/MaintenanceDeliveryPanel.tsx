@@ -1,9 +1,9 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MaintenanceDelivery } from '@shared/types/maintenance-delivery'
 import { getMaintenanceDelivery, MaintenanceError } from '@app/entities/maintenance'
 import { useBoardStore, useNavigationStore } from '@app/entities/navigation'
 import { useAuth } from '@app/shared/model/auth.context'
-import { useRealtimeDelivery, WebSocketContext } from '@app/shared/model/websocket.context'
+import { useRealtimeDelivery } from '@app/shared/model/websocket.context'
 import { uiStyles } from '@app/shared/lib/uiStyles'
 import { deliveryGuidance } from './guidance'
 import { Timestamp } from './fields'
@@ -31,27 +31,41 @@ function Panel({ taskId }: { taskId: string }) {
     [notice, setNotice] = useState(''),
     [focusNotice, setFocusNotice] = useState(0)
   const noticeRef = useRef<HTMLParagraphElement>(null)
-  // Every committed task write bumps rowVersion (a PR preparation failure changes no other
-  // task field), and a realtime recovery may have missed one: both reload the evidence.
+  // Every committed task write bumps rowVersion; a PR preparation failure changes no
+  // other task field.
   const rowVersion = useBoardStore(
     (s) =>
       Object.values(s.columns)
         .flat()
         .find((t) => t.id === taskId)?.rowVersion
   )
-  const { recoveryVersion } = useRealtimeDelivery()
-  const live = useContext(WebSocketContext)?.status === 'connected'
+  // Counts every confirmed realtime `ready`, the first one included: a read that started
+  // before it may have missed an update sent before delivery was live.
+  const { readyVersion } = useRealtimeDelivery()
   useEffect(() => {
     if (focusNotice) noticeRef.current?.focus()
   }, [focusNotice])
+  // A denied read bumps the generation; write callbacks started before it do nothing.
+  // Task and identity changes remount the panel, which `mounted` covers.
+  const generation = useRef(0)
+  const mounted = useRef(true)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   // One read at a time: only the first load and Refresh show loading and abort the
   // read in flight. A background reload keeps the evidence and any typed draft on
   // screen, and updates during a read coalesce into one more read after it settles.
   const reading = useRef<AbortController | null>(null)
   const pending = useRef(false)
+  const ready = useRef(readyVersion)
+  const readyAtRead = useRef(readyVersion)
   function read() {
     const controller = new AbortController()
     reading.current = controller
+    readyAtRead.current = ready.current
     void getMaintenanceDelivery(taskId, controller.signal)
       .then(
         (data) => {
@@ -61,7 +75,10 @@ function Panel({ taskId }: { taskId: string }) {
           if (controller.signal.aborted) return
           const message = deliveryGuidance(error)
           const revoked = error instanceof MaintenanceError && REVOKED.has(error.reason)
-          if (revoked) setNotice('')
+          if (revoked) {
+            generation.current += 1
+            setNotice('')
+          }
           setState((old) =>
             old.status === 'ready' && !revoked ? { ...old, message } : { status: 'error', message }
           )
@@ -70,7 +87,7 @@ function Panel({ taskId }: { taskId: string }) {
       .finally(() => {
         if (reading.current !== controller) return
         reading.current = null
-        if (pending.current) {
+        if (pending.current && mounted.current) {
           pending.current = false
           read()
         }
@@ -88,23 +105,17 @@ function Panel({ taskId }: { taskId: string }) {
       pending.current = false
     }
   }, [taskId, version])
-  // shortcut: the delivery read may wait on GitHub (25 s cap) before a recorded failure shows; split bridge state from observations if that latency matters
-  const changes = `${rowVersion}:${recoveryVersion}`
-  const seenChanges = useRef(changes)
+  // shortcut: a recorded failure can take about 50 s to show (an active read and its queued successor may each wait 25 s on GitHub), and a timed-out broadcast is not replayed until the next task update or reconnect; split bridge state from observations if that latency matters
+  const seenRowVersion = useRef(rowVersion)
   useEffect(() => {
-    if (seenChanges.current === changes) return
-    seenChanges.current = changes
+    if (seenRowVersion.current === rowVersion) return
+    seenRowVersion.current = rowVersion
     readInBackground()
-  }, [changes])
-  // A first read that started before realtime delivery was live could miss an update sent
-  // in that gap; read once more when the connection first opens. Later outages bump
-  // recoveryVersion instead.
-  const awaitingLive = useRef(!live)
+  }, [rowVersion])
   useEffect(() => {
-    if (!live || !awaitingLive.current) return
-    awaitingLive.current = false
-    readInBackground()
-  }, [live])
+    ready.current = readyVersion
+    if (readyAtRead.current < readyVersion) readInBackground()
+  }, [readyVersion])
   if (state.status === 'ready' && state.data === null) return null
   const data = state.status === 'ready' ? state.data : null
   const message = state.status === 'loading' ? undefined : state.message
@@ -116,11 +127,16 @@ function Panel({ taskId }: { taskId: string }) {
     setState({ status: 'loading' })
     setVersion((v) => v + 1)
   }
+  // Captured when the form starts its write (the render its submit ran from).
+  const at = generation.current
+  const stillCurrent = () => mounted.current && generation.current === at
   function saved() {
+    if (!stillCurrent()) return
     setNotice('Record saved. Refreshing the current evidence and history.')
     refresh()
   }
   function reconciled(message: string) {
+    if (!stillCurrent()) return
     setNotice(message)
     setFocusNotice((n) => n + 1)
     refresh()
