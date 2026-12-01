@@ -375,6 +375,8 @@ time separately. A faster agent run is not evidence of reduced human effort.
   `git diff --check`; UI, Rust, protocol and deployment changes require their
   respective checks and runtime proof.
 
+The [performance baseline](docs/runbooks/performance-baseline.md) records CI time, frontend transfer size, and workload measurement procedures for [the owner goals](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1411).
+
 ## 7. Demand-Triggered Investment
 
 Preserve existing capabilities while scheduling expansions when the workflow

@@ -1,11 +1,12 @@
 # =============================================================================
-# Bundle-size regression gate
+# Bundle-size report (comment only)
 # =============================================================================
 # Builds the frontend on the PR head and the merge base, then comments a
-# size-delta table on the PR. Hard-fails when the gzipped JS bundle on the
-# critical path grows by more than 5 % vs the base — that ratio is the SLO
-# we want to defend (a one-percentage-point gain on a 250 KB bundle hits
-# Time-to-Interactive measurably on slow links).
+# size-delta table on the PR. It does not fail the PR on size growth: the action
+# only posts the comment. The enforcing gate is `npm run bundle:budget`
+# (scripts/check-bundle-budget.mjs) in the required "Build Client" CI job,
+# which fails when the entry chunk or all JS exceed the absolute gzip budgets
+# in scripts/bundle-budget.json.
 #
 # Uses `preactjs/compressed-size-action` because it understands Vite-style
 # multi-chunk dist output, gzip-compares on a per-file basis, and writes a
@@ -58,7 +59,10 @@ jobs:
           pattern: 'dist/**/*.{js,css,html}'
           # Ignore source-map files (separate concern; not user-facing).
           exclude: 'dist/**/*.map'
-          # Hard-fail when any single file's gzipped size grows ≥ 5 %.
+          # Files whose gzipped size changed by fewer than 100 bytes count as
+          # unchanged: the comment collapses them into its folded "unchanged"
+          # section and leaves them out of the total change. This only shapes
+          # the comment; it never fails the PR.
           minimum-change-threshold: 100
           # Display sizes in bytes (gzip).
           compression: gzip

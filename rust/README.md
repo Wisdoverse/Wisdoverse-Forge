@@ -2,12 +2,24 @@
 
 ## Quick Start
 
+Install the Rust toolchain, the protobuf compiler, and Git.
+For the full workspace test suite, use a PostgreSQL test server and a disposable JetStream broker.
+
+- Set `DATABASE_URL` to the PostgreSQL test database. Use a role that can create and drop SQLx test databases.
+- Put Git and standard Unix fixture tools on `PATH`.
+- Set `NATS_TEST_URL` to a disposable broker with JetStream enabled. See [JetStream integration tests](#jetstream-integration-tests) for a local Docker recipe.
+
+From the repository root, run:
+
 ```bash
 cd rust
-cargo check          # Verify compilation
-cargo test           # Run all tests
-cargo build --release # Build release binaries
+cargo check
+cargo test --workspace
+cargo build --release
 ```
+
+The test command prints the passing, failed, and ignored totals for each suite.
+The [integration prerequisites](#integration-prerequisites-and-test-counts) describe the separate opt-in test groups.
 
 ## Project Structure
 
@@ -57,7 +69,7 @@ make docker          # Build server + sidecar images
 
 ## Tests
 
-197 tests covering:
+The workspace suites cover:
 
 - Security policy enforcement
 - Error handling (3-layer system)
@@ -75,7 +87,7 @@ Start a disposable Redis instance and set `REDIS_TEST_URL` to its URL. From `rus
 cargo test -p agentforge-jobs --test presence_redis_test -- --ignored
 ```
 
-All five tests should pass. The Rust Tests CI job starts Redis and runs this command.
+The Rust Tests CI job starts Redis and runs this command.
 
 ### JetStream integration tests
 
@@ -95,30 +107,29 @@ From `rust/`, run:
 )
 ```
 
-The nine jobs cases and three explicitly selected sidecar cases should pass. Workspace tests also require this broker.
-The Rust Tests CI job starts its own broker.
+The Rust Tests CI job starts its own broker for the workspace and sidecar tests.
 
 ### Clone image integration tests
 
 With Docker running and access to the public Git fixture, run `make build-clone` at the repository root.
 From `rust/`, run `cargo test -p agentforge-platform --lib clone_runtime::tests::e2e_ -- --ignored`.
-The two cases check a public clone and the container user's access to its test credential.
+These cases check a public clone and the container user's access to its test credential.
 
 ### Integration prerequisites and test counts
 
-The Rust Tests job reports passing, failing and ignored counts for each Cargo command. The workspace count includes
-tests that the named integration steps subsequently run. For each selector the job requires at least its documented
-number of passing cases.
+The Rust Tests job reports passing, failing, and ignored totals for each command.
+Check the job summary for its actual counts.
+Each named integration step enforces its required pass count.
 
-| Tests previously reporting success without running | Where they run                                                                                                    |
-| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Six self-fix bridge and five rebuild cases         | Workspace tests use Git and Unix fixture tools on the runner.                                                     |
-| Five Redis presence cases                          | The Redis presence step runs the ignored cases against a disposable service.                                      |
-| Nine jobs and three sidecar broker cases           | Workspace tests and the explicit sidecar invocation use the job's disposable JetStream broker.                    |
-| Three auth-callout broker cases                    | Two run against the disposable broker. The known-agent step starts its own broker with fresh credentials.         |
-| Two clone image cases                              | The clone image step builds the image and requires the public clone and credential-read cases to pass.            |
-| Twelve Platform CLI cases                          | Each checks the Rust binary against HTTP and output fixtures. An available Go binary adds an optional comparison. |
-| Buildx context header                              | A local socket accepts a request for a workspace-relative context without creating a host workspace.              |
+| Test group                  | Where it runs                                                                                                         |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Self-fix bridge and rebuild | Workspace tests use Git and Unix fixture tools on the runner.                                                         |
+| Redis presence              | The named step runs the ignored cases against a disposable Redis service.                                             |
+| Jobs and sidecar JetStream  | Workspace tests and the named sidecar step use the job's disposable broker.                                           |
+| NATS auth callout           | Workspace plumbing tests use the shared broker. The known-agent step starts a separate broker with fresh credentials. |
+| Clone image                 | The named step builds the image and runs the public clone and credential-read cases.                                  |
+| Platform CLI                | Workspace tests run the Rust binary against HTTP and output fixtures. A supplied Go binary adds optional comparisons. |
+| Buildx context header       | A local socket accepts a request for a workspace-relative context.                                                    |
 
 Run `python3 scripts/check-rust-test-skips.py` from the repository root to check formatted Rust test functions for explicit
 early success returns. This guard covers the common `return;` and `return Ok(())` forms. Assertions still need to cover

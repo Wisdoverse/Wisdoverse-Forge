@@ -15,7 +15,7 @@ use agentforge_core::{AgentId, AppResult, TenantScope};
 use agentforge_db::entities::{OrchestrationTask, Participant, TaskRun};
 use agentforge_db::inbox_notifications::{TaskOwnerNotificationKind, upsert_task_owner_lifecycle_notification_in_tx};
 use agentforge_infra::NatsClient;
-use agentforge_jobs::insert_assignment_outbox_in_tx;
+use agentforge_jobs::{commit_assignment_outbox, insert_assignment_outbox_in_tx};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -991,7 +991,7 @@ impl OrchestrationService {
             let _ = tx.rollback().await;
             return Err(OrchestrationTransactionPolicy::insert_assignment_outbox_failed(err).into());
         }
-        if let Err(err) = tx.commit().await {
+        if let Err(err) = commit_assignment_outbox(tx).await {
             // Do NOT compensate on a commit error: it is ambiguous (the server may
             // have committed before the connection dropped and the ack was lost), so
             // deleting the directory could strand a LIVE assignment that points the
@@ -1762,7 +1762,7 @@ impl OrchestrationService {
             let _ = tx.rollback().await;
             return Err(OrchestrationTransactionPolicy::insert_assignment_outbox_failed(err).into());
         }
-        if let Err(err) = tx.commit().await {
+        if let Err(err) = commit_assignment_outbox(tx).await {
             // Do NOT compensate on a commit error: it is ambiguous (the server may
             // have committed before the connection dropped and the ack was lost), so
             // deleting the directory could strand a LIVE assignment that points the
