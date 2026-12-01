@@ -255,14 +255,14 @@ describe('AppLayout', () => {
     expect(screen.queryByRole('dialog', { name: /find what you need/i })).toBeNull()
   })
 
-  test('empty live updates can open the task board', () => {
+  test('empty live updates can open the task board', async () => {
     routerState.path = '/settings'
     const onNavigate = vi.fn()
 
     render(<MemoryRouter onNavigate={onNavigate} />)
 
     fireEvent.click(screen.getByRole('button', { name: /show live task updates/i }))
-    fireEvent.click(screen.getByRole('button', { name: /open task board/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /open task board/i }))
 
     expect(onNavigate).toHaveBeenCalledWith('/tasks')
   })

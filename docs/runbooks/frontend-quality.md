@@ -170,7 +170,20 @@ Use the network log to list the JavaScript assets the browser fetched.
 Compress each asset once with the parameters above.
 Add the sizes of all fetched JavaScript assets.
 
-Measure app-shell p75 separately with the documented 20-context profile.
-Use the same runner, authentication setup, browser version, and network profile
-for both revisions. F4 requires the candidate p75 to be at most 75% of the
-baseline p75. The browser fixture byte comparison does not establish that result.
+### App-shell comparison on one CI runner
+
+Both builds used the documented 20-context profile and the same Rust API,
+PostgreSQL service, browser, and preview origin.
+[CI comparison](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46723731282).
+
+| Build           | Source     | Valid samples | Failures |      p75 |
+| --------------- | ---------- | ------------: | -------: | -------: |
+| Baseline        | `6f3c05e6` |            20 |        0 | 1,204 ms |
+| Route splitting | `ce13132f` |            20 |        0 |   851 ms |
+
+App-shell p75 improved by 29.3%. The result meets the 25% F4 improvement target.
+The tested merge checkout `ce13132f` had the same production build inputs as
+the candidate branch at `a87957e5`.
+
+To repeat the comparison, use the same runner, authentication setup, browser
+version, and network profile for both revisions.
