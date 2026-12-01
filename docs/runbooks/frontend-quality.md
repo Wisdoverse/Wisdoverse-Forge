@@ -142,17 +142,20 @@ list view, and the activity feed load on first use.
 
 | JavaScript metric                                          |  Baseline | Route splitting | Change |
 | ---------------------------------------------------------- | --------: | --------------: | -----: |
-| Gzipped entry script                                       | 400,376 B |       196,085 B | −51.0% |
-| Gzipped entry and module preloads                          | 494,324 B |       303,347 B | −38.6% |
-| Gzipped scripts fetched on a cold signed-in `/tasks` visit | 494,324 B |       303,347 B | −38.6% |
-| Script requests on the same visit                          |         5 |              25 |    +20 |
+| Gzipped entry script                                       | 401,416 B |       186,032 B | −53.7% |
+| Gzipped entry and module preloads                          | 495,386 B |       301,835 B | −39.1% |
+| Gzipped scripts fetched on a cold signed-in `/tasks` visit | 495,386 B |       301,835 B | −39.1% |
+| Script requests on the same visit                          |         5 |              10 |     +5 |
+| All built JavaScript, gzipped                              | 777,254 B |       799,517 B |  +2.9% |
 
 The baseline came from the [main CI artifact](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46686440039)
 at source commit `6f3c05e6`. The candidate used `npm run build:client` with
-Node.js 24.18.0. Both byte counts use Python `gzip.compress` with
-`compresslevel=9` and `mtime=0`. The browser comparison used Chromium
-145.0.7632.6 and the same loopback API fixtures. Each build used a fresh
-context with the default board view.
+Node.js 24.18.0. Byte counts use the bundle gate's Node.js gzip level 9.
+The browser comparison used Chromium 145.0.7632.6 and the same loopback API
+fixtures. Each build used a fresh context with the default board view.
+
+The build groups icons and shared modules already reachable from the entry.
+Three.js and xterm remain in their on-demand feature chunks.
 
 The browser showed the loading message while the Analytics chunk was held.
 The workspace navigation stayed visible. The page opened when the chunk arrived.
