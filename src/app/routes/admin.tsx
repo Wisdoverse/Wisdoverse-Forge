@@ -1,6 +1,10 @@
 import { createRoute, redirect } from '@tanstack/react-router'
+import { lazy } from 'react'
 import { Route as rootRoute } from './__root'
-import { AdminPage } from '@app/pages/admin'
+
+const AdminPage = lazy(() =>
+  import('@app/pages/admin').then((module) => ({ default: module.AdminPage }))
+)
 
 /**
  * Whether the cached user may enter `/admin`. Must mirror the backend

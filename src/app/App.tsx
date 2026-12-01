@@ -2,7 +2,7 @@ import { createRouter, createRoute, RouterProvider, useNavigate } from '@tanstac
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSettingsStore } from '@app/entities/settings'
-import { Route as rootRoute } from './routes/__root'
+import { PageRouteLoadingState, Route as rootRoute } from './routes/__root'
 import { Route as loginRoute } from './routes/login'
 import { Route as startRoute } from './routes/start'
 import { Route as tasksRoute, DetailRoute as tasksDetailRoute } from './routes/tasks'
@@ -113,7 +113,11 @@ const routeTree = rootRoute.addChildren([
   operationsRoute,
 ])
 
-const router = createRouter({ routeTree, defaultErrorComponent: RouteErrorFallback })
+const router = createRouter({
+  routeTree,
+  defaultErrorComponent: RouteErrorFallback,
+  defaultPendingComponent: PageRouteLoadingState,
+})
 
 declare module '@tanstack/react-router' {
   interface Register {

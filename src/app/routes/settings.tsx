@@ -1,11 +1,15 @@
 import { createRoute, redirect, useNavigate } from '@tanstack/react-router'
+import { lazy } from 'react'
 import { Route as rootRoute } from './__root'
-import { SettingsPage } from '@app/pages/settings'
 import {
   SETTINGS_DEFAULT_SECTION,
   normalizeSettingsSection,
   type SettingsSection,
 } from '@app/entities/settings'
+
+const SettingsPage = lazy(() =>
+  import('@app/pages/settings').then((module) => ({ default: module.SettingsPage }))
+)
 
 export const Route = createRoute({
   getParentRoute: () => rootRoute,

@@ -1,5 +1,10 @@
 import { X } from 'lucide-react'
-import { ActivityFeed } from '@app/features/feed'
+import { lazy, Suspense } from 'react'
+import { useTranslation } from 'react-i18next'
+
+const ActivityFeed = lazy(() =>
+  import('@app/features/feed').then((module) => ({ default: module.ActivityFeed }))
+)
 
 interface RightPanelProps {
   collapsed: boolean
@@ -8,6 +13,8 @@ interface RightPanelProps {
 }
 
 export function RightPanel({ collapsed, onToggle, onOpenBoard }: RightPanelProps) {
+  const { t } = useTranslation()
+
   if (collapsed) return null
 
   return (
@@ -34,7 +41,9 @@ export function RightPanel({ collapsed, onToggle, onOpenBoard }: RightPanelProps
         </button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-4 text-ui-body">
-        <ActivityFeed onOpenBoard={onOpenBoard} />
+        <Suspense fallback={<p role="status">{t('appPage.openingActivity')}</p>}>
+          <ActivityFeed onOpenBoard={onOpenBoard} />
+        </Suspense>
       </div>
     </aside>
   )

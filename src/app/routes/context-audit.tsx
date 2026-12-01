@@ -1,6 +1,10 @@
 import { createRoute } from '@tanstack/react-router'
+import { lazy } from 'react'
 import { Route as rootRoute } from './__root'
-import { ContextAuditPage } from '@app/pages/context-audit'
+
+const ContextAuditPage = lazy(() =>
+  import('@app/pages/context-audit').then((module) => ({ default: module.ContextAuditPage }))
+)
 
 export const Route = createRoute({
   getParentRoute: () => rootRoute,
