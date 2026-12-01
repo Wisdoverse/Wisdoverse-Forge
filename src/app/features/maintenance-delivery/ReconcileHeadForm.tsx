@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { MaintenanceDelivery, ReconcileHeadResult } from '@shared/types/maintenance-delivery'
 import { reconcileMaintenanceHead } from '@app/entities/maintenance'
 import { uiStyles } from '@app/shared/lib/uiStyles'
@@ -60,13 +60,38 @@ export function ReconcileHeadForm({
   useEffect(() => {
     if (confirming) confirmRef.current?.focus()
   }, [confirming])
+  // A focused confirmation removed by an update hands focus to the action replacing it.
+  const openRef = useRef<HTMLButtonElement>(null)
+  const refocus = useRef(false)
+  const keepFocus = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return
+    return () => {
+      if (document.activeElement === button) refocus.current = true
+    }
+  }, [])
+  const bindConfirm = useCallback(
+    (button: HTMLButtonElement | null) => {
+      confirmRef.current = button
+      return keepFocus(button)
+    },
+    [keepFocus]
+  )
+  useEffect(() => {
+    if (!refocus.current) return
+    refocus.current = false
+    openRef.current?.focus()
+  })
   if (!heads) return null
   function adopt() {
     if (!heads) return
     const input = { expectedStoredHead: heads.stored, expectedNewHead: heads.next }
-    void submission.submit(input, async (_key, sent, signal) => {
-      result.current = await reconcileMaintenanceHead(data.trace.taskId, sent, signal)
-    })
+    void submission.submit(
+      input,
+      async (_key, sent, signal) => {
+        result.current = await reconcileMaintenanceHead(data.trace.taskId, sent, signal)
+      },
+      `reconcile:${data.trace.taskId}`
+    )
   }
   return (
     <div
@@ -87,7 +112,7 @@ export function ReconcileHeadForm({
       {confirming ? (
         <div className="flex flex-wrap gap-2">
           <button
-            ref={confirmRef}
+            ref={bindConfirm}
             type="button"
             className={uiStyles.primaryButton}
             disabled={submission.busy}
@@ -99,6 +124,7 @@ export function ReconcileHeadForm({
               : `Confirm: use revision ${short(heads.next)}`}
           </button>
           <button
+            ref={keepFocus}
             type="button"
             className={uiStyles.secondaryButton}
             disabled={submission.busy}
@@ -109,6 +135,7 @@ export function ReconcileHeadForm({
         </div>
       ) : (
         <button
+          ref={openRef}
           type="button"
           className={uiStyles.secondaryButton}
           aria-describedby={consequenceId}

@@ -90,7 +90,7 @@ export function DecisionForm({
       input,
       (requestKey, sent, signal) =>
         recordMaintenanceDecision(data.trace.taskId, { ...sent, requestKey }, signal),
-      binding.pinned
+      `decision:${data.trace.taskId}:${binding.pinned}`
     )
   }
   return (

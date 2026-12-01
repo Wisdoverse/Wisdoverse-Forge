@@ -25,7 +25,7 @@ export function HandoffForm({ data, onSaved }: { data: MaintenanceDelivery; onSa
       input,
       (requestKey, sent, signal) =>
         recordMaintenanceHandoff(data.trace.taskId, { ...sent, requestKey }, signal),
-      binding.pinned
+      `handoff:${data.trace.taskId}:${binding.pinned}`
     )
   }
   return (

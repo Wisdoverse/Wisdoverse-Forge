@@ -47,7 +47,7 @@ export function ReportForm({ data, onSaved }: { data: MaintenanceDelivery; onSav
       input,
       (requestKey, sent, signal) =>
         createVerification(data.trace.taskId, { ...sent, requestKey }, signal),
-      binding.pinned
+      `report:${data.trace.taskId}:${binding.pinned}`
     )
   }
   return (
