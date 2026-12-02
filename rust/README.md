@@ -186,3 +186,5 @@ gh api "repos/$repo/actions/runs/$run_id/jobs" --paginate \
 ```
 
 Use total job time, including the CLI build and service tests, for the 420-second median target.
+
+The December 2 [runner comparison](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46783093958/job/143131695500) produced byte-identical Cargo and nextest inventories for 157 targets, including four empty targets. Nextest ran 3,088 tests successfully and listed 17 as ignored. Cargo retained the same 13 doctest harnesses and five ignored examples. All eleven explicit service cases passed. The full PR job took 1,371 seconds, including 261 seconds running the nextest cases. The five-run median on `main` must be measured after integration.
