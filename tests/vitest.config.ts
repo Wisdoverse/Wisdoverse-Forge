@@ -71,7 +71,6 @@ export default defineConfig({
         '**/*.{test,spec}.{ts,tsx}',
         '**/*.d.{ts,tsx}',
         'tests/**',
-        'shared/generated/platform/**',
       ],
       // Keep the #1403 TypeScript floor independent of the component coverage.
       // These values are two points below the full CI coverage run at 77da24d5.

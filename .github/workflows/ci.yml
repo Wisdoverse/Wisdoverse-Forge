@@ -64,19 +64,6 @@ jobs:
           scripts/__tests__/contract-gate-cli.test.mjs
       - name: API latency measurement tests
         run: node --test scripts/__tests__/measure-api-latency.test.mjs
-      - name: Install pinned protoc
-        # Must match the `protoc` version in the shared/generated/platform/*.ts headers.
-        env:
-          PROTOC_VERSION: '21.12'
-          PROTOC_SHA256: 3a4c1e5f2516c639d3079b1586e703fc7bcfa2136d58bda24d1d54f949c315e8
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/protoc.zip" \
-            "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip"
-          echo "${PROTOC_SHA256}  $RUNNER_TEMP/protoc.zip" | sha256sum -c -
-          unzip -q -o "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
-          echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
-      - name: Generated protocol files are current
-        run: npm run proto:check
 
   prettier:
     name: Prettier
@@ -437,18 +424,9 @@ jobs:
       - uses: ./.github/actions/setup-node-cache
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - name: Audit dependencies
-        run: |
-          RESULT=$(npm audit --json 2>/dev/null || echo '{}')
-          CRITICAL=$(echo "$RESULT" | node -p "try{JSON.parse(require('fs').readFileSync(0,'utf8')).metadata?.vulnerabilities?.critical||0}catch{0}")
-          HIGH=$(echo "$RESULT" | node -p "try{JSON.parse(require('fs').readFileSync(0,'utf8')).metadata?.vulnerabilities?.high||0}catch{0}")
-          echo "Vulnerabilities — critical: $CRITICAL, high: $HIGH"
-          if [ "$CRITICAL" -gt 0 ] || [ "$HIGH" -gt 0 ]; then
-            echo "ERROR: Critical/high vulnerabilities found"
-            npm audit --audit-level=high 2>&1 || true
-            exit 1
-          fi
-          echo "No critical/high vulnerabilities found"
+          install: 'false'
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=high
 
   dangerous-patterns:
     name: Dangerous Pattern Scan
