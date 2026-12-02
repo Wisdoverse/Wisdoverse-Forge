@@ -83,6 +83,13 @@ export default defineConfig({
           functions: 69.32,
           statements: 70.07,
         },
+        // Two points below the component coverage measured at a1e02004 (#1437).
+        '**/*.tsx': {
+          lines: 77.14,
+          branches: 76.82,
+          functions: 78.17,
+          statements: 75.66,
+        },
       },
       reporter: isCi
         ? ['text', 'cobertura', 'json-summary']

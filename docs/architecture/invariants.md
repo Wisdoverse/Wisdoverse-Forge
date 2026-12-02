@@ -120,15 +120,24 @@ The property is `prop_parsing_bounds_sse_frame_partition_and_size` in `rust/crat
 | Invariant                                                                                                                                                                                                                                                                                                                                                              | Guard today                                                                                                                                | Strength             | Tracking issue |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------- | -------------- |
 | The gzipped entry scripts (each distinct external module script source parsed from the built `index.html`, summed) and the gzipped total of all JavaScript (`.js` and `.mjs`) in the built client stay within the absolute budgets in `scripts/bundle-budget.json`; missing build output, no external entry script, or an entry script that is not in the build fails. | `scripts/check-bundle-budget.mjs` in the required Build Client job, with negative tests in `tests/unit/shared/check-bundle-budget.test.ts` | exhaustively checked | none           |
-| Coverage of TypeScript modules (`.ts`) under `src/app` and `shared` stays at or above 70.07/71.78/69.32/71.47 statements/branches/functions/lines. | `tests/vitest.config.ts` enforces the separate `.ts` aggregate in required Unit Tests. `scripts/check-critical-coverage.cjs` enforces the per-file floors. | exhaustively checked (configured thresholds) | #1402 |
+| Coverage of TypeScript modules (`.ts`) and components (`.tsx`) under `src/app` and `shared` stays at or above the separate aggregate thresholds below. | `tests/vitest.config.ts` enforces both aggregates in required Unit Tests. `scripts/check-critical-coverage.cjs` enforces the per-file floors. | exhaustively checked (configured thresholds) | #1402 |
 | Tests that skip themselves are reported as skipped, not passed.                                                                                                                                                                                                                                                                                                        | unenforced (self-skipping tests return early and report as passed)                                                                         | unenforced           | #1372          |
 | Every supported module reference under `src/app` points only down the layer order.                                                                                                                                                                                                                                                                                     | `scripts/check-fsd-boundaries.mjs` (run by `npm run lint`)                                                                                 | exhaustively checked | none           |
 
 ### Frontend coverage reports
 
-The `.ts` floors are two points below the 72.07/73.78/71.32/73.47 measured by CI at `77da24d5`.
-Unit Tests also collects `.tsx` coverage under `src/app` and `shared`, excluding test and declaration files.
-The component baseline requires a full hosted measurement before it gets separate thresholds.
+Unit Tests measures source under `src/app` and `shared` and excludes test, declaration, and generated platform files.
+The independent floors are two percentage points below each column's measured coverage.
+
+| Metric | `.ts` measured | `.ts` floor | `.tsx` measured | `.tsx` floor |
+| --- | ---: | ---: | ---: | ---: |
+| Statements | 72.07% | 70.07% | 77.66% | 75.66% |
+| Branches | 73.78% | 71.78% | 78.82% | 76.82% |
+| Functions | 71.32% | 69.32% | 80.17% | 78.17% |
+| Lines | 73.47% | 71.47% | 79.14% | 77.14% |
+
+The `.ts` baseline is CI revision `77da24d5`.
+The [component baseline](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46772103337/job/143100861630) covers all 156 eligible `.tsx` files at `a1e02004a98665da3d62078ba4dc69ccfb66df84`.
 
 Run `npm run test:coverage` from the repository root.
 In CI, Unit Tests uploads Cobertura and `coverage-summary.json` in the `coverage-report` artifact.
