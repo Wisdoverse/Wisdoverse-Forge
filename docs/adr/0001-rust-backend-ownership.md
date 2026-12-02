@@ -33,8 +33,7 @@ review.
   do not need to track TS backend modules.
 - Backend developers must be comfortable with Rust idioms (`Result<T, E>`,
   ownership, async/await on Tokio).
-- Cross-cutting frontend/backend contracts pass through `shared/types/` and the
-  generated proto output to keep TS consumers in sync.
+- Shared frontend and backend contracts pass through `shared/types/`.
 
 ## References
 

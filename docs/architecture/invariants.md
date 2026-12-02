@@ -102,6 +102,14 @@ The production-router test requires the repository's PostgreSQL test database.
 When a registration changes, update the corresponding fixture row.
 From `rust/`, run `cargo test -p agentforge-api --test http_route_inventory`.
 
+## Browser activity events
+
+The browser uses the outer Rust WebSocket event envelope for feed and attention items.
+A property in `tests/unit/app/useWsDispatch.test.ts` varies the event category, legacy payload, tool, and CLI tool.
+It covers both permission names, blocked events, and suppressed streaming updates.
+It also rejects malformed required fields without changing the feed or board store.
+The #1365 decoder evidence here covers the activity event branch.
+
 ## Provider HTTP error classification
 
 | Invariant                                                                                                                                                                             | Guard today                                                                                                  | Strength                                                            | Tracking issue |
