@@ -20,8 +20,9 @@ impl LicenseRepositoryPolicy {
         ErrorKind::NotFound(format!("license {id}")).into()
     }
 
-    pub(crate) fn license_key_not_found(license_key: &str) -> AppError {
-        ErrorKind::NotFound(format!("license with key '{license_key}'")).into()
+    /// Fixed text: the error never echoes the key the caller sent.
+    pub(crate) fn license_key_not_found() -> AppError {
+        ErrorKind::NotFound("license not found for this organization".into()).into()
     }
 }
 
@@ -150,8 +151,8 @@ mod tests {
             ErrorKind::NotFound(message) if message == format!("license {id}")
         ));
         assert!(matches!(
-            LicenseRepositoryPolicy::license_key_not_found("LIC-123").kind,
-            ErrorKind::NotFound(message) if message == "license with key 'LIC-123'"
+            LicenseRepositoryPolicy::license_key_not_found().kind,
+            ErrorKind::NotFound(message) if message == "license not found for this organization"
         ));
     }
 }

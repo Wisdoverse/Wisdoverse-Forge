@@ -34,10 +34,6 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "db/src/entities.rs::ContextPreview.preview_hash",
         "freshness token the client receives and echoes back on publish, not a credential",
     ),
-    (
-        "db/src/entities.rs::License.license_key",
-        "returned by the /licenses routes today, which serialise the row, and logged on activation; tracked in #1430",
-    ),
     ("db/src/entities.rs::SshKey.public_key", "a public SSH key, shown to its owner by design, not secret material"),
     ("db/src/entities.rs::Setting.key", "the name of a setting, not key material"),
     ("db/src/entities.rs::GitCredential.credential_type", "the credential kind label (token type), not the credential"),

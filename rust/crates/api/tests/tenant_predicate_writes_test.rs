@@ -7,12 +7,16 @@
 //!
 //! It then calls the same write with organization A's scope and asserts that it
 //! succeeds, so the predicate does not break legitimate callers.
+//!
+//! The license case also covers the by-key lookup behind
+//! `POST /licenses/validate` (#1430).
 
 use agentforge_api::repositories::agent::AgentRepository;
 use agentforge_api::repositories::context_candidate::{
     ContextCandidateRepository, ContextFeedbackRepository, CreateContextFeedbackRecord,
 };
 use agentforge_api::repositories::identity::GroupRepository;
+use agentforge_api::repositories::license::LicenseRepository;
 use agentforge_api::repositories::memory::{MemoryRepository, UpdateMemoryRecord};
 use agentforge_api::repositories::orchestration::TaskRunRepository;
 use agentforge_api::repositories::skill::{SkillRepository, SkillSnapshot, UpdateSkillRecord};
@@ -121,6 +125,58 @@ async fn assert_foreign_is_unknown(
     assert_eq!(foreign, unknown, "{table}: a foreign id must look exactly like an unknown id");
     assert_eq!(row(pool, table, key, a_id).await, before.0, "{table}: organization A's row changed");
     assert_eq!(row(pool, table, key, b_id).await, before.1, "{table}: organization B's row changed");
+}
+
+// --------------------------------------------------------------- license ----
+
+async fn seed_license(pool: &PgPool, t: Tenant, license_key: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO licenses (id, organization_id, license_key, plan_name, is_active)
+         VALUES ($1, $2, $3, 'team', false)",
+    )
+    .bind(id)
+    .bind(t.org)
+    .bind(license_key)
+    .execute(pool)
+    .await
+    .expect("seed license");
+    id
+}
+
+/// Digest of the full row, so a failed comparison never prints the key.
+async fn license_digest(pool: &PgPool, id: Uuid) -> Option<String> {
+    sqlx::query_scalar::<_, String>("SELECT md5(to_jsonb(t)::text) FROM licenses t WHERE t.id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .expect("read license digest")
+}
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn license_key_lookups_are_constrained_by_organization(pool: PgPool) {
+    let (a, b) = tenants(&pool).await;
+    let a_key = format!("LIC-TEST-{}", Uuid::new_v4());
+    let unknown_key = format!("LIC-TEST-{}", Uuid::new_v4());
+    let a_id = seed_license(&pool, a, &a_key).await;
+    let b_id = seed_license(&pool, b, &format!("LIC-TEST-{}", Uuid::new_v4())).await;
+    let repo = LicenseRepository::new(pool.clone());
+    let before = (license_digest(&pool, a_id).await, license_digest(&pool, b_id).await);
+
+    // `POST /licenses/validate` reports a missing row as `unknown_key`.
+    let foreign_lookup = repo.find_by_key(&b.scope(), &a_key).await.expect("foreign lookup");
+    assert!(foreign_lookup.is_none(), "validate: a key from another organization must look unknown");
+
+    let foreign = repo.activate(&b.scope(), &a_key).await.map(|license| license.id);
+    let missing = repo.activate(&b.scope(), &unknown_key).await.map(|license| license.id);
+    assert!(foreign.is_err(), "activate: a key from another organization must fail");
+    assert_eq!(shape(&foreign, a_id), shape(&missing, a_id), "activate: a foreign key must look like an unknown key");
+    assert_eq!(license_digest(&pool, a_id).await, before.0, "organization A's license changed");
+    assert_eq!(license_digest(&pool, b_id).await, before.1, "organization B's license changed");
+
+    let own_lookup = repo.find_by_key(&a.scope(), &a_key).await.expect("own lookup");
+    assert!(own_lookup.is_some(), "validate: the organization's own key must be found");
+    assert!(repo.activate(&a.scope(), &a_key).await.expect("own activation").is_active);
 }
 
 // ---------------------------------------------------------------- memory ----
