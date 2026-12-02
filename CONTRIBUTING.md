@@ -120,6 +120,11 @@ npm run size:ledger
 cd rust && cargo machete
 ```
 
+CI runs both scanners in the **Unused code reports** job.
+Download `knip.txt` and `cargo-machete.txt` from the `unused-code-reports` artifact.
+Findings are informational. Scanner and configuration errors fail the job.
+For the local Rust command, see the [Rust dependency report](rust/README.md#unused-rust-dependency-report).
+
 How the unused-code tools behave:
 
 - `unused:report` exits 0 whatever it finds, but still exits non-zero when knip itself fails (for example a broken `knip.json`).
