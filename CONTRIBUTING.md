@@ -286,6 +286,13 @@ For UI changes, PRs should include a screenshot or a concise description of the
 operator path that was tested. For CLI changes, include the command used, the
 target platform, and the expected success output.
 
+The browser copy guard runs with `npm run beginner:ux:copy`. Add line rules in
+`LINE_RULES` in `scripts/check-beginner-ux-copy.mjs`, which reports them in
+declaration order when multiple rules match a line. Use `fileSuffixes` and
+`patterns` when the shared parser-line exclusion applies. Use a `matches`
+predicate for rules that need exact paths or nearby lines. Test changed rules
+in `tests/unit/shared/check-beginner-ux-copy.test.ts`.
+
 ## CLI Platform Standard
 
 The Platform CLI and local sidecar are supported product surfaces. Changes to
