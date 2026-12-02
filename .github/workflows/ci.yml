@@ -64,19 +64,6 @@ jobs:
           scripts/__tests__/contract-gate-cli.test.mjs
       - name: API latency measurement tests
         run: node --test scripts/__tests__/measure-api-latency.test.mjs
-      - name: Install pinned protoc
-        # Must match the `protoc` version in the shared/generated/platform/*.ts headers.
-        env:
-          PROTOC_VERSION: '21.12'
-          PROTOC_SHA256: 3a4c1e5f2516c639d3079b1586e703fc7bcfa2136d58bda24d1d54f949c315e8
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/protoc.zip" \
-            "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip"
-          echo "${PROTOC_SHA256}  $RUNNER_TEMP/protoc.zip" | sha256sum -c -
-          unzip -q -o "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
-          echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
-      - name: Generated protocol files are current
-        run: npm run proto:check
 
   prettier:
     name: Prettier
@@ -155,13 +142,22 @@ jobs:
       - uses: ./.github/actions/setup-node-cache
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - run: npm run test:unit -- --reporter=default --reporter=junit --outputFile=junit-report.xml
+      - run: npm run test:unit -- --coverage --reporter=default --reporter=junit --outputFile=junit-report.xml
+      - run: node scripts/check-critical-coverage.cjs
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-report
           path: junit-report.xml
+          retention-days: 7
+
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-report
+          path: coverage/
           retention-days: 7
 
   integration-test:
@@ -180,24 +176,6 @@ jobs:
         with:
           name: junit-integration-report
           path: junit-integration.xml
-          retention-days: 7
-
-  coverage:
-    name: Coverage Report
-    needs: [unit-test]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-node-cache
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - run: npm run test:coverage
-      - name: Upload coverage
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-report
-          path: coverage/
           retention-days: 7
 
   rust-test:

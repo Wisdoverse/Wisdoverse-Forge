@@ -90,6 +90,14 @@ The production-router test requires the repository's PostgreSQL test database.
 When a registration changes, update the corresponding fixture row.
 From `rust/`, run `cargo test -p agentforge-api --test http_route_inventory`.
 
+## Browser activity events
+
+The browser uses the outer Rust WebSocket event envelope for feed and attention items.
+A property in `tests/unit/app/useWsDispatch.test.ts` varies the event category, legacy payload, tool, and CLI tool.
+It covers both permission names, blocked events, and suppressed streaming updates.
+It also rejects malformed required fields without changing the feed or board store.
+The #1365 decoder evidence here covers the activity event branch.
+
 ## Provider HTTP error classification
 
 | Invariant                                                                                                                                                                             | Guard today                                                                                                  | Strength                                                            | Tracking issue |
@@ -141,9 +149,29 @@ The property is `prop_parsing_bounds_sse_frame_partition_and_size` in `rust/crat
 | Invariant                                                                                                                                                                                                                                                                                                                                                              | Guard today                                                                                                                                | Strength             | Tracking issue |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------- | -------------- |
 | The gzipped entry scripts (each distinct external module script source parsed from the built `index.html`, summed) and the gzipped total of all JavaScript (`.js` and `.mjs`) in the built client stay within the absolute budgets in `scripts/bundle-budget.json`; missing build output, no external entry script, or an entry script that is not in the build fails. | `scripts/check-bundle-budget.mjs` in the required Build Client job, with negative tests in `tests/unit/shared/check-bundle-budget.test.ts` | exhaustively checked | none           |
-| Coverage of the TypeScript modules (`.ts`) under `src/app` and `shared` stays at or above 70.07/71.78/69.32/71.47 statements/branches/functions/lines, two points below the 72.07/73.78/71.32/73.47 measured by CI at `77da24d5`. React components (`.tsx`) are not in the measured scope. Critical files have their own per-file floors.                              | `tests/vitest.config.ts` and `scripts/check-critical-coverage.cjs` fail the Coverage Report job, which is not a required check             | convention only      | #1402          |
+| Coverage of TypeScript modules (`.ts`) and components (`.tsx`) under `src/app` and `shared` stays at or above the separate aggregate thresholds below. | `tests/vitest.config.ts` enforces both aggregates in required Unit Tests. `scripts/check-critical-coverage.cjs` enforces the per-file floors. | exhaustively checked (configured thresholds) | #1402 |
 | Tests that skip themselves are reported as skipped, not passed.                                                                                                                                                                                                                                                                                                        | unenforced (self-skipping tests return early and report as passed)                                                                         | unenforced           | #1372          |
 | Every supported module reference under `src/app` points only down the layer order.                                                                                                                                                                                                                                                                                     | `scripts/check-fsd-boundaries.mjs` (run by `npm run lint`)                                                                                 | exhaustively checked | none           |
+
+### Frontend coverage reports
+
+Unit Tests measures source under `src/app` and `shared` and excludes test, declaration, and generated platform files.
+The independent floors are two percentage points below each column's measured coverage.
+
+| Metric | `.ts` measured | `.ts` floor | `.tsx` measured | `.tsx` floor |
+| --- | ---: | ---: | ---: | ---: |
+| Statements | 72.07% | 70.07% | 77.66% | 75.66% |
+| Branches | 73.78% | 71.78% | 78.82% | 76.82% |
+| Functions | 71.32% | 69.32% | 80.17% | 78.17% |
+| Lines | 73.47% | 71.47% | 79.14% | 77.14% |
+
+The `.ts` baseline is CI revision `77da24d5`.
+The [component baseline](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46772103337/job/143100861630) covers all 156 eligible `.tsx` files at `a1e02004a98665da3d62078ba4dc69ccfb66df84`.
+
+Run `npm run test:coverage` from the repository root.
+In CI, Unit Tests uploads Cobertura and `coverage-summary.json` in the `coverage-report` artifact.
+For each metric, sum the JSON file entries' covered and total counts by suffix.
+Multiply the covered sum by 100 and divide by the total to obtain the percentage.
 
 ## How to add a row
 
@@ -154,3 +182,14 @@ Add a row in the same pull request when it introduces a rule that code elsewhere
 3. Name the guard by repository-relative path. Open the file and confirm it fails when the rule is broken. If you cannot find such a guard, write "unenforced" and open or link an issue.
 4. Set the strength using the table at the top. Do not claim "proved by construction" for a test.
 5. When a later pull request adds or strengthens a guard, update the row in that pull request.
+
+## Review verdict transaction
+
+The shared approve and reject path commits the review state and task state together.
+A successful rejection also commits exactly one feedback comment from the acting participant.
+
+`prop_review_verdict_is_atomic` exercises both verdicts from pending and in-review states against PostgreSQL.
+It runs each combination with and without a task constraint that rejects the task state update.
+The failed update must leave both states and the comment list at their original values.
+From `rust/`, run `cargo test -p agentforge-orchestrator --test review_verdict_tx prop_review_verdict_is_atomic`.
+The property covers one verdict at a time and excludes the separate post-commit audit write.
