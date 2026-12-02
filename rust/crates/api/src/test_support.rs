@@ -367,3 +367,33 @@ pub async fn seed_cli_agent(pool: &PgPool, org_id: Uuid, user_id: Uuid, cli_tool
     .expect("seed cli agent");
     AgentId::from(agent_id)
 }
+
+/// #1323: the client-visible text each dependency error helper produces for
+/// `dependency_error`, labelled by helper. Drives the real crate-private
+/// helpers so `tests/dependency_error_logging.rs` can pin both the client text
+/// and the redacted log line from one isolated test binary.
+pub fn dependency_error_client_messages(dependency_error: &str) -> Vec<(&'static str, String)> {
+    use crate::domain::agent::AgentContainerRuntimePolicy;
+    use crate::domain::billing::BillingStripeGatewayPolicy;
+    use crate::domain::credential::GitCredentialEncryptionPolicy;
+    use crate::domain::sso::SsoPolicy;
+    use agentforge_core::AppError;
+
+    let text = |kind: agentforge_core::ErrorKind| AppError::from(kind).to_string();
+    vec![
+        (
+            "docker lifecycle",
+            text(AgentContainerRuntimePolicy::lifecycle_action_unavailable("inspect", dependency_error)),
+        ),
+        ("stripe request", text(BillingStripeGatewayPolicy::api_request_failed(dependency_error))),
+        ("stripe read", text(BillingStripeGatewayPolicy::api_response_read_failed(dependency_error))),
+        ("stripe decode", text(BillingStripeGatewayPolicy::api_response_decode_failed(dependency_error))),
+        ("credential decode", text(GitCredentialEncryptionPolicy::ciphertext_not_utf8("github", dependency_error))),
+        (
+            "sso login page",
+            SsoPolicy::failure_code(&AppError::from(SsoPolicy::authorization_failed(dependency_error)))
+                .as_str()
+                .to_string(),
+        ),
+    ]
+}

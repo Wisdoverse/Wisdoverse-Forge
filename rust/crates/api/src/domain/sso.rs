@@ -45,21 +45,58 @@ impl SsoExchangeRecord {
 /// the login page (or the operator reading server logs), not for a stack trace.
 pub struct SsoPolicy;
 
+/// The closed set of `auth_error` codes an SSO callback failure puts in the
+/// login redirect (#1323). No failure redirect carries prose, provider text or
+/// error detail; the login page maps each code to fixed copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SsoFailureCode {
+    /// The user cancelled at the provider (`error=access_denied`).
+    AccessDenied,
+    /// The callback was missing its code or state, or the sign-in link expired.
+    InvalidRequest,
+    /// The provider signed the user in, but this account cannot use Forge here.
+    AccountNotAllowed,
+    /// Anything else: provider errors, token exchange or service failures.
+    Failed,
+}
+
+impl SsoFailureCode {
+    #[cfg(test)]
+    pub const ALL: [Self; 4] = [Self::AccessDenied, Self::InvalidRequest, Self::AccountNotAllowed, Self::Failed];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AccessDenied => "access_denied",
+            Self::InvalidRequest => "sso_invalid_request",
+            Self::AccountNotAllowed => "sso_account_not_allowed",
+            Self::Failed => "sso_failed",
+        }
+    }
+}
+
 impl SsoPolicy {
     pub fn not_configured() -> ErrorKind {
         ErrorKind::Validation("Single sign-on is not configured for this instance".into())
     }
 
+    /// `detail` is provider or HTTP client text: logged redacted, not kept in
+    /// the error, whose internal text is logged as-is (#1323).
     pub fn discovery_failed(detail: impl Into<String>) -> ErrorKind {
-        ErrorKind::Internal(anyhow::anyhow!("Could not reach the single sign-on provider settings: {}", detail.into()))
+        crate::domain::dependency_error::log_dependency_failure("oidc_provider", "discovery", detail.into());
+        ErrorKind::Internal(anyhow::anyhow!("Could not reach the single sign-on provider settings"))
     }
 
     pub fn invalid_state() -> ErrorKind {
         ErrorKind::Validation("This sign-in link has expired. Start sign-in again from the login page.".into())
     }
 
+    /// `detail` is provider or HTTP client text: logged, not shown (#1323).
     pub fn authorization_failed(detail: impl Into<String>) -> ErrorKind {
-        ErrorKind::Validation(format!("The single sign-on provider did not sign you in: {}", detail.into()))
+        crate::domain::dependency_error::log_dependency_failure("oidc_provider", "sign in", detail.into());
+        ErrorKind::Validation(
+            "The single sign-on provider did not sign you in. Start sign-in again; if it keeps failing, ask your administrator to check the sign-in provider settings."
+                .into(),
+        )
     }
 
     pub fn missing_email() -> ErrorKind {
@@ -107,13 +144,36 @@ impl SsoPolicy {
         diff == 0
     }
 
-    /// User-facing message for a provider error on the login page.
-    pub fn start_over_message(err: &AppError) -> String {
-        match &err.kind {
-            ErrorKind::Validation(message) => message.clone(),
-            ErrorKind::ValidationWithCode { message, .. } => message.clone(),
-            ErrorKind::Internal(_) => "Single sign-on is not available right now. Start sign-in again.".to_string(),
-            _ => "Start sign-in again.".to_string(),
+    /// The code for a provider callback `error` parameter: `access_denied`
+    /// stays; every other value is logged redacted and becomes `sso_failed`.
+    pub fn callback_error_code(error: &str) -> SsoFailureCode {
+        if error == "access_denied" {
+            return SsoFailureCode::AccessDenied;
+        }
+        crate::domain::dependency_error::log_dependency_failure("oidc_provider", "authorization callback", error);
+        SsoFailureCode::Failed
+    }
+
+    /// The code for a callback that lacks its `code` or `state` parameter.
+    pub fn missing_callback_parameter() -> SsoFailureCode {
+        SsoFailureCode::InvalidRequest
+    }
+
+    /// The code for a failed callback (token exchange, account checks,
+    /// service failures). Known account outcomes keep their own code; the
+    /// error itself is logged redacted and never reaches the redirect.
+    pub fn failure_code(err: &AppError) -> SsoFailureCode {
+        use crate::domain::dependency_error::{REDACT_INPUT_MAX, bounded_display};
+        // Capped copy: the known outcomes below are short, so equality is unaffected.
+        let text = bounded_display(&err.kind, REDACT_INPUT_MAX);
+        let is = |kind: ErrorKind| kind.to_string() == text;
+        if is(Self::invalid_state()) || is(Self::invalid_exchange_code()) {
+            SsoFailureCode::InvalidRequest
+        } else if is(Self::missing_email()) || is(Self::unverified_email()) || is(Self::access_not_assigned()) {
+            SsoFailureCode::AccountNotAllowed
+        } else {
+            crate::domain::dependency_error::log_dependency_failure("oidc_provider", "sign-in callback", &text);
+            SsoFailureCode::Failed
         }
     }
 
@@ -160,6 +220,41 @@ mod tests {
         assert!(SsoPolicy::missing_email().to_string().contains("email address"));
         let discovery = SsoPolicy::discovery_failed("connection refused").to_string();
         assert!(discovery.contains("single sign-on provider settings"), "got: {discovery}");
+    }
+
+    #[test]
+    fn every_callback_failure_maps_to_a_closed_set_of_codes() {
+        use crate::domain::dependency_error::test_support::dependency_error_with_secret;
+        let (provider_error, host, secret) = dependency_error_with_secret();
+        let allowed: Vec<&str> = SsoFailureCode::ALL.iter().map(|code| code.as_str()).collect();
+        let url_safe = |code: &str| code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+
+        assert_eq!(SsoPolicy::callback_error_code("access_denied"), SsoFailureCode::AccessDenied);
+        for raw in ["server_error", "temporarily_unavailable", "invalid_scope", provider_error.as_str()] {
+            assert_eq!(SsoPolicy::callback_error_code(raw), SsoFailureCode::Failed, "non-cancel provider errors");
+        }
+        assert_eq!(SsoPolicy::missing_callback_parameter(), SsoFailureCode::InvalidRequest);
+
+        let cases: [(&str, AppError, SsoFailureCode); 7] = [
+            ("expired state", SsoPolicy::invalid_state().into(), SsoFailureCode::InvalidRequest),
+            ("expired exchange", SsoPolicy::invalid_exchange_code().into(), SsoFailureCode::InvalidRequest),
+            ("missing email", SsoPolicy::missing_email().into(), SsoFailureCode::AccountNotAllowed),
+            ("unverified email", SsoPolicy::unverified_email().into(), SsoFailureCode::AccountNotAllowed),
+            ("not assigned", SsoPolicy::access_not_assigned().into(), SsoFailureCode::AccountNotAllowed),
+            (
+                "provider failure",
+                SsoPolicy::authorization_failed(provider_error.clone()).into(),
+                SsoFailureCode::Failed,
+            ),
+            ("service failure", SsoPolicy::sso_unavailable(&provider_error).into(), SsoFailureCode::Failed),
+        ];
+        for (label, err, expected) in cases {
+            let code = SsoPolicy::failure_code(&err);
+            assert_eq!(code, expected, "{label}: maps to its code");
+            let code = code.as_str();
+            assert!(allowed.contains(&code) && url_safe(code), "{label}: code is from the closed set");
+            assert!(!code.contains(host) && !code.contains(&secret), "{label}: no provider text (markers)");
+        }
     }
 
     #[test]

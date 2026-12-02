@@ -1227,16 +1227,21 @@ impl AgentContainerRuntimePolicy {
         err: impl std::fmt::Display,
     ) -> ErrorKind {
         if missing_image {
+            crate::domain::dependency_error::log_dependency_failure("docker", "create agent container", err);
             let tool = cli_tool.unwrap_or("claude");
             return ErrorKind::Validation(format!(
                 "agent image '{image}' is not installed on this host; run `make update-agents AGENT_TOOLS={tool}` or `make build-agent CLI_TOOL={tool}` before starting this agent"
             ));
         }
-        ErrorKind::Internal(anyhow::anyhow!("Failed to create container: {err}"))
+        // The Docker text goes to the redacted dependency log; the internal
+        // error (logged verbatim by the HTTP error handler) stays fixed (#1323).
+        crate::domain::dependency_error::log_dependency_failure("docker", "create agent container", err);
+        ErrorKind::Internal(anyhow::anyhow!("Failed to create container (Docker error logged as a dependency failure)"))
     }
 
     pub(crate) fn start_container_failed(err: impl std::fmt::Display) -> ErrorKind {
-        ErrorKind::Internal(anyhow::anyhow!("Failed to start container: {err}"))
+        crate::domain::dependency_error::log_dependency_failure("docker", "start agent container", err);
+        ErrorKind::Internal(anyhow::anyhow!("Failed to start container (Docker error logged as a dependency failure)"))
     }
 
     pub(crate) fn container_changed_during_lifecycle() -> ErrorKind {
@@ -1276,8 +1281,18 @@ impl AgentContainerRuntimePolicy {
         ErrorKind::Internal(anyhow::anyhow!("failed to prepare agent working directory {path}: {err}"))
     }
 
+    /// Docker failed during a lifecycle step. The Docker error is logged; the
+    /// client gets fixed text (#1323).
     pub(crate) fn lifecycle_action_unavailable(action: &str, err: impl std::fmt::Display) -> ErrorKind {
-        ErrorKind::Unavailable(format!("failed to {action} agent container: {err}"))
+        crate::domain::dependency_error::log_dependency_failure("docker", action, err);
+        ErrorKind::Unavailable(format!(
+            "failed to {action} agent container: the container runtime did not respond; check Settings -> Runtime, then try again"
+        ))
+    }
+
+    /// A lifecycle step was refused for a fixed, client-safe reason.
+    pub(crate) fn lifecycle_action_refused(action: &str, reason: &'static str) -> ErrorKind {
+        ErrorKind::Unavailable(format!("failed to {action} agent container: {reason}"))
     }
 }
 
@@ -1665,6 +1680,16 @@ mod tests {
             format!("{:?}", AgentContainerRuntimePolicy::start_container_failed("bad"))
                 .contains("Failed to start container")
         );
+        let (docker_error, host, secret) =
+            crate::domain::dependency_error::test_support::dependency_error_with_secret();
+        for (label, kind) in [
+            ("create", AgentContainerRuntimePolicy::create_container_failed("image", None, false, &docker_error)),
+            ("start", AgentContainerRuntimePolicy::start_container_failed(&docker_error)),
+        ] {
+            let internal = format!("{kind:?}");
+            assert!(!internal.contains(host), "{label}: internal error must not carry the Docker text (host marker)");
+            assert!(!internal.contains(&secret), "{label}: internal error must not carry the secret marker");
+        }
         assert!(
             format!("{:?}", AgentContainerRuntimePolicy::container_still_running_after_stop())
                 .contains("still running after stop")
@@ -1685,6 +1710,19 @@ mod tests {
             format!("{:?}", AgentContainerRuntimePolicy::lifecycle_action_unavailable("inspect", "bad"))
                 .contains("failed to inspect agent container")
         );
+    }
+
+    #[test]
+    fn lifecycle_docker_error_stays_out_of_client_message() {
+        use crate::domain::dependency_error::test_support::dependency_error_with_secret;
+        let (docker_error, host, secret) = dependency_error_with_secret();
+
+        let kind = AgentContainerRuntimePolicy::lifecycle_action_unavailable("inspect", &docker_error);
+        let body = AppError::from(kind).to_string();
+
+        assert!(body.contains("failed to inspect agent container"), "client message must name the failed step");
+        assert!(!body.contains(host), "client message must not carry the Docker error (host marker)");
+        assert!(!body.contains(&secret), "client message must not carry the secret marker");
     }
 
     #[test]
