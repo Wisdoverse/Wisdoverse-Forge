@@ -15,14 +15,14 @@ The three most recent successful `main` push runs sampled on December 1, 2026 us
 
 Use the job duration when evaluating the 420-second CI target. Record the runner label, sample size, job duration, and individual steps for each comparison.
 
-| Measurement                                                                     | Revision and workload                                                    | Result                                                                                          |
-| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| Entry JavaScript                                                                | `6f3c05e6`, `client-dist` from run 46686440039, gzip level 9             | 1,555,906 bytes raw, 400,376 bytes gzip                                                         |
-| HTML-linked JavaScript                                                          | Same artifact, entry and four module preloads, gzip each file separately | 494,324 bytes gzip total                                                                        |
-| HTML-linked CSS                                                                 | Same artifact, one stylesheet                                            | 18,538 bytes gzip                                                                               |
-| Authenticated `/tasks` shell                                                    | `238c172f`, October 10 reference profile, 20 valid browser contexts      | 2,921 ms p75. See [browser setup and results](frontend-quality.md#local-validation-2026-10-10). |
-| Assignment enqueue to publish                                                   | The CI smoke workload sends no assignments to JetStream                  | Unmeasured. Use the assignment cohort below.                                                    |
-| Ingest, JetStream consumer backlog, WebSocket shedding, database pool occupancy | December 1, before the F1 instrumentation phase                          | Unmeasured, blocked by F1. See [SLI coverage](observability-slo.md#not-implemented-indicators). |
+| Measurement                                                                     | Revision and workload                                                    | Result                                                                                                                             |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Entry JavaScript                                                                | `6f3c05e6`, `client-dist` from run 46686440039, gzip level 9             | 1,555,906 bytes raw, 400,376 bytes gzip                                                                                            |
+| HTML-linked JavaScript                                                          | Same artifact, entry and four module preloads, gzip each file separately | 494,324 bytes gzip total                                                                                                           |
+| HTML-linked CSS                                                                 | Same artifact, one stylesheet                                            | 18,538 bytes gzip                                                                                                                  |
+| Authenticated `/tasks` shell                                                    | `238c172f`, October 10 reference profile, 20 valid browser contexts      | 2,921 ms p75. See [browser setup and results](frontend-quality.md#local-validation-2026-10-10).                                    |
+| Assignment enqueue to publish                                                   | `82703868`, 100 deliveries acknowledged on both JetStream subjects       | 5.304 ms p50 and 131.407 ms p99 through commit visibility. See [the assignment cohort](#hosted-assignment-sample-december-2-2026). |
+| Ingest, JetStream consumer backlog, WebSocket shedding, database pool occupancy | December 1, before the F1 instrumentation phase                          | Unmeasured, blocked by F1. See [SLI coverage](observability-slo.md#not-implemented-indicators).                                    |
 
 ## Hosted shell and database sample, December 1, 2026
 
@@ -56,6 +56,17 @@ The database statistics window started immediately before the browser workload a
 | `-1766915664974411800` |     2 |     0.03 |
 | `-1595458489907276210` |     2 |     0.03 |
 | `-2492770239226757681` |     2 |     0.02 |
+
+## Hosted assignment sample, December 2, 2026
+
+[Hosted run 46787747703](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46787747703) sampled revision `82703868fd6faecdfae5268f3d139fa7f9a61d9a` with PostgreSQL 18.7, NATS 2.12.7, and one publisher. See the [raw sample artifact](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46787747703/artifacts/15561064671).
+
+| Interval                                                                   | Observations |      p50 |        p99 |
+| -------------------------------------------------------------------------- | -----------: | -------: | ---------: |
+| Monotonic time from enqueue to observation of the committed publish marker |          100 | 5.304 ms | 131.407 ms |
+| PostgreSQL transaction timestamps from `created_at` to `published_at`      |          100 | 1.731 ms |  50.065 ms |
+
+All 100 measured deliveries were acknowledged on both JetStream subjects. Both the measured cohort and its organization had zero unpublished rows. The percentiles exclude eight warmups, one stale retirement, and one delivery through the polling fallback. The committed-marker p99 exceeded the 100 ms F5 target in this sample.
 
 ## Repeat the CI and bundle measurements
 
