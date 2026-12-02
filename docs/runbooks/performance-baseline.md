@@ -93,20 +93,25 @@ Each row reports the method, matched route, observation count, and estimated p95
 
 ## Measure queue and database work
 
-For assignment latency, use an isolated workload with one publisher and a fixed count of valid assignment rows. Wait for the publisher to acknowledge every delivery. Record the number of submitted rows, remaining unpublished rows, and change in the retirement counter. A nonzero retirement count invalidates the publish cohort because retired rows also receive `published_at`.
+For assignment latency, use isolated PostgreSQL and JetStream with one publisher.
+Set `DATABASE_URL` and `NATS_URL` to those fixtures.
+Run the benchmark from the repository root:
 
-Run the following read-only query on the disposable database containing only this assignment cohort.
-
-```sql
-SELECT count(*) AS submitted,
-       count(*) FILTER (WHERE published_at IS NULL) AS pending,
-       percentile_cont(ARRAY[0.5, 0.99]) WITHIN GROUP
-         (ORDER BY extract(epoch FROM published_at - created_at) * 1000) AS p50_p99_ms
-FROM orchestration_outbox
-WHERE event_type = 'assignment';
+```sh
+cargo test --manifest-path rust/Cargo.toml --locked -p agentforge-jobs \
+  --test orchestration_durable_delivery_test measure_assignment_outbox_latency \
+  -- --exact --ignored --nocapture
 ```
 
-The timestamps use PostgreSQL transaction time. This measures the recorded row interval. The JetStream publish histogram times only the two broker acknowledgements.
+The benchmark requires receipt of each measured delivery on both JetStream subjects and confirms both consumer acknowledgments.
+After the batch, one SQL query selects those 100 delivery IDs and reports row count, pending count, and `percentile_cont` p50 and p99.
+The SQL cohort excludes warmups, the retired control, and the fallback control.
+The benchmark also requires zero unpublished rows in the fixture organization.
+
+The `assignment_outbox_db` result measures `created_at` to `published_at` using PostgreSQL transaction-start timestamps.
+It therefore ends at the publisher transaction's start.
+The separate `assignment_outbox` result uses a monotonic timer through visibility of the committed marker.
+The JetStream publish histogram measures the two broker publish acknowledgments.
 
 For SQL rankings, use an isolated PostgreSQL instance with `pg_stat_statements` preloaded and the extension installed in the application database. Start a fresh statistics window for each workload. Limit public results to fingerprints, call counts, and execution times. Keep SQL text and private production data out of reports.
 
