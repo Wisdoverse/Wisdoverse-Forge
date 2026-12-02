@@ -15,14 +15,14 @@ The three most recent successful `main` push runs sampled on December 1, 2026 us
 
 Use the job duration when evaluating the 420-second CI target. Record the runner label, sample size, job duration, and individual steps for each comparison.
 
-| Measurement                                                                     | Revision and workload                                                    | Result                                                                                          |
-| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| Entry JavaScript                                                                | `6f3c05e6`, `client-dist` from run 46686440039, gzip level 9             | 1,555,906 bytes raw, 400,376 bytes gzip                                                         |
-| HTML-linked JavaScript                                                          | Same artifact, entry and four module preloads, gzip each file separately | 494,324 bytes gzip total                                                                        |
-| HTML-linked CSS                                                                 | Same artifact, one stylesheet                                            | 18,538 bytes gzip                                                                               |
-| Authenticated `/tasks` shell                                                    | `238c172f`, October 10 reference profile, 20 valid browser contexts      | 2,921 ms p75. See [browser setup and results](frontend-quality.md#local-validation-2026-10-10). |
-| Assignment enqueue to publish                                                   | The CI smoke workload sends no assignments to JetStream                  | Unmeasured. Use the assignment cohort below.                                                    |
-| Ingest, JetStream consumer backlog, WebSocket shedding, database pool occupancy | December 1, before the F1 instrumentation phase                          | Unmeasured, blocked by F1. See [SLI coverage](observability-slo.md#not-implemented-indicators). |
+| Measurement                                                                     | Revision and workload                                                    | Result                                                                                                                             |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Entry JavaScript                                                                | `6f3c05e6`, `client-dist` from run 46686440039, gzip level 9             | 1,555,906 bytes raw, 400,376 bytes gzip                                                                                            |
+| HTML-linked JavaScript                                                          | Same artifact, entry and four module preloads, gzip each file separately | 494,324 bytes gzip total                                                                                                           |
+| HTML-linked CSS                                                                 | Same artifact, one stylesheet                                            | 18,538 bytes gzip                                                                                                                  |
+| Authenticated `/tasks` shell                                                    | `238c172f`, October 10 reference profile, 20 valid browser contexts      | 2,921 ms p75. See [browser setup and results](frontend-quality.md#local-validation-2026-10-10).                                    |
+| Assignment enqueue to publish                                                   | `82703868`, 100 deliveries acknowledged on both JetStream subjects       | 5.304 ms p50 and 131.407 ms p99 through commit visibility. See [the assignment cohort](#hosted-assignment-sample-december-2-2026). |
+| Ingest, JetStream consumer backlog, WebSocket shedding, database pool occupancy | December 1, before the F1 instrumentation phase                          | Unmeasured, blocked by F1. See [SLI coverage](observability-slo.md#not-implemented-indicators).                                    |
 
 ## Hosted shell and database sample, December 1, 2026
 
@@ -56,6 +56,17 @@ The database statistics window started immediately before the browser workload a
 | `-1766915664974411800` |     2 |     0.03 |
 | `-1595458489907276210` |     2 |     0.03 |
 | `-2492770239226757681` |     2 |     0.02 |
+
+## Hosted assignment sample, December 2, 2026
+
+[Hosted run 46787747703](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46787747703) sampled revision `82703868fd6faecdfae5268f3d139fa7f9a61d9a` with PostgreSQL 18.7, NATS 2.12.7, and one publisher. See the [raw sample artifact](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46787747703/artifacts/15561064671).
+
+| Interval                                                                   | Observations |      p50 |        p99 |
+| -------------------------------------------------------------------------- | -----------: | -------: | ---------: |
+| Monotonic time from enqueue to observation of the committed publish marker |          100 | 5.304 ms | 131.407 ms |
+| PostgreSQL transaction timestamps from `created_at` to `published_at`      |          100 | 1.731 ms |  50.065 ms |
+
+All 100 measured deliveries were acknowledged on both JetStream subjects. Both the measured cohort and its organization had zero unpublished rows. The percentiles exclude eight warmups, one stale retirement, and one delivery through the polling fallback. The [earlier paired run](runtime-validation.md#hosted-measurement-on-2026-12-01) recorded a 6.637 ms committed-marker p99 after the wakeup change. This repeat measured 131.407 ms against the 100 ms F5 target. The two samples show run-to-run variation in commit visibility. Use the monotonic interval to evaluate F5.
 
 ## Repeat the CI and bundle measurements
 
@@ -93,20 +104,25 @@ Each row reports the method, matched route, observation count, and estimated p95
 
 ## Measure queue and database work
 
-For assignment latency, use an isolated workload with one publisher and a fixed count of valid assignment rows. Wait for the publisher to acknowledge every delivery. Record the number of submitted rows, remaining unpublished rows, and change in the retirement counter. A nonzero retirement count invalidates the publish cohort because retired rows also receive `published_at`.
+For assignment latency, use isolated PostgreSQL and JetStream with one publisher.
+Set `DATABASE_URL` and `NATS_URL` to those fixtures.
+Run the benchmark from the repository root:
 
-Run the following read-only query on the disposable database containing only this assignment cohort.
-
-```sql
-SELECT count(*) AS submitted,
-       count(*) FILTER (WHERE published_at IS NULL) AS pending,
-       percentile_cont(ARRAY[0.5, 0.99]) WITHIN GROUP
-         (ORDER BY extract(epoch FROM published_at - created_at) * 1000) AS p50_p99_ms
-FROM orchestration_outbox
-WHERE event_type = 'assignment';
+```sh
+cargo test --manifest-path rust/Cargo.toml --locked -p agentforge-jobs \
+  --test orchestration_durable_delivery_test measure_assignment_outbox_latency \
+  -- --exact --ignored --nocapture
 ```
 
-The timestamps use PostgreSQL transaction time. This measures the recorded row interval. The JetStream publish histogram times only the two broker acknowledgements.
+The benchmark requires receipt of each measured delivery on both JetStream subjects and confirms both consumer acknowledgments.
+After the batch, one SQL query selects those 100 delivery IDs and reports row count, pending count, and `percentile_cont` p50 and p99.
+The SQL cohort excludes warmups, the retired control, and the fallback control.
+The benchmark also requires zero unpublished rows in the fixture organization.
+
+The `assignment_outbox_db` result measures `created_at` to `published_at` using PostgreSQL transaction-start timestamps.
+It therefore ends at the publisher transaction's start.
+The separate `assignment_outbox` result uses a monotonic timer through visibility of the committed marker.
+The JetStream publish histogram measures the two broker publish acknowledgments.
 
 For SQL rankings, use an isolated PostgreSQL instance with `pg_stat_statements` preloaded and the extension installed in the application database. Start a fresh statistics window for each workload. Limit public results to fingerprints, call counts, and execution times. Keep SQL text and private production data out of reports.
 
