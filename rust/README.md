@@ -148,7 +148,7 @@ node scripts/report-rust-unused-deps.mjs
 The report compares the current Rust workspace with `rust/unused-dependencies-baseline.tsv`.
 Each row has a repository-relative manifest path, package name, and dependency name.
 The scanner excludes build output and the vendored SQLx sources under `rust/third_party`.
-A successful scan reports additions and removals with exit code 0.
+A successful scan reports additions and removals with exit code 0, including when there are no findings.
 A tool error or an incomplete scan returns exit code 2.
 
 Review each finding before changing a dependency.
