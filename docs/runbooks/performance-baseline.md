@@ -66,7 +66,7 @@ The database statistics window started immediately before the browser workload a
 | Monotonic time from enqueue to observation of the committed publish marker |          100 | 5.304 ms | 131.407 ms |
 | PostgreSQL transaction timestamps from `created_at` to `published_at`      |          100 | 1.731 ms |  50.065 ms |
 
-All 100 measured deliveries were acknowledged on both JetStream subjects. Both the measured cohort and its organization had zero unpublished rows. The percentiles exclude eight warmups, one stale retirement, and one delivery through the polling fallback. The committed-marker p99 exceeded the 100 ms F5 target in this sample.
+All 100 measured deliveries were acknowledged on both JetStream subjects. Both the measured cohort and its organization had zero unpublished rows. The percentiles exclude eight warmups, one stale retirement, and one delivery through the polling fallback. The [earlier paired run](runtime-validation.md#hosted-measurement-on-2026-12-01) recorded a 6.637 ms committed-marker p99 after the wakeup change. This repeat measured 131.407 ms against the 100 ms F5 target. The two samples show run-to-run variation in commit visibility. Use the monotonic interval to evaluate F5.
 
 ## Repeat the CI and bundle measurements
 
