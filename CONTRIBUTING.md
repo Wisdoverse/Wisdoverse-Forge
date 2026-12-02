@@ -145,11 +145,16 @@ and the kind of mistake it was (its class, such as `tenant-authz` or
 `state-machine`). It exists so one property test per class can later replace many
 one-off example tests.
 
-A commit counts as a fix when its subject line contains a word starting with
+The ledger automatically includes a commit when its subject line contains a word starting with
 `fix` (such as `fix`, `fixes` or `fixture`) or contains `bug` anywhere (such as
 `debug`), in any letter case.
 The ledger must hold exactly one row for every such commit in the full history
-of its `cutoff` commit (all ancestors, merges included) and no other rows.
+of its `cutoff` commit (all ancestors, merges included).
+
+A pre-cutoff fix with a different title can have a row when `curated` also lists its full SHA and an evidence reason.
+The reason identifies the defect and the correction in that commit.
+The check rejects duplicate curated SHAs, title-matched SHAs, and SHAs outside the cutoff ancestry.
+The report counts title-matched and curated entries separately.
 
 Prerequisite: a full (non-shallow) git clone and Node.
 
@@ -168,7 +173,7 @@ To add rows for newer fixes, update the ledger in one change:
    ancestor of your branch.
 2. Add a row for every fix commit between the old and the new cutoff. List them
    with `git log --format='%H %s' <old-cutoff>..<new-cutoff>` and keep the ones
-   that match the subject rule above; the check fails on a missing or extra row.
+   that match the subject rule above. Add any verified title exceptions to `curated`.
 3. Key each row by the full commit sha. Set `class` to one of the ids in the
    file's `classes` map. If the commit does not change shipped behaviour, set
    `class` to `null` and `reason` to one of
