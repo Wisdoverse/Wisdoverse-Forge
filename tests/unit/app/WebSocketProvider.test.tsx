@@ -109,6 +109,7 @@ function StatusDisplay() {
       <span data-testid="status">{status}</span>
       <span data-testid="delivery">{delivery.paused ? 'paused' : 'active'}</span>
       <span data-testid="recovery-version">{delivery.recoveryVersion}</span>
+      <span data-testid="ready-version">{delivery.readyVersion}</span>
       <span data-testid="message">{lastMsg}</span>
     </div>
   )
@@ -182,8 +183,10 @@ describe('WebSocketProvider', () => {
       )
       const [socket] = MockWebSocket.instances
       act(() => socket.simulateOpen())
+      expect(screen.getByTestId('ready-version')).toHaveTextContent('0')
       act(() => socket.simulateMessage(controlFixture('realtime_ready.json')))
       expect(screen.getByTestId('recovery-version')).toHaveTextContent('0')
+      expect(screen.getByTestId('ready-version')).toHaveTextContent('1')
 
       act(() => socket.simulateMessage(controlFixture(fixture)))
       expect(screen.getByTestId('status')).toHaveTextContent('connected')
@@ -199,6 +202,7 @@ describe('WebSocketProvider', () => {
       })
       expect(screen.getByTestId('delivery')).toHaveTextContent('active')
       expect(screen.getByTestId('recovery-version')).toHaveTextContent('1')
+      expect(screen.getByTestId('ready-version')).toHaveTextContent('3')
       expect(MockWebSocket.instances).toHaveLength(1)
     }
   )
@@ -220,9 +224,11 @@ describe('WebSocketProvider', () => {
     })
     expect(screen.getByTestId('status')).toHaveTextContent('connected')
     expect(screen.getByTestId('delivery')).toHaveTextContent('paused')
+    expect(screen.getByTestId('ready-version')).toHaveTextContent('0')
     act(() => MockWebSocket.instances[1].simulateMessage(controlFixture('realtime_ready.json')))
     expect(screen.getByTestId('delivery')).toHaveTextContent('active')
     expect(screen.getByTestId('recovery-version')).toHaveTextContent('1')
+    expect(screen.getByTestId('ready-version')).toHaveTextContent('1')
   })
 
   test('shows disconnected after close', () => {

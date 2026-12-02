@@ -3,7 +3,11 @@ import { createContext, useContext, useEffect, useEffectEvent, useRef } from 're
 export type WsStatus = 'connecting' | 'connected' | 'disconnected'
 export type MessageHandler = (data: unknown) => void
 
-export const INITIAL_REALTIME_DELIVERY = { paused: false, recoveryVersion: 0 }
+/**
+ * `recoveryVersion` counts recoveries from a delivery outage; `readyVersion` counts every
+ * confirmed `ready` frame, including the first one after connecting.
+ */
+export const INITIAL_REALTIME_DELIVERY = { paused: false, recoveryVersion: 0, readyVersion: 0 }
 
 export interface WebSocketContextValue {
   status: WsStatus

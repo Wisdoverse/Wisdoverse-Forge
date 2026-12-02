@@ -4,22 +4,28 @@ import { recordMaintenanceHandoff } from '@app/entities/maintenance'
 import { uiStyles } from '@app/shared/lib/uiStyles'
 import { Feedback, TextField } from './fields'
 import { useSubmission } from './useSubmission'
+import { evidenceLabel, StaleDraftNotice, useDraftBinding } from './useDraftBinding'
 
 export function HandoffForm({ data, onSaved }: { data: MaintenanceDelivery; onSaved: () => void }) {
   const [reason, setReason] = useState(''),
     [nextStep, setNextStep] = useState('')
   const submission = useSubmission(onSaved)
+  const binding = useDraftBinding(evidenceLabel(data), submission.reset)
   const active = ['working', 'queued'].includes(data.recovery.taskState)
   function save(event: FormEvent) {
     event.preventDefault()
+    if (binding.stale) return
     const input = {
       expectedVersion: data.taskVersion,
       expectedRevision: data.currentRevision,
       reason,
       nextStep,
     }
-    void submission.submit(input, (requestKey, signal) =>
-      recordMaintenanceHandoff(data.trace.taskId, { ...input, requestKey }, signal)
+    void submission.submit(
+      input,
+      (requestKey, sent, signal) =>
+        recordMaintenanceHandoff(data.trace.taskId, { ...sent, requestKey }, signal),
+      evidenceLabel(data)
     )
   }
   return (
@@ -38,7 +44,7 @@ export function HandoffForm({ data, onSaved }: { data: MaintenanceDelivery; onSa
           recording a handoff.
         </p>
       )}
-      <form className="mt-4 space-y-3" onSubmit={save}>
+      <form className="mt-4 space-y-3" onSubmit={save} onChange={binding.edit}>
         <fieldset disabled={submission.busy || active} className="space-y-3">
           <TextField label="Handoff blocker or reason" value={reason} onChange={setReason} />
           <TextField
@@ -46,7 +52,8 @@ export function HandoffForm({ data, onSaved }: { data: MaintenanceDelivery; onSa
             value={nextStep}
             onChange={setNextStep}
           />
-          <button type="submit" className={uiStyles.primaryButton}>
+          <StaleDraftNotice binding={binding} />
+          <button type="submit" className={uiStyles.primaryButton} disabled={binding.stale}>
             {submission.busy ? 'Saving handoff…' : 'Save handoff'}
           </button>
         </fieldset>

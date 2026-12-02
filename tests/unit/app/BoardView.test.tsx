@@ -940,7 +940,9 @@ describe('BoardView', () => {
     useBoardStore.getState().setSelectedGroupId('test-group')
     const socket = { status: 'connected' as const, send: vi.fn(), subscribe: vi.fn() }
     const renderBoard = (paused: boolean, recoveryVersion: number) => (
-      <WebSocketContext.Provider value={{ ...socket, delivery: { paused, recoveryVersion } }}>
+      <WebSocketContext.Provider
+        value={{ ...socket, delivery: { paused, recoveryVersion, readyVersion: 0 } }}
+      >
         <BoardView />
       </WebSocketContext.Provider>
     )

@@ -77,7 +77,7 @@ function viewWithRealtimeVersion(recoveryVersion: number) {
     <WebSocketContext.Provider
       value={{
         status: 'connected',
-        delivery: { paused: false, recoveryVersion },
+        delivery: { paused: false, recoveryVersion, readyVersion: 0 },
         send: vi.fn(),
         subscribe: vi.fn(),
       }}

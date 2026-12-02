@@ -107,11 +107,11 @@ export function WebSocketProvider({
       const control = decodeRealtimeControlFrame(data)
       if (control) {
         if (control.ok) {
-          setDelivery((current) =>
-            current.paused
-              ? { paused: false, recoveryVersion: current.recoveryVersion + 1 }
-              : current
-          )
+          setDelivery((current) => ({
+            paused: false,
+            recoveryVersion: current.recoveryVersion + (current.paused ? 1 : 0),
+            readyVersion: current.readyVersion + 1,
+          }))
         } else pauseDelivery()
         return
       }
