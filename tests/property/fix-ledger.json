@@ -785,11 +785,11 @@
     },
     "e4857258b898329639625c96e25cc11983614ac2": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_task_title_is_required_and_trimmed_on_submit"
     },
     "24f16b71ad31d5ed0526c889857edf6371e8c297": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_agent_creation_rejects_blank_names_and_missing_models"
     },
     "d47f35ed3c9ec8d2544f070e122f2d5b99eae1cc": {
       "class": null,

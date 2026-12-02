@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { TaskFormModal, type TaskProjectOption } from '@app/features/board/TaskFormModal'
 import { useBoardStore } from '@app/entities/navigation/model/board.store'
+import { modalNameCases } from '../../support/fixtures/modal-name-cases'
 
 const listTaskTemplatesMock = vi.hoisted(() => vi.fn())
 
@@ -625,6 +626,54 @@ describe('TaskFormModal', () => {
     await waitFor(() => expect(screen.getByLabelText(/who should start it/i)).toHaveFocus())
     expect(onSubmit).not.toHaveBeenCalled()
   })
+
+  test('prop_ui_state_task_title_is_required_and_trimmed_on_submit', async () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined)
+    try {
+      for (const { label, input, expected } of modalNameCases) {
+        scroll.mockClear()
+        const { onSubmit, onClose } = renderModal()
+        expect(screen.getByLabelText('Project')).toHaveValue(project.id)
+        const title = screen.getByLabelText(/what should the agent finish/i)
+        fireEvent.change(title, {
+          target: { value: input },
+        })
+        fireEvent.change(screen.getByLabelText(/details the agent should know/i), {
+          target: {
+            value:
+              'Where to work:\n- src/app/features/board\n\nDone when:\n- Task form test passes',
+          },
+        })
+        const submit = screen.getByRole('button', { name: /^create task$/i })
+        submit.focus()
+        fireEvent.click(submit)
+
+        if (expected === null) {
+          const alert = await screen.findByRole('alert')
+          expect(alert, label).toBeVisible()
+          expect(alert, label).toHaveAttribute('aria-live', 'polite')
+          expect(alert, label).toHaveTextContent('Add a short title so the agent knows the goal.')
+          if (input === '') {
+            expect(title, label).toHaveFocus()
+          } else {
+            await waitFor(() => expect(scroll.mock.contexts, label).toContain(alert))
+          }
+          expect(onSubmit, label).not.toHaveBeenCalled()
+          expect(onClose, label).not.toHaveBeenCalled()
+        } else {
+          await waitFor(() => expect(onClose, label).toHaveBeenCalledTimes(1))
+          expect(onSubmit, label).toHaveBeenCalledTimes(1)
+          expect(onSubmit, label).toHaveBeenCalledWith(
+            expect.objectContaining({ title: expected, projectId: project.id })
+          )
+          expect(screen.queryByRole('alert'), label).toBeNull()
+        }
+        cleanup()
+      }
+    } finally {
+      scroll.mockRestore()
+    }
+  }, 30_000)
 
   test('shows a beginner-safe title error before submitting', async () => {
     const { onSubmit } = renderModal()

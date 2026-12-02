@@ -45,6 +45,18 @@ Paths are relative to the repository root. Vocabulary follows the [glossary](glo
 | A task reaches a terminal state before the participant that ran it is released for another claim. A participant may be released after a committed quota block (`rust/crates/api/src/services/orchestration.rs`). | `rust/crates/api/tests/orchestration_terminal_release_test.rs`                                                                                                                                                         | tested by example      | none           |
 | The agent lifecycle sequence never goes negative, and the generation fingerprint is NULL or 64 lowercase hex characters.                                                                                         | Constraint `agents_lifecycle_sequence_valid`, added in `rust/crates/db/migrations/095_agent_lifecycle_event_receipts.sql` and validated in `rust/crates/db/migrations/097_validate_agent_lifecycle_event_receipts.sql` | proved by construction | none           |
 
+## Task and Agent creation input
+
+The two creation forms share a finite test input domain for names and titles.
+Blank values produce accessible, visible guidance and no create call. A valid
+value reaches the Task submit callback or the Agent API request once with its
+edges trimmed and internal spaces preserved. Success closes the form.
+
+The Task property checks both the focused inline title alert and the submit
+banner for whitespace-only titles. The Agent property also verifies that a
+configured provider with a missing model shows its recovery banner without
+making a create request.
+
 ## Messaging and realtime
 
 | Invariant                                                                                                                                                                                               | Guard today                                                                                                                                                                                                                                                                                   | Strength               | Tracking issue |
