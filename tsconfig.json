@@ -19,5 +19,5 @@
     "jsxImportSource": "react"
   },
   "include": ["src/app/**/*", "src/vite-env.d.ts", "shared/**/*"],
-  "exclude": ["node_modules", "dist", "shared/generated/platform/**/*"]
+  "exclude": ["node_modules", "dist"]
 }

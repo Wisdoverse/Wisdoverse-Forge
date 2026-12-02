@@ -73,15 +73,10 @@
     "lint:fix": "eslint shared scripts src/app --fix",
     "format:check": "prettier --check \"shared/**/*.ts\" \"src/**/*.ts\"",
     "format": "prettier --write \"shared/**/*.ts\" \"src/**/*.ts\"",
-    "typecheck": "tsc --noEmit",
-    "proto:gen": "npm run proto:gen:platform",
-    "proto:gen:platform": "mkdir -p shared/generated/platform && protoc --plugin=./node_modules/.bin/protoc-gen-ts_proto --ts_proto_out=shared/generated/platform --ts_proto_opt=outputServices=grpc-js,esModuleInterop=true,env=node,useExactTypes=false -I=rust/crates/platform/proto rust/crates/platform/proto/*.proto && sed -i 's|from \"./common\"|from \"./common.js\"|g' shared/generated/platform/*.ts && prettier --write 'shared/generated/platform/*.ts'",
-    "proto:check": "npm run proto:gen && git diff --exit-code shared/generated/platform/ && test -z \"$(git ls-files --others --exclude-standard -- shared/generated/platform/)\""
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@bufbuild/protobuf": "^2.15.0",
     "@dnd-kit/core": "^6.3.1",
-    "@grpc/grpc-js": "^1.14.7",
     "@nats-io/transport-node": "^3.5.0",
     "@tanstack/react-router": "^1.170.46",
     "@tanstack/react-virtual": "^3.14.28",
@@ -105,7 +100,6 @@
   "overrides": {
     "flatted": ">=3.4.0",
     "js-yaml": "4.3.2",
-    "protobufjs": "7.6.5",
     "undici": "7.29.1"
   },
   "devDependencies": {
@@ -134,7 +128,6 @@
     "knip": "6.45.1",
     "prettier": "^3.10.1",
     "tailwindcss": "^4.3.0",
-    "ts-proto": "^2.12.0",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "typescript-eslint": "^8.71.2",
     "vite": "^8.4.0",
