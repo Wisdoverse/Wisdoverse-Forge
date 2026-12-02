@@ -20,7 +20,6 @@ serde_json.workspace = true
 serde_yaml.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
-tracing.workspace = true
 futures.workspace = true
 async-stream.workspace = true
 url.workspace = true
@@ -30,7 +29,6 @@ chrono.workspace = true
 sha2.workspace = true
 hex.workspace = true
 tabwriter.workspace = true
-dialoguer.workspace = true
 is-terminal.workspace = true
 jaq-core.workspace = true
 jaq-std.workspace = true
@@ -38,7 +36,6 @@ jaq-json.workspace = true
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 opentelemetry-otlp.workspace = true
-tracing-opentelemetry.workspace = true
 tokio-util.workspace = true
 humantime.workspace = true
 sqlx.workspace = true
@@ -48,7 +45,6 @@ pkcs8.workspace = true
 [dev-dependencies]
 tempfile = "3"
 wiremock = "0.6"
-similar-asserts = "2"
 regex = { workspace = true }
 tokio = { workspace = true, features = ["test-util", "macros"] }
 temp-env.workspace = true

@@ -42,17 +42,8 @@ jobs:
       - uses: ./.github/actions/setup-node-cache
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - name: Full audit report
-        run: npm audit --audit-level=moderate || true
       - name: Fail on critical/high
-        run: |
-          RESULT=$(npm audit --json 2>/dev/null || echo '{}')
-          CRITICAL=$(echo "$RESULT" | node -p "try{JSON.parse(require('fs').readFileSync(0,'utf8')).metadata?.vulnerabilities?.critical||0}catch{0}")
-          HIGH=$(echo "$RESULT" | node -p "try{JSON.parse(require('fs').readFileSync(0,'utf8')).metadata?.vulnerabilities?.high||0}catch{0}")
-          echo "Vulnerabilities — critical: $CRITICAL, high: $HIGH"
-          if [ "$CRITICAL" -gt 0 ] || [ "$HIGH" -gt 0 ]; then
-            exit 1
-          fi
+        run: npm audit --audit-level=high
 
   rust-dependency-audit:
     name: Rust Dependency Audit

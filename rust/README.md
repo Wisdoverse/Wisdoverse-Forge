@@ -147,14 +147,14 @@ Run these commands from the repository root:
 
 ```sh
 cargo install --locked cargo-machete --version 0.10.1
-node scripts/report-rust-unused-deps.mjs
+node scripts/report-rust-unused-deps.mjs --check
 ```
 
 The report compares the current Rust workspace with `rust/unused-dependencies-baseline.tsv`.
 Each row has a repository-relative manifest path, package name, and dependency name.
 The scanner excludes build output and the vendored SQLx sources under `rust/third_party`.
-A successful scan reports additions and removals with exit code 0, including when there are no findings.
-A tool error or an incomplete scan returns exit code 2.
+In check mode, exit code 0 means the scan found no new rows. Exit code 1 means new rows need review.
+A tool error or an incomplete scan returns exit code 2. Run without `--check` to report changes without enforcing the baseline.
 
 Review each finding before changing a dependency.
 Check generated code, build scripts and feature-specific targets for uses the scanner may miss.

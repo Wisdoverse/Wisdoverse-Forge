@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { parse } from 'yaml'
 import { findingsFromScan } from '../report-rust-unused-deps.mjs'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -126,4 +127,53 @@ test('metrics gate rejects an unrecorded alert metric and accepts its restoratio
   )
   repoFixture.write(rules, alert)
   repoFixture.run(script, 0, success)
+})
+
+test('prop_contract_drift_workflow_npm_audits_enforce_the_native_high_threshold', () => {
+  const npm = `npm() {
+  case "$*" in
+    "audit --json") printf '%s\\n' "$AUDIT_JSON"; return "$AUDIT_DEFAULT" ;;
+    "audit --audit-level=moderate") return "$AUDIT_DEFAULT" ;;
+    "audit --audit-level=high") return "$AUDIT_HIGH" ;;
+    *) return 99 ;;
+  esac
+}`
+  const rows = [
+    ['clean', {}, 0, 0],
+    ['moderate', { moderate: 1 }, 1, 0],
+    ['high', { high: 1 }, 1, 1],
+    ['critical', { critical: 1 }, 1, 1],
+    ['npm error', { error: { code: 'EAUDIT' } }, 2, 2],
+    ['registry failure', { error: { code: 'ENOTFOUND' } }, 1, 1],
+  ]
+
+  for (const file of ['ci.yml', 'security.yml']) {
+    const workflow = parse(fs.readFileSync(path.join(repo, '.github/workflows', file), 'utf8'))
+    const job = workflow.jobs['dependency-audit']
+    assert.equal(job['continue-on-error'] ?? false, false, file)
+    const steps = job.steps.filter(({ run }) => /\bnpm\s+audit\b/.test(run ?? ''))
+    assert.ok(steps.length, `${file} has no npm audit steps`)
+    for (const step of steps) {
+      assert.equal(step['continue-on-error'] ?? false, false, `${file}: ${step.name}`)
+    }
+    const script = [npm, ...steps.map(({ run }) => `(\n${run}\n)`)].join('\n')
+
+    for (const [label, input, defaultStatus, highStatus] of rows) {
+      const report = input.error ? input : { metadata: { vulnerabilities: input } }
+      const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          BASH_ENV: '',
+          npm_config_offline: 'true',
+          AUDIT_JSON: JSON.stringify(report),
+          AUDIT_DEFAULT: String(defaultStatus),
+          AUDIT_HIGH: String(highStatus),
+        },
+      })
+      assert.ifError(result.error)
+      assert.equal(result.signal, null)
+      assert.equal(result.status, highStatus, `${file}: ${label}\n${result.stdout}${result.stderr}`)
+    }
+  }
 })
