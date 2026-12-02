@@ -8,7 +8,12 @@ const commits = [
   { sha: A, subject: 'fix(api): reject bad input (#1)' },
   { sha: B, subject: 'feat: something new' },
 ]
-type Ledger = { cutoff: string; classes: object; fixes: Record<string, unknown> }
+type Ledger = {
+  cutoff: string
+  classes: object
+  fixes: Record<string, unknown>
+  curated?: { sha: string; reason: string }[]
+}
 const base = (): Ledger => ({
   cutoff: A,
   classes: { 'parsing-bounds': 'x' },
@@ -42,6 +47,39 @@ describe('fix ledger check', () => {
     const l = base()
     l.fixes[B] = { class: 'parsing-bounds', property: null }
     expect(run(l)).toEqual([expect.stringContaining('not a fix-subject commit')])
+  })
+
+  it('accepts a curated nonmatching ancestor and validates its property', () => {
+    const l = base()
+    l.curated = [{ sha: B, reason: 'Changes the broken transition atomically' }]
+    l.fixes[B] = { class: 'parsing-bounds', property: 'prop_curated_fix' }
+    expect(run(l)).toEqual([])
+    expect(run(l, false)).toEqual([expect.stringContaining('no test declaration')])
+  })
+
+  it('requires a ledger entry for an evidence-backed ancestor', () => {
+    const l = base()
+    l.curated = [{ sha: B, reason: 'Changes the broken transition atomically' }]
+    expect(run(l)).toEqual([expect.stringContaining('has no ledger entry')])
+  })
+
+  it.each([
+    [[{ sha: C, reason: 'evidence' }], 'outside the cutoff ancestry'],
+    [[{ sha: B, reason: '  ' }], 'needs an evidence reason'],
+    [
+      [
+        { sha: B, reason: 'evidence' },
+        { sha: B, reason: 'evidence' },
+      ],
+      'duplicate curated fix',
+    ],
+    [[{ sha: A, reason: 'evidence' }], 'title-matched fix must not be curated'],
+    [[{ sha: 'HEAD', reason: 'evidence' }], 'full 40-hex commit sha'],
+  ] as const)('rejects invalid curated selection %j', (curated, diagnostic) => {
+    const l = base()
+    l.curated = [...curated]
+    l.fixes[B] = { class: 'parsing-bounds', property: null }
+    expect(run(l)).toContainEqual(expect.stringContaining(diagnostic))
   })
 
   it.each(['', '--all', 'e5d2d1af', 'HEAD', 'A'.repeat(40)])('rejects cutoff %j', (cutoff) => {

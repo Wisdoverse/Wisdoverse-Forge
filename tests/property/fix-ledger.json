@@ -1,5 +1,11 @@
 {
   "cutoff": "e5d2d1af8f1d04e95121c8c9fc875dc189262c85",
+  "curated": [
+    {
+      "sha": "5095c75612a02d91d04c17d5806f4e9008a4dff9",
+      "reason": "#842 made verdict and task updates atomic after #795 identified split writes."
+    }
+  ],
   "classes": {
     "tenant-authz": "Data and actions stay inside the caller organization and role; cross-tenant or under-privileged access is rejected.",
     "contract-drift": "Producer and consumer agree on a wire or API shape; a field or frame change cannot silently break the other side.",
@@ -492,9 +498,13 @@
       "property": null,
       "reason": "not-a-fix"
     },
+    "5095c75612a02d91d04c17d5806f4e9008a4dff9": {
+      "class": "state-machine",
+      "property": "prop_review_verdict_is_atomic"
+    },
     "f9f386e1dbaf652a09b9378aa78dc0d709a2e457": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_review_verdict_is_atomic"
     },
     "7027f23788ad47f3896729c1c29fce425f37c7ad": {
       "class": null,
