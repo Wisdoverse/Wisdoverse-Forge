@@ -2195,38 +2195,25 @@ mod tests {
 
     // ---- real-docker e2e (gated; skipped cleanly if docker/image absent) ----
 
-    /// Returns a live backend only when a Docker daemon is reachable AND the
-    /// `agentforge-clone:latest` image is present. Otherwise returns `None` so
-    /// the test skips instead of failing on CI hosts without Docker.
-    async fn live_backend_if_available() -> Option<LiveCloneDockerBackend> {
-        let docker = match bollard::Docker::connect_with_local_defaults() {
-            Ok(d) => d,
-            Err(_) => return None,
-        };
-        if docker.ping().await.is_err() {
-            return None;
-        }
-        // Require the clone image to be present (don't pull from a registry here).
-        if docker.inspect_image("agentforge-clone:latest").await.is_err() {
-            eprintln!("clone e2e: docker is up but agentforge-clone:latest is not built — skipping");
-            return None;
-        }
-        Some(LiveCloneDockerBackend::new(std::sync::Arc::new(DockerClient::from_bollard(docker))))
+    async fn clone_test_docker() -> bollard::Docker {
+        let docker = bollard::Docker::connect_with_local_defaults().expect("connect to test Docker daemon");
+        docker.ping().await.expect("test Docker daemon must be reachable");
+        docker.inspect_image("agentforge-clone:latest").await.expect("run make build-clone before the clone tests");
+        docker
     }
 
     #[tokio::test]
+    #[ignore = "requires Docker, make build-clone, and access to the public Git fixture"]
     async fn e2e_real_clone_of_public_repo_when_docker_available() {
-        let Some(backend) = live_backend_if_available().await else {
-            eprintln!("clone e2e: docker/agentforge-clone:latest unavailable — skipping (not a failure)");
-            return;
-        };
+        let backend =
+            LiveCloneDockerBackend::new(std::sync::Arc::new(DockerClient::from_bollard(clone_test_docker().await)));
 
         let attempt_id = Uuid::now_v7();
-        // Staging must be writable by the container's agent uid (1011). On a dev
-        // host the test process can create it; if the uid mismatch prevents the
-        // clone, the outcome surfaces as Failed and we assert below only on the
-        // happy path being reachable.
+        // A private fixture parent isolates the bind mount writable by the image's UID.
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new().mode(0o700).create(temp_root(attempt_id)).expect("create private fixture");
         let staging = temp_staging(attempt_id);
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o777)).expect("prepare container staging");
 
         let runtime = CloneRuntime::new(backend, Duration::from_secs(120));
         let spec = CloneRunSpec {
@@ -2249,38 +2236,21 @@ mod tests {
                 assert!(staging.join("repo").join(".git").exists(), "cloned repo must contain .git");
             }
             other => {
-                // A uid/permission or network restriction on the test host can make
-                // this Failed; don't hard-fail the suite, but make the reason loud.
-                eprintln!("clone e2e: non-Ready outcome on this host: {other:?}");
+                let _ = std::fs::remove_dir_all(temp_root(attempt_id));
+                panic!("expected a completed public clone, got {other:?}");
             }
         }
 
         let _ = std::fs::remove_dir_all(temp_root(attempt_id));
     }
 
-    /// CREDENTIALED real-docker read test (#3): the production-breaking bug was a
-    /// 0400 secret the clone uid 1011 could not read. This proves the materialized
-    /// secret file is actually READABLE inside the `agentforge-clone` container as
-    /// the agent user — the test that should have caught the EACCES. It does NOT
-    /// require a live private repo: it runs the clone image's own shell to `cat`
-    /// the mounted secret as the agent user and asserts success.
+    /// The clone image's non-root agent user must read the materialized
+    /// credential. The fixture mounts a synthetic credential and uses the
+    /// image's real user and shell.
     #[tokio::test]
+    #[ignore = "requires Docker and make build-clone"]
     async fn e2e_credential_file_is_readable_by_clone_uid_when_docker_available() {
-        let docker = match bollard::Docker::connect_with_local_defaults() {
-            Ok(d) => d,
-            Err(_) => {
-                eprintln!("clone cred-read e2e: no docker — skipping");
-                return;
-            }
-        };
-        if docker.ping().await.is_err() {
-            eprintln!("clone cred-read e2e: docker not reachable — skipping");
-            return;
-        }
-        if docker.inspect_image("agentforge-clone:latest").await.is_err() {
-            eprintln!("clone cred-read e2e: agentforge-clone:latest not built — skipping");
-            return;
-        }
+        let docker = clone_test_docker().await;
 
         use bollard::models::{ContainerCreateBody, HostConfig};
         use bollard::query_parameters::{
@@ -2295,8 +2265,7 @@ mod tests {
         // Write via the SAME runtime path as production (0700 root + 0644 file).
         write_secret_file(&secret_root, &secret_path, sentinel.as_bytes()).await.expect("write secret");
 
-        // Run the clone image's bash to read the mounted secret as the agent user
-        // (the image's USER is uid 1011). Override the entrypoint to a one-shot cat.
+        // Run the image's shell as its configured user.
         let container_name = format!("agentforge-clone-credtest-{attempt_id}");
         let binds = vec![format!("{}:/run/secrets/git-credential:ro", secret_path.to_string_lossy())];
         let host_config = HostConfig {
@@ -2308,9 +2277,8 @@ mod tests {
         };
         let create_body = ContainerCreateBody {
             image: Some("agentforge-clone:latest".to_string()),
-            // id confirms we run as uid 1011; cat confirms the file is readable.
             entrypoint: Some(vec!["/bin/bash".to_string(), "-lc".to_string()]),
-            cmd: Some(vec!["id -u; cat /run/secrets/git-credential".to_string()]),
+            cmd: Some(vec!["id -un && id -u && cat /run/secrets/git-credential".to_string()]),
             host_config: Some(host_config),
             ..Default::default()
         };
@@ -2327,7 +2295,7 @@ mod tests {
 
         // Wait for exit.
         let mut wait = docker.wait_container(&id, Some(WaitContainerOptionsBuilder::new().build()));
-        let _ = wait.next().await;
+        let exit = wait.next().await;
 
         // Read logs.
         let mut logs = docker.logs(&id, Some(LogsOptionsBuilder::new().stdout(true).stderr(true).build()));
@@ -2343,10 +2311,11 @@ mod tests {
         let _ = docker.remove_container(&id, Some(RemoveContainerOptionsBuilder::new().force(true).build())).await;
         let _ = std::fs::remove_dir_all(temp_root(attempt_id));
 
-        assert!(output.contains("1011"), "clone container must run as uid 1011; output was: {output}");
-        assert!(
-            output.contains("SENTINEL-READABLE-TOKEN"),
-            "clone uid 1011 must be able to READ the mounted secret (this is the EACCES regression); output was: {output}"
-        );
+        assert_eq!(exit.expect("container reported exit").expect("clone shell succeeded").status_code, 0);
+        let mut fields = output.splitn(3, '\n');
+        assert_eq!(fields.next(), Some("agent"));
+        let uid = fields.next().expect("clone user UID").parse::<u32>().expect("numeric clone user UID");
+        assert!(uid > 0, "clone user must be non-root");
+        assert_eq!(fields.next(), Some(sentinel), "clone user must read the entire mounted credential");
     }
 }

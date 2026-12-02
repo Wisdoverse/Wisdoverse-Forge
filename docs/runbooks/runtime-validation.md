@@ -1210,7 +1210,8 @@ the capability end to end.
 Use isolated PostgreSQL and NATS instances on an idle runner.
 Enable JetStream on NATS.
 Use a PostgreSQL role that can create and drop SQLx test databases.
-Set `DATABASE_URL` and `NATS_URL` to those instances.
+Set `DATABASE_URL` and `NATS_URL` to those instances for this opt-in benchmark.
+The workspace integration fixtures use `NATS_TEST_URL`.
 Install the Rust toolchain and `protoc` before the build.
 
 Run the same benchmark on the baseline and candidate revisions.

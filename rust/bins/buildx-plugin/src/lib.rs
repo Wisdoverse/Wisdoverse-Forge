@@ -518,26 +518,16 @@ mod tests {
 
         let _server = spawn_unix_server(&socket_path, router).await;
 
-        if let Err(err) = std::fs::create_dir_all("/workspace/myproject") {
-            if err.kind() == std::io::ErrorKind::PermissionDenied {
-                return;
-            }
-            panic!("create workspace path: {err}");
-        }
-        let original_dir = std::env::current_dir().expect("current dir");
-        if let Err(err) = std::env::set_current_dir("/workspace/myproject") {
-            if err.kind() == std::io::ErrorKind::PermissionDenied {
-                return;
-            }
-            panic!("set workspace cwd: {err}");
-        }
-
         let client = ProxyClient::new(&socket_path);
+        // Reach the logical workspace through a relative path without changing process-wide cwd.
+        let cwd = std::env::current_dir().expect("current directory");
+        let root: PathBuf = cwd.ancestors().skip(1).map(|_| "..").collect();
+        let context = root.join("workspace/myproject");
         let mut output = Vec::new();
-        let result = client
+        client
             .build(
                 &BuildCommand {
-                    context: ".".to_string(),
+                    context: context.to_string_lossy().into_owned(),
                     dockerfile: "Dockerfile".to_string(),
                     tags: vec!["app:latest".to_string()],
                     build_args: BTreeMap::new(),
@@ -548,10 +538,8 @@ mod tests {
                 },
                 &mut output,
             )
-            .await;
-        std::env::set_current_dir(original_dir).expect("restore cwd");
-
-        result.expect("build should succeed");
+            .await
+            .expect("build should succeed");
         assert_eq!(captured_subdir.lock().expect("lock captured").as_str(), "myproject");
     }
 

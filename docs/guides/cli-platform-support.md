@@ -244,6 +244,13 @@ reparse-point checks before use. During recovery, a completed tombstone is
 processed before cleanup of pending or result files so an acknowledged event
 does not return to the queue.
 
+## Current Identity
+
+After you log in, run `agentforge whoami --output table`.
+The command shows your user ID, organization ID, and role in the current organization.
+For scripts, use `agentforge whoami --output json`.
+The JSON result also includes the platform administrator flag and the WebSocket protocol version.
+
 ## Exit Codes
 
 The Platform CLI (`agentforge`) exits with one of these codes. `agentforge --help`
@@ -283,6 +290,16 @@ The PR description should include:
 - Install or upgrade notes.
 - A copy of the CLI help or example command when flags changed.
 - Validation output for the smallest relevant CLI smoke test.
+
+### CLI command contract tests
+
+From `rust/`, run `cargo test --locked -p agentforge-cli --test parity`.
+The suite builds the Rust CLI once and runs twelve cases against local HTTP fixtures.
+Set `AGENTFORGE_RUST_BIN` to an absolute path to reuse an existing Rust CLI build.
+Set `AGENTFORGE_GO_BIN` to an absolute path to add stdout and exit-code comparisons with a Go CLI.
+
+The `events stats` fixture covers the documented compatibility path.
+The Rust API currently has no handler for `GET /api/v1/events/stats`.
 
 ### Native platform checks
 
@@ -340,8 +357,8 @@ Success is a `PASS` report and exit code `0`. A failure names the failed check;
 fix it before relying on that platform's artifact. The archive smoke checks and
 the native transport/filesystem tests are separate evidence: the former checks
 the installed binaries and local command flow, while the latter exercises
-bounded local transport and recovery behavior. NATS-dependent tests can skip
-when no NATS server is available. Neither check set qualifies a live Forge
+bounded local transport and recovery behavior. The native jobs report three JetStream cases as ignored. The Rust Tests job runs these
+explicitly against a disposable broker. Neither check set qualifies a live Forge
 server, real NATS delivery, a real vendor task/session, Windows operator
 credential ACLs, release signatures, or archive installation from a public
 release. Those areas remain unqualified. The Unix socket relay and its

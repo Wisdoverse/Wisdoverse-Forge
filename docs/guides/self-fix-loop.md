@@ -375,7 +375,7 @@ for its fixture requirements and results.
 With Rust, Git and the protobuf compiler available, run the checks from `rust/`:
 
 ```bash
-SELF_FIX_IT=1 cargo test -p agentforge-api \
+cargo test -p agentforge-api \
   --test github_repository_setup_test --test github_app_client_test \
   --test self_fix_bridge_test --test self_fix_merge_test
 # DATABASE_URL must point to a disposable PostgreSQL instance whose user can create databases.
