@@ -242,8 +242,13 @@ jobs:
         working-directory: rust
         run: |
           broker=$(docker run --rm -d -p 127.0.0.1::4222 nats:2.12.7-alpine -js)
-          trap 'docker stop "$broker" >/dev/null' EXIT
-          timeout 20 bash -c 'until docker logs "$1" 2>&1 | grep "Server is ready" >/dev/null; do sleep 0.2; done' _ "$broker"
+          boot_broker=
+          trap 'docker stop "$broker" ${boot_broker:+"$boot_broker"} >/dev/null' EXIT
+          boot_broker=$(docker run --rm -d -p 127.0.0.1::4222 nats:2.12.7-alpine -js)
+          for service in "$broker" "$boot_broker"; do
+            timeout 20 bash -c 'until docker logs "$1" 2>&1 | grep "Server is ready" >/dev/null; do sleep 0.2; done' _ "$service"
+          done
+          export NATS_BOOT_TEST_URL="nats://$(docker port "$boot_broker" 4222/tcp)"
           export NATS_TEST_URL="nats://$(docker port "$broker" 4222/tcp)"
           cargo test --workspace | python3 -u ../scripts/summarize-rust-tests.py Workspace
           cargo test -p agentforge-sidecar -- --ignored | python3 -u ../scripts/summarize-rust-tests.py "Sidecar JetStream" 3

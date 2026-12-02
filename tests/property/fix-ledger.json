@@ -946,7 +946,7 @@
     },
     "8a6821c96775da3671ee5a280e5243ee592806ec": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_events_boot_preserves_stream_and_sequence"
     },
     "7930017f023372595d2000b7811298b4fb15200b": {
       "class": "parsing-bounds",
@@ -954,7 +954,7 @@
     },
     "67b65ebe904eb9f197cb01ddbf0e517b3dcdbb3e": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_events_boot_preserves_stream_and_sequence"
     },
     "8587881f162205a0efa5b0d4c31b722fea549df0": {
       "class": "parsing-bounds",

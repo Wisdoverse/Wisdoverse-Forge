@@ -98,6 +98,19 @@ It covers both permission names, blocked events, and suppressed streaming update
 It also rejects malformed required fields without changing the feed or board store.
 The #1365 decoder evidence here covers the activity event branch.
 
+## EVENTS stream startup provisioning
+
+The server runs `streams::ensure` before connecting the event worker. On a
+fresh JetStream broker it creates `EVENTS` for `events.ingest.>` with file
+storage, limits retention, a 24-hour age limit, oldest-first discard, and no
+per-subject message cap. Repeated startup provisioning preserves existing
+messages and continues their sequence on a compatible stream.
+
+`prop_contract_drift_events_boot_preserves_stream_and_sequence` exercises the
+production function on a dedicated test broker. A pre-existing memory-backed
+`EVENTS` is a repair boundary. JetStream rejects the storage-type update and
+startup provisioning reports the error while leaving that stream in place.
+
 ## Provider HTTP error classification
 
 | Invariant                                                                                                                                                                             | Guard today                                                                                                  | Strength                                                            | Tracking issue |

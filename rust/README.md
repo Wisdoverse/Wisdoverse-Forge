@@ -3,11 +3,12 @@
 ## Quick Start
 
 Install the Rust toolchain, the protobuf compiler, and Git.
-For the full workspace test suite, use a PostgreSQL test server and a disposable JetStream broker.
+For the full workspace test suite, use a PostgreSQL test server and two disposable JetStream brokers.
 
 - Set `DATABASE_URL` to the PostgreSQL test database. Use a role that can create and drop SQLx test databases.
 - Put Git and standard Unix fixture tools on `PATH`.
-- Set `NATS_TEST_URL` to a disposable broker with JetStream enabled. See [JetStream integration tests](#jetstream-integration-tests) for a local Docker recipe.
+- Set `NATS_TEST_URL` to a disposable broker with JetStream enabled and `NATS_BOOT_TEST_URL` to a separate fresh JetStream broker.
+  See [JetStream integration tests](#jetstream-integration-tests) for a local Docker recipe.
 
 From the repository root, run:
 
@@ -107,7 +108,11 @@ From `rust/`, run:
 )
 ```
 
-The Rust Tests CI job starts its own broker for the workspace and sidecar tests.
+For the server startup stream property, start a separate disposable broker using
+the same Docker recipe. Export its URL as `NATS_BOOT_TEST_URL` and run
+`cargo test -p agentforge-server --bin agentforge-server prop_contract_drift_events_boot_preserves_stream_and_sequence`.
+The property requires a fresh broker and verifies provisioning against its real
+stored messages. CI starts both brokers and runs the property in the workspace tests.
 
 ### Clone image integration tests
 
