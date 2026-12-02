@@ -86,7 +86,6 @@ dependencies = [
  "bcrypt",
  "bollard",
  "chrono",
- "data-encoding",
  "futures",
  "hex",
  "hmac 0.13.0",
@@ -134,7 +133,6 @@ dependencies = [
  "chrono",
  "hex",
  "jsonwebtoken",
- "secrecy",
  "serde",
  "serde_json",
  "sha2 0.11.2",
@@ -171,7 +169,6 @@ dependencies = [
  "chrono",
  "clap",
  "clap_complete",
- "dialoguer",
  "ed25519-dalek 3.0.0",
  "futures",
  "hex",
@@ -191,7 +188,6 @@ dependencies = [
  "serde_json",
  "serde_norway",
  "sha2 0.11.2",
- "similar-asserts",
  "sqlx",
  "tabwriter",
  "temp-env",
@@ -199,8 +195,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
- "tracing",
- "tracing-opentelemetry",
  "url",
  "wiremock",
 ]
@@ -251,7 +245,6 @@ dependencies = [
  "sha2 0.11.2",
  "sqlx",
  "thiserror",
- "tokio",
  "tracing",
  "uuid",
 ]
@@ -268,9 +261,7 @@ dependencies = [
  "metrics-util",
  "redis",
  "secrecy",
- "serde",
  "serde_json",
- "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -341,7 +332,6 @@ dependencies = [
  "chrono",
  "config",
  "futures",
- "futures-util",
  "hex",
  "httpdate",
  "jsonwebtoken",
@@ -1582,18 +1572,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "console"
-version = "0.16.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d64e8af5551369d19cf50138de61f1c42074ab970f74e99be916646777f8fc87"
-dependencies = [
- "encode_unicode",
- "libc",
- "unicode-width",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2035,16 +2013,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dialoguer"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25f104b501bf2364e78d0d3974cbc774f738f5865306ed128e1e0d7499c0ad96"
-dependencies = [
- "console",
- "shell-words",
-]
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2203,12 +2171,6 @@ name = "email_address"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e079f19b08ca6239f47f8ba8509c11cf3ea30095831f7fed61441475edd8c449"
-
-[[package]]
-name = "encode_unicode"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34aa73646ffb006b8f5147f3dc182bd4bcb190227ce861fc4a4844bf8e3cb2c0"
 
 [[package]]
 name = "encoding_rs"
@@ -5590,12 +5552,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shell-words"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
-
-[[package]]
 name = "shlex"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5668,17 +5624,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6505efef05804732ed8a3f2d4f279429eb485bd69d5b0cc6b19cc02005cda16"
 dependencies = [
  "bstr",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "similar-asserts"
-version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "997e6ca38e97437973fc9f7f50a50d1274cacd874341a4960fea90067291038c"
-dependencies = [
- "console",
- "similar",
 ]
 
 [[package]]

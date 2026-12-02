@@ -58,8 +58,9 @@ export function findingsFromScan(scan) {
 function main() {
   const args = process.argv.slice(2)
   const snapshot = args.length === 1 && args[0] === '--snapshot'
-  if (args.length && !snapshot)
-    throw new Error('Usage: node scripts/report-rust-unused-deps.mjs [--snapshot]')
+  const check = args.length === 1 && args[0] === '--check'
+  if (args.length && !snapshot && !check)
+    throw new Error('Usage: node scripts/report-rust-unused-deps.mjs [--snapshot|--check]')
 
   const installed = checked(run(['--version']), [0]).stdout.trim()
   if (installed !== version) throw new Error(`Install cargo-machete ${version}; found ${installed}`)
@@ -73,9 +74,18 @@ function main() {
     for (const row of rows) console.log(row)
   } else {
     const known = new Set(readFileSync(baseline, 'utf8').trim().split(/\r?\n/).filter(Boolean))
-    for (const row of rows) if (!known.has(row)) console.log(`added\t${row}`)
+    for (const row of rows) {
+      if (!known.has(row)) console.log(`added\t${row}`)
+      else if (check) console.log(`known\t${row}`)
+    }
     for (const row of known) if (!findings.has(row)) console.log(`removed\t${row}`)
     console.log(`cargo-machete ${version}: ${rows.length} reported, ${known.size} in baseline`)
+    if (check && rows.some((row) => !known.has(row))) {
+      console.error(
+        'New unused Rust dependencies found. Remove them or update the baseline in a reviewed PR.'
+      )
+      process.exitCode = 1
+    }
   }
 }
 

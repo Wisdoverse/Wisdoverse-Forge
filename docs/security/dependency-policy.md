@@ -8,7 +8,9 @@ The [Security workflow](../../.github/workflows/security.yml) runs `cargo audit`
 On pull requests to `main`, it runs the Rust audit when a Cargo manifest, lockfile, or Rust audit policy file changes.
 The Rust audit fails if a vulnerability is found or the scanner cannot complete.
 Informational warnings remain visible and follow the scanner's configured exit policy.
-The Security workflow runs its npm audit only on scheduled and manual runs.
+The Security workflow runs `npm audit --audit-level=high` on scheduled and manual
+runs. npm reports all severities and exits nonzero for high or critical findings
+or an audit error.
 
 Install `cargo-audit` and Python 3, then run `make -C rust audit` to run the same
 Rust gate as CI.

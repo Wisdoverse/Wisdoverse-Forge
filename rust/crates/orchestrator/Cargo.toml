@@ -31,7 +31,6 @@ httpdate.workspace = true
 jsonwebtoken.workspace = true
 rand.workspace = true
 futures.workspace = true
-futures-util.workspace = true
 prost.workspace = true
 url.workspace = true
 temporalio-client.workspace = true

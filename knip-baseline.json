@@ -146,7 +146,6 @@
   "types shared/types/maintenance.ts MaintenancePullRequest",
   "types shared/types/maintenance.ts MaintenanceSourceInput",
   "types shared/types/protocol.ts ClientMessage",
-  "types shared/types/protocol.ts ServerMessage",
   "types shared/types/runtime-capability.ts CliToolKind",
   "types shared/types/runtime-capability.ts RuntimeCapability",
   "types shared/types/runtime-capability.ts RuntimeKind",
