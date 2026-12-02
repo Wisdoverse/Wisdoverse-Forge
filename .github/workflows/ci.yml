@@ -129,6 +129,46 @@ jobs:
             exit 1
           fi
 
+  unused-code-reports:
+    name: Unused code reports
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-node-cache
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install cargo-machete
+        id: install-machete
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          export CARGO_HOME="$RUNNER_TEMP/unused-report-cargo"
+          bash scripts/install-prebuilt-rust-tool.sh cargo-machete
+          printf 'CARGO_HOME=%s\n' "$CARGO_HOME" >> "$GITHUB_ENV"
+          printf '%s\n' "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/unused-code-reports"
+      - name: Report unused TypeScript code
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run --silent unused:report | tee "$RUNNER_TEMP/unused-code-reports/knip.txt"
+      - name: Report unused Rust dependencies
+        if: ${{ !cancelled() && steps.install-machete.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/report-rust-unused-deps.mjs | tee "$RUNNER_TEMP/unused-code-reports/cargo-machete.txt"
+      - name: Upload unused code reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unused-code-reports
+          path: ${{ runner.temp }}/unused-code-reports/
+          retention-days: 7
+
   # ===========================================================================
   # Stage: test (after validate)
   # ===========================================================================
