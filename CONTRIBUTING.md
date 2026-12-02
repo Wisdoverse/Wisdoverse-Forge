@@ -91,6 +91,8 @@ Run the union of the checks for every area you touched.
 
 If a change spans multiple areas, run the combined matrix before pushing.
 
+For npm dependency updates, run `npm audit --audit-level=high` from the repository root with access to the configured registry. The required Dependency Audit check fails on high or critical findings or if npm cannot complete the audit. Lower-severity findings remain visible in the report.
+
 ### Deletion PRs
 
 A PR that deletes code must show it broke nothing. In practice that means:
@@ -140,10 +142,9 @@ Commit that file with the fix, so that later runs replay the failing input first
 
 ### Fix ledger
 
-The fix ledger (`tests/property/fix-ledger.json`) lists every past bug-fix commit
-and the kind of mistake it was (its class, such as `tenant-authz` or
-`state-machine`). It exists so one property test per class can later replace many
-one-off example tests.
+The fix ledger (`tests/property/fix-ledger.json`) classifies commits selected by
+the subject rule below and by review. It shows which recorded behavioural fixes
+have a verified property and where the evidence is still missing.
 
 The ledger automatically includes a commit when its subject line contains a word starting with
 `fix` (such as `fix`, `fixes` or `fixture`) or contains `bug` anywhere (such as
@@ -187,8 +188,11 @@ To add rows for newer fixes, update the ledger in one change:
    or `.todo`).
 5. Run `npm run fix-ledger:check` until it prints `fix-ledger: ok`.
 
-Review expectation (not checked by any tool): a behavioural fix PR shows that its
-new test fails with the fix reverted.
+For a new behavioural fix, state the property in the PR and add a runnable test
+that exercises it. Run the same test with the fix reverted and with the fix
+applied. Record the command and both results in the PR, including the failing
+assertion or counterexample. Say which cases the property covers and leave the
+ledger mapping empty when that evidence does not cover the recorded defect.
 
 ## Regenerate TypeScript Platform Bindings
 

@@ -1,9 +1,17 @@
 {
-  "cutoff": "e5d2d1af8f1d04e95121c8c9fc875dc189262c85",
+  "cutoff": "4eda78f1479c161de844934339df00e7dfa88457",
   "curated": [
     {
       "sha": "5095c75612a02d91d04c17d5806f4e9008a4dff9",
       "reason": "#842 made verdict and task updates atomic after #795 identified split writes."
+    },
+    {
+      "sha": "7b046a6ed9f1da0971858ba83b7fa34bbbcd9cb9",
+      "reason": "#1431 corrected whoami to call the registered /api/v1/me route and display its response fields."
+    },
+    {
+      "sha": "d805ebb1763198295f46017058e41755a7ee2ed4",
+      "reason": "#1423 stopped serializing the team-invite token hash and the Stripe price and invoice IDs on database entities."
     }
   ],
   "classes": {
@@ -19,6 +27,40 @@
     "other-behavioural": "Behavioural fix that fits none of the other classes."
   },
   "fixes": {
+    "4eda78f1479c161de844934339df00e7dfa88457": {
+      "class": null,
+      "property": null,
+      "reason": "test-only"
+    },
+    "690b0e38bd5fbc064c356fc10c60809320ac4654": {
+      "class": "error-classification",
+      "property": null
+    },
+    "7b046a6ed9f1da0971858ba83b7fa34bbbcd9cb9": {
+      "class": "contract-drift",
+      "property": null
+    },
+    "99bff94ca54d2960ac28beb72453ac2b456df8d0": {
+      "class": "concurrency-timing",
+      "property": "prop_concurrency_timing_latest_org_wins"
+    },
+    "d805ebb1763198295f46017058e41755a7ee2ed4": {
+      "class": "contract-drift",
+      "property": null
+    },
+    "f14b3f821689402948ee608ef161c5063880a042": {
+      "class": "parsing-bounds",
+      "property": "prop_parsing_bounds_replay_window_matches_wide_arithmetic"
+    },
+    "9b2478169df2a6547c085a7c407edf6b34caf5d1": {
+      "class": null,
+      "property": null,
+      "reason": "test-only"
+    },
+    "6f3c05e67cc7221c4d961f94062190621a8d463d": {
+      "class": "tenant-authz",
+      "property": null
+    },
     "e5d2d1af8f1d04e95121c8c9fc875dc189262c85": {
       "class": "state-machine",
       "property": null
