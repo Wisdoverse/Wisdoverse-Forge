@@ -33,10 +33,11 @@ impl LicenseService {
         self.repo.get_by_id(scope, id).await
     }
 
-    /// Validate a license key — check if it exists and is active.
-    pub(crate) async fn validate(&self, license_key: &str) -> AppResult<LicenseValidation> {
+    /// Validate a license key of the caller's organization; another
+    /// organization's key is reported exactly like an unknown key.
+    pub(crate) async fn validate(&self, scope: &TenantScope, license_key: &str) -> AppResult<LicenseValidation> {
         let license_key = LicenseKey::parse(license_key)?;
-        match self.repo.find_by_key(license_key.value()).await? {
+        match self.repo.find_by_key(scope, license_key.value()).await? {
             Some(license) => {
                 let valid = LicenseValidityPolicy::is_valid(license.is_active, license.valid_until, chrono::Utc::now());
                 Ok(LicenseValidation::known(

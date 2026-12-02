@@ -43,12 +43,16 @@ impl LicenseRepository {
         .ok_or_else(|| LicenseRepositoryPolicy::license_not_found(id))
     }
 
-    /// Find a license by key (cross-org for validation).
-    pub async fn find_by_key(&self, license_key: &str) -> AppResult<Option<License>> {
-        let license = sqlx::query_as::<_, License>(r#"SELECT * FROM licenses WHERE license_key = $1"#)
-            .bind(license_key)
-            .fetch_optional(&self.pool)
-            .await?;
+    /// Find a license by key within the caller's organization.
+    pub async fn find_by_key(&self, scope: &TenantScope, license_key: &str) -> AppResult<Option<License>> {
+        let license = sqlx::query_as::<_, License>(
+            r#"SELECT * FROM licenses
+               WHERE license_key = $1 AND organization_id = $2"#,
+        )
+        .bind(license_key)
+        .bind(scope.org_id().as_uuid())
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(license)
     }
 

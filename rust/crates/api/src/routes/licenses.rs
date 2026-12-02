@@ -1,7 +1,7 @@
 //! License endpoints (nested under `/api/v1`).
 //!
 //! - `GET  /licenses`          — list org licenses
-//! - `POST /licenses/validate` — validate a license key
+//! - `POST /licenses/validate` — validate a license key of the caller's org
 //! - `POST /licenses/activate` — activate license
 //! - `GET  /licenses/{id}`     — get license details
 
@@ -38,11 +38,11 @@ async fn list_licenses(State(state): State<AppState>, auth: AuthUser) -> AppResu
 /// `POST /licenses/validate` — validate a license key.
 async fn validate_license(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Json(req): Json<LicenseKeyRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     let service = make_service(&state);
-    let result = service.validate(&req.license_key).await?;
+    let result = service.validate(&auth.scope, &req.license_key).await?;
     Ok(Json(license_data_response(result)))
 }
 
