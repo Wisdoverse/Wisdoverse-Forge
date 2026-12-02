@@ -289,7 +289,7 @@
     },
     "029657e9c0c9cc82ae8acc5e2a05d7edc5c4ddb4": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_flat_event_projection_is_independent_of_nested_decoys"
     },
     "4b4ab1927c35cae1fbfca815bff7905580cb8e5e": {
       "class": "contract-drift",

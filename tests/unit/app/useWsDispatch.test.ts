@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
+import type { ServerMessage } from '@shared/types'
 import { useAdminStore } from '@app/entities/admin'
 import { useChatStore } from '@app/features/chat/model/chat.store'
 import { useBoardStore } from '@app/entities/navigation/model/board.store'
@@ -1373,6 +1374,112 @@ describe('golden ws-protocol fixtures', () => {
     expect(outcome).toBe('handled')
     expect(effect, `no FIXTURE_EFFECTS entry for ${type}`).toBeDefined()
     await effect?.check()
+  })
+
+  it('prop_contract_drift_flat_event_projection_is_independent_of_nested_decoys', () => {
+    const fixture = readFixture('event.json') as Extract<ServerMessage, { type: 'event' }>
+    const { tool, ...eventData } = fixture.eventData
+    const dispatchedAt = Date.parse('2026-04-04T00:00:00Z')
+    vi.useFakeTimers()
+    vi.setSystemTime(dispatchedAt)
+
+    const categories = [
+      ['pre_tool_use', ['Starting a work step', 'Updating project files'], null],
+      [
+        'permission_request',
+        ['Decision needed', 'Decision needed'],
+        'Open the details before allowing the agent to continue.',
+      ],
+      [
+        'permission_prompt',
+        ['Decision needed', 'Decision needed'],
+        'Open the details before allowing the agent to continue.',
+      ],
+      [
+        'blocked',
+        ['Needs help', 'Needs help'],
+        'Open the request to see what the agent needs before it can continue.',
+      ],
+      ['text_stream', null, null],
+      ['token_update', null, null],
+    ] as const
+
+    const options = [{}, { tool }, { cliTool: 'codex' }, { tool, cliTool: 'codex' }]
+    for (const [eventType, feedTitles, reason] of categories) {
+      for (const legacyType of [undefined, 'permission_request', 'token_update']) {
+        for (const fields of options) {
+          useFeedStore.getState().reset()
+          const nestedType = legacyType ?? 'blocked'
+          const decoyType = nestedType === eventType ? 'pre_tool_use' : nestedType
+          const legacy = {
+            type: decoyType,
+            agentName: 'Legacy actor',
+            cliTool: 'gemini',
+            tool: 'Bash',
+            timestamp: 1,
+          }
+          const frame = {
+            ...fixture,
+            eventType,
+            eventData: { ...eventData, type: decoyType, ...fields },
+            ...(legacyType === undefined ? {} : { payload: legacy }),
+          }
+          const context = `${eventType}, legacy ${legacyType}, ${JSON.stringify(fields)}`
+          expect(dispatchWsMessage(frame), context).toBe('handled')
+          const { feedItems, attentionItems } = useFeedStore.getState()
+          const agentName = fields.cliTool ?? 'The agent'
+          expect(feedItems, context).toEqual(
+            feedTitles
+              ? [
+                  expect.objectContaining({
+                    type: eventType,
+                    agentName,
+                    taskTitle: fields.tool ? feedTitles[1] : feedTitles[0],
+                    timestamp: fixture.eventData.timestamp,
+                  }),
+                ]
+              : []
+          )
+          expect(attentionItems, context).toEqual(
+            reason
+              ? [
+                  expect.objectContaining({
+                    agentName,
+                    taskTitle: fields.tool ?? 'Task',
+                    reason,
+                    timestamp: dispatchedAt,
+                  }),
+                ]
+              : []
+          )
+        }
+      }
+    }
+
+    // A legacy payload cannot supply missing required properties of the outer frame.
+    const valid = { ...fixture, eventType: 'blocked', payload: { ...fixture, type: 'blocked' } }
+    useFeedStore.getState().reset()
+    expect(dispatchWsMessage(valid)).toBe('handled')
+    const feedBefore = useFeedStore.getState()
+    const boardBefore = useBoardStore.getState()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      for (const field of ['type', 'eventType', 'eventData', 'agentId', 'orgId'] as const) {
+        const { [field]: omitted, ...missing } = valid
+        expect(omitted).toBeDefined()
+        const badValues = field === 'eventData' ? [null, [], 'invalid'] : [null, [], 1]
+        for (const invalid of [
+          missing,
+          ...badValues.map((value) => ({ ...valid, [field]: value })),
+        ]) {
+          expect(dispatchWsMessage(invalid), field).toBe('unknown')
+          expect(useFeedStore.getState(), field).toBe(feedBefore)
+          expect(useBoardStore.getState(), field).toBe(boardBefore)
+        }
+      }
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('coalesces a burst during a pending read and cancels work when the matching CLI chat closes', async () => {
