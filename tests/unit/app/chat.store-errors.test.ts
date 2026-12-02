@@ -153,6 +153,8 @@ describe('chatErrorMessage', () => {
   })
 })
 
+const clearOutcomes = ['success', 'failure', 'throw'] as const
+
 describe('useChatStore beginner errors', () => {
   beforeEach(() => {
     useChatStore.getState().reset()
@@ -191,8 +193,10 @@ describe('useChatStore beginner errors', () => {
   })
 
   test('turns clear chat failures into access guidance', async () => {
+    agentApiMock.fetchMessages.mockResolvedValue({ ok: true, messages: [] })
     agentApiMock.deleteMessages.mockRejectedValue(new Error('HTTP 403'))
 
+    await useChatStore.getState().loadMessages('agent-1')
     await useChatStore.getState().clearMessages('agent-1')
 
     expect(useChatStore.getState().error).toBe(
@@ -275,4 +279,206 @@ describe('useChatStore beginner errors', () => {
       })
     }
   )
+
+  test.each(clearOutcomes)('prop_concurrency_timing_clear_stays_in_chat', async (outcome) => {
+    const actions = useChatStore.getState()
+    for (const destination of ['loaded', 'loading', 'reset', 'return'] as const) {
+      actions.reset()
+      const deletion = Promise.withResolvers<{ ok: boolean; error?: string }>()
+      const nextHistory = Promise.withResolvers<{
+        ok: boolean
+        messages: { id: string }[]
+      }>()
+      agentApiMock.deleteMessages.mockReturnValueOnce(deletion.promise)
+      agentApiMock.fetchMessages.mockResolvedValueOnce({ ok: true, messages: [{ id: 'old-a' }] })
+      await actions.loadMessages('a')
+      const clear = actions.clearMessages('a')
+
+      actions.reset()
+      let nextLoad: Promise<void> | undefined
+      if (destination === 'return') {
+        agentApiMock.fetchMessages.mockResolvedValueOnce({ ok: true, messages: [{ id: 'b' }] })
+        await actions.loadMessages('b')
+        actions.reset()
+      }
+      const nextAgent = destination === 'return' ? 'a' : 'b'
+      if (destination !== 'reset') {
+        agentApiMock.fetchMessages.mockReturnValueOnce(nextHistory.promise)
+        nextLoad = actions.loadMessages(nextAgent)
+        if (destination === 'loaded') {
+          nextHistory.resolve({ ok: true, messages: [{ id: `current-${nextAgent}` }] })
+          await nextLoad
+        }
+      }
+      agentApiMock.fetchMessages.mockResolvedValue({ ok: true, messages: [{ id: 'current-a' }] })
+      const readsBeforeCompletion = agentApiMock.fetchMessages.mock.calls.length
+      if (outcome === 'throw') deletion.reject(new Error('HTTP 403'))
+      else deletion.resolve({ ok: outcome === 'success', error: 'HTTP 403' })
+      await clear
+
+      if (destination === 'return') {
+        nextHistory.resolve({ ok: true, messages: [{ id: 'current-a' }] })
+        await nextLoad
+      }
+      expect(agentApiMock.fetchMessages).toHaveBeenCalledTimes(
+        readsBeforeCompletion + Number(destination === 'return')
+      )
+      expect(useChatStore.getState().error).toBeNull()
+      expect(useChatStore.getState().messagesLoading).toBe(destination === 'loading')
+      expect(useChatStore.getState().messages.map((row) => row.id)).toEqual(
+        destination === 'loaded' || destination === 'return' ? [`current-${nextAgent}`] : []
+      )
+      if (destination === 'loading') {
+        nextHistory.resolve({ ok: true, messages: [{ id: 'current-b' }] })
+        await nextLoad
+        expect(useChatStore.getState().messages.map((row) => row.id)).toEqual(['current-b'])
+      }
+    }
+  })
+
+  test('prop_concurrency_timing_clear_preserves_live_rows_and_rejects_old_reads', async () => {
+    const actions = useChatStore.getState()
+    const deletion = Promise.withResolvers<{ ok: boolean }>()
+    const olderHistory = Promise.withResolvers<{ ok: boolean; messages: { id: string }[] }>()
+    const freshHistory = Promise.withResolvers<{ ok: boolean; messages: { id: string }[] }>()
+    const revalidating = Promise.withResolvers<void>()
+    agentApiMock.fetchMessages
+      .mockResolvedValueOnce({ ok: true, messages: [{ id: 'old' }] })
+      .mockReturnValueOnce(olderHistory.promise)
+      .mockImplementationOnce(() => {
+        revalidating.resolve()
+        return freshHistory.promise
+      })
+    agentApiMock.deleteMessages.mockReturnValueOnce(deletion.promise)
+    await actions.loadMessages('a')
+    const oldRead = actions.loadMessages('a')
+    const clear = actions.clearMessages('a')
+    const reloaded = actions.loadMessages('a')
+    expect(agentApiMock.fetchMessages).toHaveBeenCalledTimes(2)
+    actions.onUserMessage({ id: 'sent', agentId: 'a', content: 'new prompt' })
+    actions.onMessageStart({ id: 'reply', agentId: 'a' })
+    actions.onDelta('reply', 'partial')
+    deletion.resolve({ ok: true })
+    await revalidating.promise
+    expect(agentApiMock.fetchMessages).toHaveBeenCalledTimes(3)
+    expect(useChatStore.getState().messages.map((row) => row.id)).toEqual(['sent', 'reply'])
+    expect(useChatStore.getState().streamingMessageId).toBe('reply')
+
+    olderHistory.resolve({ ok: true, messages: [{ id: 'deleted-old' }] })
+    await oldRead
+    actions.onDelta('reply', ' reply')
+    freshHistory.resolve({ ok: true, messages: [{ id: 'server-new' }, { id: 'reply' }] })
+    await Promise.all([clear, reloaded])
+
+    expect(useChatStore.getState().messages.map((row) => row.id)).toEqual(['sent', 'reply'])
+    expect(useChatStore.getState().messages.find((row) => row.id === 'reply')?.content).toBe(
+      'partial reply'
+    )
+    expect(useChatStore.getState()).toMatchObject({
+      streaming: true,
+      streamingMessageId: 'reply',
+      messagesLoading: false,
+      error: null,
+    })
+  })
+
+  test('a post-clear history read cannot replace the next Agent transcript', async () => {
+    const actions = useChatStore.getState()
+    const deletion = Promise.withResolvers<{ ok: boolean }>()
+    const fresh = Promise.withResolvers<{ ok: boolean; messages: { id: string }[] }>()
+    const revalidating = Promise.withResolvers<void>()
+    agentApiMock.fetchMessages
+      .mockResolvedValueOnce({ ok: true, messages: [{ id: 'old-a' }] })
+      .mockResolvedValueOnce({ ok: true, messages: [{ id: 'first-b' }] })
+      .mockImplementationOnce(() => {
+        revalidating.resolve()
+        return fresh.promise
+      })
+      .mockResolvedValueOnce({ ok: true, messages: [{ id: 'current-b' }] })
+    agentApiMock.deleteMessages.mockReturnValueOnce(deletion.promise)
+    await actions.loadMessages('a')
+    const clear = actions.clearMessages('a')
+    await actions.loadMessages('b')
+    const readingA = actions.loadMessages('a')
+    expect(agentApiMock.fetchMessages).toHaveBeenCalledTimes(2)
+    deletion.resolve({ ok: true })
+    await revalidating.promise
+    expect(agentApiMock.fetchMessages).toHaveBeenLastCalledWith('a', { limit: 50 })
+
+    await actions.loadMessages('b')
+    actions.onMessageStart({ id: 'b-live', agentId: 'b' })
+    actions.onDelta('b-live', 'new B reply')
+    fresh.resolve({ ok: true, messages: [{ id: 'reconciled-a' }] })
+    await Promise.all([readingA, clear])
+
+    expect(useChatStore.getState().messages.map((row) => row.id)).toEqual(['current-b', 'b-live'])
+    expect(useChatStore.getState()).toMatchObject({
+      agentId: 'b',
+      streaming: true,
+      streamingMessageId: 'b-live',
+      messagesLoading: false,
+      error: null,
+    })
+  })
+
+  test('one DELETE settles concurrent clears and invalidates a read that began first', async () => {
+    const actions = useChatStore.getState()
+    const deletion = Promise.withResolvers<{ ok: boolean }>()
+    const earlier = Promise.withResolvers<{ ok: boolean; messages: { id: string }[] }>()
+    agentApiMock.fetchMessages.mockReturnValueOnce(earlier.promise)
+    agentApiMock.deleteMessages.mockReturnValue(deletion.promise)
+
+    const oldRead = actions.loadMessages('a')
+    const first = actions.clearMessages('a')
+    const second = actions.clearMessages('a')
+    earlier.resolve({ ok: true, messages: [{ id: 'deleted-old' }] })
+    await Promise.resolve()
+    expect(agentApiMock.deleteMessages).toHaveBeenCalledTimes(1)
+    expect(useChatStore.getState().messages).toEqual([])
+
+    deletion.resolve({ ok: true })
+    await Promise.all([first, second, oldRead])
+    expect(useChatStore.getState()).toMatchObject({
+      messages: [],
+      messagesLoading: false,
+      error: null,
+    })
+  })
+
+  test('ordinary history loads publish persisted rows when a local message arrives', async () => {
+    const actions = useChatStore.getState()
+    const history = Promise.withResolvers<{ ok: boolean; messages: { id: string }[] }>()
+    const messages = Array.from({ length: 50 }, (_, index) => ({ id: `persisted-${index}` }))
+    agentApiMock.fetchMessages.mockReturnValueOnce(history.promise)
+    const loading = actions.loadMessages('a')
+    actions.onUserMessage({ id: 'local', agentId: 'a', content: 'recent prompt' })
+    expect(useChatStore.getState().messages.map((row) => row.id)).toEqual(['local'])
+
+    history.resolve({ ok: true, messages })
+    await loading
+
+    expect(useChatStore.getState()).toMatchObject({ messages, messagesLoading: false })
+    expect(agentApiMock.deleteMessages).not.toHaveBeenCalled()
+  })
+
+  test('current clear succeeds without another read and a returned error keeps its transcript', async () => {
+    const actions = useChatStore.getState()
+    agentApiMock.fetchMessages.mockResolvedValueOnce({ ok: true, messages: [{ id: 'old' }] })
+    agentApiMock.deleteMessages
+      .mockResolvedValueOnce({ ok: false, error: 'HTTP 403' })
+      .mockResolvedValueOnce({ ok: true })
+    await actions.loadMessages('a')
+
+    await actions.clearMessages('a')
+    expect(useChatStore.getState().messages.map((row) => row.id)).toEqual(['old'])
+    expect(useChatStore.getState().error).toContain('give you access to this agent')
+
+    await actions.clearMessages('a')
+    expect(useChatStore.getState()).toMatchObject({
+      messages: [],
+      error: null,
+      messagesLoading: false,
+    })
+    expect(agentApiMock.fetchMessages).toHaveBeenCalledTimes(1)
+  })
 })
