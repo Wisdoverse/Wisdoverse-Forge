@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::str::FromStr;
 use uuid::Uuid;
 
 /// Helper macro to define a newtype UUID wrapper with standard derives and impls.
@@ -180,6 +181,150 @@ impl fmt::Display for AgentStatus {
     }
 }
 
+const TASK_STATUS_VALUES: &str = "backlog, queued, working, blocked, completed, failed, canceled";
+const PARTICIPANT_STATUS_VALUES: &str = "available, busy, offline";
+
+/// Text that is not one of the status values. The match is exact: case and spelling must agree.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StatusParseError {
+    #[error("unknown task status {raw:?} (expected one of {})", TASK_STATUS_VALUES)]
+    UnknownTaskStatus { raw: String },
+    #[error("unknown participant status {raw:?} (expected one of {})", PARTICIPANT_STATUS_VALUES)]
+    UnknownParticipantStatus { raw: String },
+}
+
+/// Status of an orchestration task, stored as text in `orchestration_tasks.status`.
+///
+/// [`TaskStatus::can_move_to`] is the one status-level move table. Guards that also
+/// depend on the blocked reason, the assignment or the version stay with the writer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskStatus {
+    Backlog,
+    Queued,
+    Working,
+    Blocked,
+    Completed,
+    Failed,
+    Canceled,
+}
+
+impl TaskStatus {
+    pub const ALL: [Self; 7] =
+        [Self::Backlog, Self::Queued, Self::Working, Self::Blocked, Self::Completed, Self::Failed, Self::Canceled];
+
+    /// Stable database and API value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Backlog => "backlog",
+            Self::Queued => "queued",
+            Self::Working => "working",
+            Self::Blocked => "blocked",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Canceled => "canceled",
+        }
+    }
+
+    /// Whether a direct status write may move a task from `self` to `next`.
+    ///
+    /// Rows are `self`, columns are `next`. The match has no wildcard arm, so a new
+    /// status does not compile until each of its moves is decided.
+    pub const fn can_move_to(self, next: Self) -> bool {
+        use TaskStatus::{Backlog, Blocked, Canceled, Completed, Failed, Queued, Working};
+        match (self, next) {
+            (Backlog, Backlog | Queued | Canceled) => true,
+            (Backlog, Working | Blocked | Completed | Failed) => false,
+            (Queued, Backlog | Queued | Working | Blocked | Canceled) => true,
+            (Queued, Completed | Failed) => false,
+            (Working, Blocked | Completed | Failed) => true,
+            (Working, Backlog | Queued | Working | Canceled) => false,
+            (Blocked, Backlog | Queued | Working | Blocked | Completed | Canceled) => true,
+            (Blocked, Failed) => false,
+            (Completed, Backlog | Queued | Working | Blocked | Completed | Failed | Canceled) => false,
+            // Retry reopens failed and canceled tasks under the same id.
+            (Failed, Backlog | Blocked) => true,
+            (Failed, Queued | Working | Completed | Failed | Canceled) => false,
+            (Canceled, Backlog | Blocked | Canceled) => true,
+            (Canceled, Queued | Working | Completed | Failed) => false,
+        }
+    }
+
+    /// True only for `Completed`: no move leaves it, not even a move to itself.
+    pub const fn is_absorbing(self) -> bool {
+        match self {
+            Self::Completed => true,
+            Self::Backlog | Self::Queued | Self::Working | Self::Blocked | Self::Failed | Self::Canceled => false,
+        }
+    }
+
+    /// True for `Completed`, `Failed` and `Canceled` (the API calls them terminal): work on the task has stopped.
+    pub const fn is_closed(self) -> bool {
+        match self {
+            Self::Completed | Self::Failed | Self::Canceled => true,
+            Self::Backlog | Self::Queued | Self::Working | Self::Blocked => false,
+        }
+    }
+}
+
+impl fmt::Display for TaskStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for TaskStatus {
+    type Err = StatusParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == s)
+            .ok_or_else(|| StatusParseError::UnknownTaskStatus { raw: s.to_string() })
+    }
+}
+
+/// Status of an orchestration participant, stored as text in `participants.status`.
+///
+/// It has no move table: the status follows task ownership and liveness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ParticipantStatus {
+    Available,
+    Busy,
+    Offline,
+}
+
+impl ParticipantStatus {
+    pub const ALL: [Self; 3] = [Self::Available, Self::Busy, Self::Offline];
+
+    /// Stable database and API value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Busy => "busy",
+            Self::Offline => "offline",
+        }
+    }
+}
+
+impl fmt::Display for ParticipantStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ParticipantStatus {
+    type Err = StatusParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == s)
+            .ok_or_else(|| StatusParseError::UnknownParticipantStatus { raw: s.to_string() })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,5 +373,106 @@ mod tests {
         assert_eq!(json, "\"working\"");
         let deserialized: AgentStatus = serde_json::from_str(&json).unwrap();
         assert_eq!(deserialized, AgentStatus::Working);
+    }
+
+    // These lists copy VALID_TASK_STATUSES and VALID_PARTICIPANT_STATUSES in
+    // rust/crates/api/src/domain/orchestration.rs, which the next #1322 PR replaces with these types.
+    const API_TASK_STATUSES: [&str; 7] = ["backlog", "queued", "working", "blocked", "completed", "failed", "canceled"];
+    const API_PARTICIPANT_STATUSES: [&str; 3] = ["available", "busy", "offline"];
+
+    #[test]
+    fn status_values_equal_the_api_lists() {
+        assert_eq!(TaskStatus::ALL.map(TaskStatus::as_str), API_TASK_STATUSES);
+        assert_eq!(ParticipantStatus::ALL.map(ParticipantStatus::as_str), API_PARTICIPANT_STATUSES);
+        assert_eq!(TASK_STATUS_VALUES, API_TASK_STATUSES.join(", "));
+        assert_eq!(PARTICIPANT_STATUS_VALUES, API_PARTICIPANT_STATUSES.join(", "));
+    }
+
+    #[test]
+    fn task_status_round_trips_through_text_and_json() {
+        for status in TaskStatus::ALL {
+            assert_eq!(status.as_str().parse::<TaskStatus>(), Ok(status));
+            assert_eq!(status.to_string(), status.as_str());
+            let json = serde_json::to_string(&status).unwrap();
+            assert_eq!(json, format!("\"{}\"", status.as_str()));
+            assert_eq!(serde_json::from_str::<TaskStatus>(&json).unwrap(), status);
+        }
+    }
+
+    #[test]
+    fn participant_status_round_trips_through_text_and_json() {
+        for status in ParticipantStatus::ALL {
+            assert_eq!(status.as_str().parse::<ParticipantStatus>(), Ok(status));
+            assert_eq!(status.to_string(), status.as_str());
+            let json = serde_json::to_string(&status).unwrap();
+            assert_eq!(json, format!("\"{}\"", status.as_str()));
+            assert_eq!(serde_json::from_str::<ParticipantStatus>(&json).unwrap(), status);
+        }
+    }
+
+    #[test]
+    fn unknown_status_text_is_rejected() {
+        for raw in ["pending", "cancelled", "Working", "BACKLOG", " queued", ""] {
+            let err = raw.parse::<TaskStatus>().unwrap_err();
+            assert_eq!(err, StatusParseError::UnknownTaskStatus { raw: raw.to_string() });
+            assert!(err.to_string().contains(TASK_STATUS_VALUES), "{err}");
+            assert!(serde_json::from_str::<TaskStatus>(&format!("\"{raw}\"")).is_err(), "{raw:?}");
+        }
+        for raw in ["online", "idle", "Available", ""] {
+            let err = raw.parse::<ParticipantStatus>().unwrap_err();
+            assert_eq!(err, StatusParseError::UnknownParticipantStatus { raw: raw.to_string() });
+            assert!(err.to_string().contains(PARTICIPANT_STATUS_VALUES), "{err}");
+            assert!(serde_json::from_str::<ParticipantStatus>(&format!("\"{raw}\"")).is_err(), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn task_status_move_table_matches_expected_matrix() {
+        // Rows are the current status and columns the next status, both in `TaskStatus::ALL` order:
+        // backlog, queued, working, blocked, completed, failed, canceled.
+        // Sized from `ALL`, so a new status fails to compile here until the matrix covers it.
+        const N: usize = TaskStatus::ALL.len();
+        const EXPECTED: [[bool; N]; N] = [
+            [true, true, false, false, false, false, true],    // backlog
+            [true, true, true, true, false, false, true],      // queued
+            [false, false, false, true, true, true, false],    // working
+            [true, true, true, true, true, false, true],       // blocked
+            [false, false, false, false, false, false, false], // completed
+            [true, false, false, true, false, false, false],   // failed
+            [true, false, false, true, false, false, true],    // canceled
+        ];
+        for (from, row) in TaskStatus::ALL.into_iter().zip(EXPECTED) {
+            for (next, allowed) in TaskStatus::ALL.into_iter().zip(row) {
+                assert_eq!(from.can_move_to(next), allowed, "{from} -> {next}");
+            }
+        }
+    }
+
+    #[test]
+    fn completed_is_reachable_from_every_task_status() {
+        for start in TaskStatus::ALL {
+            let mut reached = vec![start];
+            let mut index = 0;
+            while let Some(&current) = reached.get(index) {
+                for next in TaskStatus::ALL {
+                    if current.can_move_to(next) && !reached.contains(&next) {
+                        reached.push(next);
+                    }
+                }
+                index += 1;
+            }
+            assert!(reached.contains(&TaskStatus::Completed), "{start} cannot reach completed");
+        }
+    }
+
+    #[test]
+    fn absorbing_and_closed_predicates_match_the_table() {
+        let moves_from =
+            |from: TaskStatus| TaskStatus::ALL.into_iter().filter(|&next| from.can_move_to(next)).collect::<Vec<_>>();
+        for status in TaskStatus::ALL {
+            assert_eq!(status.is_absorbing(), moves_from(status).is_empty(), "{status}");
+            let closed = matches!(status, TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Canceled);
+            assert_eq!(status.is_closed(), closed, "{status}");
+        }
     }
 }
