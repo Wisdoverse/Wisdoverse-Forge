@@ -7,6 +7,3 @@ rust/crates/db/Cargo.toml	agentforge-db	tokio
 rust/crates/infra/Cargo.toml	agentforge-infra	serde
 rust/crates/infra/Cargo.toml	agentforge-infra	thiserror
 rust/crates/orchestrator/Cargo.toml	agentforge-orchestrator	futures-util
-rust/crates/platform/Cargo.toml	agentforge-platform	prost
-rust/crates/platform/Cargo.toml	agentforge-platform	tonic-prost
-rust/crates/platform/Cargo.toml	agentforge-platform	tonic-prost-build

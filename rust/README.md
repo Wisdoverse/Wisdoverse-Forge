@@ -152,5 +152,5 @@ A successful scan reports additions and removals with exit code 0.
 A tool error or an incomplete scan returns exit code 2.
 
 Review each finding before changing a dependency.
-Generated code and build scripts can account for findings such as `prost` and `tonic-prost-build`.
+Check generated code, build scripts and feature-specific targets for uses the scanner may miss.
 Use `node scripts/report-rust-unused-deps.mjs --snapshot` to print the current rows when validating a baseline change.

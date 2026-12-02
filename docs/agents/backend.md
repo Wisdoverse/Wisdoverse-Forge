@@ -27,13 +27,13 @@ the compatible revision. For a Git dependency, pin the previous revision in
 your manifest.
 
 ```toml
-agentforge-platform = { git = "https://github.com/Wisdoverse/Wisdoverse-Forge", rev = "acd5a5a1e8864082f60e6e724bc25f65f413e3d7" }
+agentforge-platform = { git = "https://github.com/Wisdoverse/Wisdoverse-Forge", rev = "c698c7774b8467929d0c16a5288803f7fe47f00e" }
 ```
 
 For a path dependency, create a separate checkout from a Forge clone.
 
 ```sh
-git worktree add --detach /path/to/forge-platform-compat acd5a5a1e8864082f60e6e724bc25f65f413e3d7
+git worktree add --detach /path/to/forge-platform-compat c698c7774b8467929d0c16a5288803f7fe47f00e
 ```
 
 Set your dependency path to that checkout's `rust/crates/platform` directory.
