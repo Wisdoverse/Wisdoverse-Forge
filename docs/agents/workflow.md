@@ -27,6 +27,7 @@ Choose checks from the changed behavior and its dependencies.
   `npm run proto:check` with `protoc` 3.21.12; use the same version locally.
 - Use `npm run test:unit` or `npm run test:integration` for the relevant Vitest project.
 - Use `npm run test:e2e` for browser journeys affected by the change.
+- Run the protocol and metrics CLI fixtures with `node --test scripts/__tests__/contract-gate-cli.test.mjs`.
 - Report each check's actual result.
 - Identify checks blocked by the environment.
 

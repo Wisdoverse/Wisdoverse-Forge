@@ -49,20 +49,25 @@ export default defineConfig({
   build: {
     target: 'esnext',
     sourcemap: process.env.VITE_SOURCEMAP === 'true',
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (!id.includes('/node_modules/')) return undefined
-          if (id.includes('/node_modules/react/') || id.includes('/node_modules/react-dom/')) {
-            return 'vendor-react'
-          }
-          if (id.includes('/node_modules/three/')) {
-            return 'vendor-three'
-          }
-          if (id.includes('/node_modules/@xterm/')) {
-            return 'vendor-xterm'
-          }
-          return undefined
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-react', test: /node_modules[\\/](?:react|react-dom)[\\/]/ },
+            // Combine modules already reachable from the entry into fewer requests.
+            {
+              name: 'initial-icons',
+              tags: ['$initial'],
+              test: /node_modules[\\/]lucide-react[\\/]/,
+              includeDependenciesRecursively: false,
+            },
+            {
+              name: 'initial-shared',
+              tags: ['$initial'],
+              test: /src[\\/]app[\\/]shared[\\/](?:api[\\/]|lib[\\/]|model[\\/]|ui[\\/])/,
+              includeDependenciesRecursively: false,
+            },
+          ],
         },
       },
     },

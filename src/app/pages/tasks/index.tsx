@@ -1,7 +1,6 @@
-import { Suspense, useEffect, useRef } from 'react'
+import { lazy, Suspense, useEffect, useRef } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { BoardView } from '@app/features/board'
-import { ListView } from '@app/features/list'
 import { MaintenanceIntake } from '@app/features/maintenance'
 import { useBoardStore } from '@app/entities/navigation'
 import { useRealtimeDelivery } from '@app/shared/model/websocket.context'
@@ -9,6 +8,10 @@ import { orchestrationApi } from '@app/shared/api/orchestration'
 // Lazy components — the widgets/views barrel owns the lazy() wrappers so both
 // stay separate dynamic chunks behind the Suspense boundaries below.
 import { TimelineView, Workshop3DView } from '@app/widgets/views'
+
+const ListView = lazy(() =>
+  import('@app/features/list').then((module) => ({ default: module.ListView }))
+)
 
 export function TaskViewLoadingFallback({ viewName }: { viewName: string }) {
   return (
@@ -71,7 +74,9 @@ function TaskViews() {
   if (viewMode === 'list')
     return (
       <div className="h-full">
-        <ListView />
+        <Suspense fallback={<TaskViewLoadingFallback viewName="List view" />}>
+          <ListView />
+        </Suspense>
       </div>
     )
   if (viewMode === 'timeline')

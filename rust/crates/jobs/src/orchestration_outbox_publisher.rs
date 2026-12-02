@@ -12,10 +12,11 @@ use anyhow::{Context, Result, anyhow};
 use async_nats::{Client, jetstream};
 use chrono::Utc;
 use sqlx::{PgPool, Postgres, Transaction};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const ERROR_BACKOFF: Duration = Duration::from_secs(1);
+static ASSIGNMENT_COMMITTED: Notify = Notify::const_new();
 
 const NEXT_ASSIGNMENT_OUTBOX_SQL: &str = r#"SELECT *
       FROM orchestration_outbox
@@ -261,10 +262,18 @@ impl OrchestrationOutboxPublisher {
                     // each tick. A tick is "busy" if EITHER did work, so a backlog
                     // on one stream does not starve the other and the loop only
                     // idles when both are empty.
+                    // Register before the probes so a commit between the probes
+                    // and the idle wait cannot be missed.
+                    let committed = ASSIGNMENT_COMMITTED.notified();
                     let assignment = self.publish_next().await;
                     let clone = self.publish_next_clone().await;
                     match (&assignment, &clone) {
-                        (Ok(false), Ok(false)) => tokio::time::sleep(IDLE_POLL_INTERVAL).await,
+                        (Ok(false), Ok(false)) => {
+                            tokio::select! {
+                                _ = committed => {}
+                                _ = tokio::time::sleep(IDLE_POLL_INTERVAL) => {}
+                            }
+                        }
                         (Ok(_), Ok(_)) => {}
                         _ => {
                             // Tag each failure with WHICH stream it came from and
@@ -631,6 +640,13 @@ pub async fn insert_assignment_outbox_in_tx(
     .await
     .context("insert orchestration assignment outbox row")?;
 
+    Ok(())
+}
+
+/// Commit the transaction before waking assignment publishers in this process.
+pub async fn commit_assignment_outbox(tx: Transaction<'_, Postgres>) -> Result<(), sqlx::Error> {
+    tx.commit().await?;
+    ASSIGNMENT_COMMITTED.notify_waiters();
     Ok(())
 }
 

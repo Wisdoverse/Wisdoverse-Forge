@@ -6,20 +6,20 @@
 //! 3. Result consumer replay after restart must not reapply task effects.
 //! 4. Committed assignment outbox backlog must drain after publisher restart.
 
-use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::PathBuf;
-use std::time::Duration;
+#[path = "../../../tests/support/nats.rs"]
+mod nats_support;
+
+use std::time::{Duration, Instant};
 
 use agentforge_core::RuntimeKind;
 use agentforge_core::orchestration_protocol::{
     ORCHESTRATION_ASSIGNMENTS_STREAM, SignedEnvelope, TaskAssignment, TaskOutcome, TaskResult, assign_subject,
-    assign_subject_wildcard,
+    assign_subject_kind, assign_subject_wildcard,
 };
-use agentforge_infra::nats::connect_nats;
 use agentforge_jobs::{
     OrchestrationOutboxPublisher, OrchestrationResultConsumerConfig, SqlxHmacSecretLookup, SqlxParticipantLookup,
-    SqlxTaskWriter, TaskWriter, handle_message_with_subject_prefix, insert_assignment_outbox_in_tx, results_filter_for,
+    SqlxTaskWriter, TaskWriter, commit_assignment_outbox, handle_message_with_subject_prefix,
+    insert_assignment_outbox_in_tx, results_filter_for,
 };
 use async_nats::jetstream::consumer::{self, PullConsumer, pull};
 use async_nats::jetstream::{self, stream};
@@ -28,74 +28,6 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 const CONTRACT_HMAC: &str = "durable-delivery-contract-hmac";
-
-async fn try_connect() -> Option<async_nats::Client> {
-    let candidates = nats_candidates();
-    let mut failures = Vec::new();
-    for (label, url) in candidates {
-        match tokio::time::timeout(Duration::from_millis(500), connect_nats(&url)).await {
-            Ok(Ok(client)) => return Some(client),
-            Ok(Err(err)) => failures.push(format!("{label}: {err}")),
-            Err(_) => failures.push(format!("{label}: timeout")),
-        }
-    }
-    if failures.is_empty() {
-        eprintln!("skipping: no NATS connection candidates available");
-    } else {
-        eprintln!("skipping: failed to connect to project NATS ({})", failures.join("; "));
-    }
-    None
-}
-
-fn nats_candidates() -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let docker_env = read_docker_env();
-
-    let mut push = |label: String, url: String| {
-        if seen.insert(url.clone()) {
-            out.push((label, url));
-        }
-    };
-
-    if let Ok(url) = std::env::var("NATS_URL") {
-        push("env:NATS_URL".to_string(), url);
-    }
-    if let Some(url) = docker_env.get("NATS_URL").cloned() {
-        push("docker/.env:NATS_URL".to_string(), url);
-    }
-
-    let port = std::env::var("NATS_PORT")
-        .ok()
-        .or_else(|| docker_env.get("NATS_PORT").cloned())
-        .unwrap_or_else(|| "4222".to_string());
-    if let Some(password) =
-        std::env::var("NATS_BACKEND_PASSWORD").ok().or_else(|| docker_env.get("NATS_BACKEND_PASSWORD").cloned())
-    {
-        push("docker/.env backend user".to_string(), format!("nats://backend:{password}@127.0.0.1:{port}"));
-    }
-
-    push("localhost anonymous".to_string(), format!("nats://127.0.0.1:{port}"));
-    out
-}
-
-fn read_docker_env() -> HashMap<String, String> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docker/.env");
-    let Ok(contents) = fs::read_to_string(path) else {
-        return HashMap::new();
-    };
-    contents
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                return None;
-            }
-            let (key, value) = line.split_once('=')?;
-            Some((key.trim().to_string(), value.trim().to_string()))
-        })
-        .collect()
-}
 
 async fn ensure_assignments_stream(client: async_nats::Client) {
     let js = jetstream::new(client);
@@ -239,10 +171,178 @@ fn signed_result(secret: &str, agent_id: Uuid, result: &TaskResult) -> Vec<u8> {
 }
 
 #[sqlx::test(migrations = "../db/migrations")]
+#[ignore = "latency benchmark; run on an isolated PostgreSQL and JetStream instance"]
+async fn measure_assignment_outbox_latency(pool: PgPool) {
+    use agentforge_infra::nats::connect_nats;
+
+    const WARMUP: usize = 8;
+    const SAMPLES: usize = 100;
+    const SEED: u32 = 0xa550_dc10;
+    let broker = std::env::var("NATS_URL").expect("set NATS_URL to the isolated JetStream instance");
+    let client = tokio::time::timeout(Duration::from_secs(3), connect_nats(&broker))
+        .await
+        .expect("NATS connection timed out")
+        .expect("connect to isolated NATS");
+    ensure_assignments_stream(client.clone()).await;
+    let (org_id, user_id, agent_id) = seed_org_user_agent(&pool).await;
+
+    let stream = jetstream::new(client.clone()).get_stream(ORCHESTRATION_ASSIGNMENTS_STREAM).await.expect("get stream");
+    let mut consumers = Vec::new();
+    for subject in [assign_subject(agent_id), assign_subject_kind(RuntimeKind::Api, agent_id)] {
+        let name = format!("orch-assign-bench-{}", Uuid::now_v7().simple());
+        let consumer = stream
+            .get_or_create_consumer(
+                &name,
+                pull::Config {
+                    durable_name: Some(name.clone()),
+                    filter_subject: subject.clone(),
+                    ack_policy: consumer::AckPolicy::Explicit,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("create assignment benchmark consumer");
+        consumers.push((name, subject, consumer));
+    }
+
+    let publisher = OrchestrationOutboxPublisher::new(pool.clone(), client, false);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let worker = tokio::spawn(publisher.run(shutdown_rx));
+    let mut random = SEED;
+    let mut samples = Vec::with_capacity(SAMPLES);
+    println!("assignment_outbox seed={SEED:#x} warmup={WARMUP} samples={SAMPLES}");
+    println!("sample,phase,offset_ms,enqueue_to_published_us");
+    for i in 0..WARMUP + SAMPLES + 2 {
+        let stale = i == WARMUP + SAMPLES;
+        let fallback = i == WARMUP + SAMPLES + 1;
+        let task_id = Uuid::now_v7();
+        let delivery_id = Uuid::now_v7();
+        let lease = chrono::Utc::now() + chrono::Duration::minutes(15);
+        sqlx::query(
+            r#"INSERT INTO orchestration_tasks
+                   (id, organization_id, title, status, created_by, assigned_agent_id, priority,
+                    attempt, lease_expires_at, last_assignment_id, started_at)
+               VALUES ($1, $2, 'assignment latency', 'working', $3, $4, 'normal', 1, $5, $6, NOW())"#,
+        )
+        .bind(task_id)
+        .bind(org_id)
+        .bind(user_id)
+        .bind(agent_id)
+        .bind(lease)
+        .bind(if stale { Uuid::now_v7() } else { delivery_id })
+        .execute(&pool)
+        .await
+        .expect("seed working task");
+
+        let assignment = TaskAssignment {
+            delivery_id: Some(delivery_id),
+            attempt: Some(1),
+            lease_expires_at: Some(lease),
+            task_id,
+            agent_id,
+            title: "assignment latency".into(),
+            task: "benchmark fixture".into(),
+            message: "benchmark fixture".into(),
+            priority: "normal".into(),
+            context_envelope: None,
+            runtime_kind: Some(RuntimeKind::Api),
+            container_generation_fingerprint: None,
+            image_paths: Vec::new(),
+            trace_context: None,
+        };
+
+        // Spread commits over an idle-poll period without including this delay in the samples.
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let offset_ms = u64::from(random % 500);
+        tokio::time::sleep(Duration::from_millis(offset_ms)).await;
+        let mut tx = pool.begin().await.expect("begin benchmark outbox transaction");
+        let started = Instant::now();
+        insert_assignment_outbox_in_tx(&mut tx, org_id, task_id, &assignment).await.expect("enqueue assignment");
+        if fallback {
+            tx.commit().await.expect("commit assignment without notification");
+        } else {
+            commit_assignment_outbox(tx).await.expect("commit and notify assignment");
+        }
+
+        let elapsed_us = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let marked: bool =
+                    sqlx::query_scalar("SELECT published_at IS NOT NULL FROM orchestration_outbox WHERE id = $1")
+                        .bind(delivery_id)
+                        .fetch_one(&pool)
+                        .await
+                        .expect("read assignment publish marker");
+                if marked {
+                    break started.elapsed().as_micros();
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("publisher did not mark outbox row");
+
+        for (_, subject, consumer) in &consumers {
+            if stale {
+                let info = consumer.get_info().await.expect("inspect broker state after retirement");
+                assert_eq!(info.num_pending, 0, "stale assignment queued on {subject}");
+                assert_eq!(info.num_ack_pending, 0, "stale assignment awaiting ack on {subject}");
+            } else {
+                let message =
+                    next_assignment(consumer, Duration::from_secs(2)).await.expect("assignment missing on broker");
+                let published: TaskAssignment = serde_json::from_slice(&message.payload).expect("decode assignment");
+                assert_eq!(message.subject.as_str(), subject.as_str());
+                assert_eq!(published.delivery_id, Some(delivery_id));
+                assert_eq!(published.task_id, task_id);
+                assert_eq!(published.agent_id, agent_id);
+                message.double_ack().await.expect("broker confirms consumer ack");
+            }
+        }
+
+        let phase = if stale {
+            "retire"
+        } else if fallback {
+            "fallback"
+        } else if i < WARMUP {
+            "warmup"
+        } else {
+            samples.push(elapsed_us);
+            "measured"
+        };
+        println!("{i},{phase},{offset_ms},{elapsed_us}");
+    }
+
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM orchestration_outbox WHERE organization_id = $1 AND published_at IS NULL",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count unpublished benchmark rows");
+    assert_eq!(pending, 0);
+    assert_eq!(samples.len(), SAMPLES);
+    samples.sort_unstable();
+    println!(
+        "assignment_outbox samples={} p50_us={} p95_us={} p99_us={} max_us={} missed=0 retired=1 fallback=1",
+        samples.len(),
+        samples[(samples.len() * 50).div_ceil(100) - 1],
+        samples[(samples.len() * 95).div_ceil(100) - 1],
+        samples[(samples.len() * 99).div_ceil(100) - 1],
+        samples[samples.len() - 1],
+    );
+
+    shutdown_tx.send(true).expect("signal publisher shutdown");
+    tokio::time::timeout(Duration::from_secs(2), worker)
+        .await
+        .expect("publisher shutdown timed out")
+        .expect("publisher panicked");
+    for (name, _, _) in consumers {
+        stream.delete_consumer(&name).await.expect("delete benchmark assignment consumer");
+    }
+}
+
+#[sqlx::test(migrations = "../db/migrations")]
 async fn assignment_outbox_publishes_only_after_commit(pool: PgPool) {
-    let Some(client) = try_connect().await else {
-        return;
-    };
+    let client = nats_support::connect().await;
     ensure_assignments_stream(client.clone()).await;
 
     let (org_id, user_id, agent_id) = seed_org_user_agent(&pool).await;
@@ -328,9 +428,7 @@ async fn assignment_outbox_publishes_only_after_commit(pool: PgPool) {
 
 #[sqlx::test(migrations = "../db/migrations")]
 async fn assignment_outbox_backlog_drains_after_publisher_restart(pool: PgPool) {
-    let Some(client) = try_connect().await else {
-        return;
-    };
+    let client = nats_support::connect().await;
     ensure_assignments_stream(client.clone()).await;
 
     let (org_id, user_id, agent_id) = seed_org_user_agent(&pool).await;
@@ -570,9 +668,7 @@ async fn failed_result_persists_owner_inbox_notification(pool: PgPool) {
 
 #[sqlx::test(migrations = "../db/migrations")]
 async fn result_redelivery_after_consumer_restart_is_idempotent(pool: PgPool) {
-    let Some(client) = try_connect().await else {
-        return;
-    };
+    let client = nats_support::connect().await;
     let consumer_config = result_contract_config();
     ensure_results_stream(client.clone(), &consumer_config).await;
 

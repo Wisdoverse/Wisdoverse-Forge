@@ -119,6 +119,25 @@ For `NOT_RUN`, restore a valid auth state for the exact target origin or fix the
 missing prerequisite. For `FAIL`, use the output's fixed `issue` code to find
 the failed stage. Fix that issue. Run the full 20-context cohort again.
 
+## Navigation request order
+
+For `selectOrg`, only the latest call starts project requests or publishes
+teams, projects, and errors after its asynchronous work. A reset invalidates
+pending `selectOrg` calls. Selecting the same organization starts a new call.
+
+The navigation store property test enumerates all six completion orders for
+three selections in the sequence A, B, A. It checks team results and project
+results separately. It also checks reset and failure cases with controlled
+promises. Run this command from the repository root.
+
+```sh
+npm run test:unit -- tests/unit/app/navigation.store.test.ts -t prop_concurrency_timing_only_latest_org_selection_can_publish_navigation
+```
+
+With four teams in each of two stale results, the fixture reduces project
+requests from nine to one. The current selection supplies the one remaining request.
+The guard discards late results from requests that already started.
+
 ## Local validation (2026-10-10)
 
 This result used source commit `238c172f217f4576c5a572c08603117aee53a5e0`.
@@ -133,3 +152,61 @@ the CPU slowdown to 4x. It disabled the cache and blocked service workers.
 All 20 samples were valid. The run had zero failed attempts. The p75 was
 2,921 ms, below the 3,500 ms limit. This result passes the fixed local profile.
 It does not prove production latency or the all-user crash-free target.
+
+## Route chunk measurement (2026-12-01)
+
+Forge loads the sign-in page, the setup checklist, and the task board with the
+entry script. Other pages load when their routes open. The task form, the
+list view, and the activity feed load on first use.
+
+| JavaScript metric                                          |  Baseline | Route splitting | Change |
+| ---------------------------------------------------------- | --------: | --------------: | -----: |
+| Gzipped entry script                                       | 401,416 B |       186,032 B | −53.7% |
+| Gzipped entry and module preloads                          | 495,386 B |       301,835 B | −39.1% |
+| Gzipped scripts fetched on a cold signed-in `/tasks` visit | 495,386 B |       301,835 B | −39.1% |
+| Script requests on the same visit                          |         5 |              10 |     +5 |
+| All built JavaScript, gzipped                              | 777,254 B |       799,517 B |  +2.9% |
+
+CI limits the gzipped entry to 200,000 B and all JavaScript to 800,600 B.
+The final build measured 186,034 B for the entry and 799,502 B for all JavaScript.
+Run `npm run build:client` before `node scripts/check-bundle-budget.mjs`.
+
+The baseline came from the [main CI artifact](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46686440039)
+at source commit `6f3c05e6`. The candidate used `npm run build:client` with
+Node.js 24.18.0. Byte counts use the bundle gate's Node.js gzip level 9.
+The browser comparison used Chromium 145.0.7632.6 and the same loopback API
+fixtures. Each build used a fresh context with the default board view.
+
+The build groups icons and shared modules already reachable from the entry.
+Three.js and xterm remain in their on-demand feature chunks.
+
+The browser showed the loading message while the Analytics chunk was held.
+The workspace navigation stayed visible. The page opened when the chunk arrived.
+When the Billing chunk failed twice, Forge reloaded once. It then showed
+its recovery controls inside the workspace.
+
+To repeat the byte comparison, build both revisions with the same dependencies.
+Record the script and module preload paths from each `dist/index.html`.
+Open `/tasks` in a fresh browser context with service workers blocked.
+Wait for a successful `GET /api/v1/me` and for the task board to appear.
+Use the network log to list the JavaScript assets the browser fetched.
+Compress each asset once with the parameters above.
+Add the sizes of all fetched JavaScript assets.
+
+### App-shell comparison on one CI runner
+
+Both builds used the documented 20-context profile and the same Rust API,
+PostgreSQL service, browser, and preview origin.
+[CI comparison](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46723731282).
+
+| Build           | Source     | Valid samples | Failures |      p75 |
+| --------------- | ---------- | ------------: | -------: | -------: |
+| Baseline        | `6f3c05e6` |            20 |        0 | 1,204 ms |
+| Route splitting | `ce13132f` |            20 |        0 |   851 ms |
+
+App-shell p75 improved by 29.3%. The result meets the 25% F4 improvement target.
+The tested merge checkout `ce13132f` had the same production build inputs as
+the candidate branch at `a87957e5`.
+
+To repeat the comparison, use the same runner, authentication setup, browser
+version, and network profile for both revisions.

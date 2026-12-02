@@ -64,6 +64,12 @@ export const zh: TranslationKeys = {
   appLanding: {
     opening: '正在打开工作区...',
   },
+  appPage: {
+    opening: '正在打开页面',
+    openingDetail: '首次打开可能需要几秒钟。',
+    openingTaskForm: '正在打开任务表单',
+    openingActivity: '正在打开实时任务更新',
+  },
 
   // =========================================================================
   // 任务人工更新(Updates 页的记录与阻塞标记)

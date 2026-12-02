@@ -9,14 +9,15 @@ export type CloneStatus = 'none' | 'queued' | 'cloning' | 'ready' | 'failed'
  * The latest clone attempt projected for the UI. Matches the Rust `CloneSummary`
  * serializer (`#[serde(rename_all = "camelCase")]`) exactly — keep field names in
  * sync with `rust/crates/api/src/domain/project_clone.rs`. This carries NO secret:
- * `errorMessage` is already redacted server-side and is never a raw token.
+ * `errorMessage` is a fixed server-side summary chosen by `errorClass`, never git
+ * or runtime output.
  */
 export interface CloneSummary {
   /** The attempt's lifecycle status (`queued`/`cloning`/`ready`/`failed`/`cancelled`). */
   status: string
   /** Coarse failure class on a `failed` attempt (`auth`/`not_found`/…); absent otherwise. */
   errorClass?: string | null
-  /** REDACTED, safe-to-display failure reason on a `failed` attempt; absent otherwise. */
+  /** Fixed summary for the failure class on a `failed`/`cancelled` attempt; absent otherwise. */
   errorMessage?: string | null
   /** The default branch git resolved on a successful clone; absent until ready. */
   resolvedBranch?: string | null

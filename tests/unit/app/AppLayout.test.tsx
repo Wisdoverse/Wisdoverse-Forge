@@ -257,14 +257,14 @@ describe('AppLayout', () => {
     expect(screen.queryByRole('dialog', { name: /find what you need/i })).toBeNull()
   })
 
-  test('empty live updates can open the task board', () => {
+  test('empty live updates can open the task board', async () => {
     routerState.path = '/settings'
     const onNavigate = vi.fn()
 
     render(<MemoryRouter onNavigate={onNavigate} />)
 
     fireEvent.click(screen.getByRole('button', { name: /show live task updates/i }))
-    fireEvent.click(screen.getByRole('button', { name: /open task board/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /open task board/i }))
 
     expect(onNavigate).toHaveBeenCalledWith('/tasks')
   })
@@ -382,7 +382,7 @@ describe('AppLayout', () => {
     fireEvent.click(screen.getByText('Tell an agent the result you want and how to check it.'))
 
     await waitFor(() => expect(mockGetParticipants).toHaveBeenCalledWith('all'))
-    expect(screen.getByRole('dialog')).toBeDefined()
+    expect(await screen.findByRole('dialog', { name: /tell an agent what to do/i })).toBeVisible()
     expect(screen.getByLabelText(/what should the agent finish/i)).toBeDefined()
     expect(screen.queryByPlaceholderText(/search what you want to do/i)).toBeNull()
   })
@@ -405,7 +405,7 @@ describe('AppLayout', () => {
     fireEvent.click(screen.getByRole('button', { name: /^new task$/i }))
 
     await waitFor(() => expect(mockGetParticipants).toHaveBeenCalledWith('all'))
-    fireEvent.click(screen.getByRole('button', { name: /task options/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /task options/i }))
     expect(
       screen.getByRole('option', {
         name: 'Chat Helper (questions only - use Chat)',
@@ -494,7 +494,7 @@ describe('AppLayout', () => {
     await waitFor(() => expect(mockGetGroups).toHaveBeenCalledWith('p1'))
     expect(onNavigate).toHaveBeenCalledWith('/tasks')
     await waitFor(() => expect(mockGetParticipants).toHaveBeenCalledWith('all'))
-    expect(screen.getByRole('dialog', { name: /tell an agent what to do/i })).toBeDefined()
+    expect(await screen.findByRole('dialog', { name: /tell an agent what to do/i })).toBeVisible()
   })
 
   test('project menu New task routes to Agents when the project has no waiting place', async () => {
@@ -764,7 +764,7 @@ describe('AppLayout', () => {
     fireEvent.click(screen.getByRole('button', { name: /new task/i }))
 
     await waitFor(() => expect(mockGetParticipants).toHaveBeenCalledWith('all'))
-    fireEvent.change(screen.getByLabelText(/what should the agent finish/i), {
+    fireEvent.change(await screen.findByLabelText(/what should the agent finish/i), {
       target: { value: 'Modal task' },
     })
     fireEvent.change(screen.getByLabelText(/details the agent should know/i), {
@@ -824,7 +824,7 @@ describe('AppLayout', () => {
     fireEvent.click(screen.getByRole('button', { name: /new task/i }))
 
     await waitFor(() => expect(mockGetParticipants).toHaveBeenCalledWith('all'))
-    fireEvent.change(screen.getByLabelText(/what should the agent finish/i), {
+    fireEvent.change(await screen.findByLabelText(/what should the agent finish/i), {
       target: { value: 'Start this task' },
     })
     fireEvent.change(screen.getByLabelText(/details the agent should know/i), {
@@ -883,7 +883,7 @@ describe('AppLayout', () => {
     render(<MemoryRouter />)
     fireEvent.click(screen.getByRole('button', { name: /new task/i }))
     await waitFor(() => expect(mockGetParticipants).toHaveBeenCalledWith('all'))
-    fireEvent.change(screen.getByLabelText(/what should the agent finish/i), {
+    fireEvent.change(await screen.findByLabelText(/what should the agent finish/i), {
       target: { value: 'Start after the first step' },
     })
     fireEvent.change(screen.getByLabelText(/details the agent should know/i), {
@@ -937,7 +937,7 @@ describe('AppLayout', () => {
     fireEvent.click(screen.getByRole('button', { name: /new task/i }))
 
     await waitFor(() => expect(mockGetParticipants).toHaveBeenCalledWith('all'))
-    fireEvent.change(screen.getByLabelText(/what should the agent finish/i), {
+    fireEvent.change(await screen.findByLabelText(/what should the agent finish/i), {
       target: { value: 'Saved task' },
     })
     fireEvent.change(screen.getByLabelText(/details the agent should know/i), {
@@ -965,7 +965,7 @@ describe('AppLayout', () => {
     fireEvent.click(screen.getByRole('button', { name: /new task/i }))
 
     await waitFor(() => expect(mockGetParticipants).toHaveBeenCalledWith('all'))
-    fireEvent.change(screen.getByLabelText(/what should the agent finish/i), {
+    fireEvent.change(await screen.findByLabelText(/what should the agent finish/i), {
       target: { value: 'Modal task without result' },
     })
     fireEvent.change(screen.getByLabelText(/details the agent should know/i), {
@@ -994,7 +994,7 @@ describe('AppLayout', () => {
     fireEvent.click(screen.getByRole('button', { name: /new task/i }))
 
     await waitFor(() => expect(mockGetParticipants).toHaveBeenCalledWith('all'))
-    expect(screen.getByText('Connect an agent before this task can start')).toBeDefined()
+    expect(await screen.findByText('Connect an agent before this task can start')).toBeDefined()
     expect(screen.queryByText('No agents are online')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: /open agents/i }))
@@ -1015,7 +1015,9 @@ describe('AppLayout', () => {
     fireEvent.click(screen.getByRole('button', { name: /new task/i }))
 
     await waitFor(() => expect(mockGetParticipants).toHaveBeenCalledWith('all'))
-    expect(screen.getByText('Start or connect an agent before this task can start')).toBeDefined()
+    expect(
+      await screen.findByText('Start or connect an agent before this task can start')
+    ).toBeDefined()
     expect(screen.queryByText('No agents are available right now')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: /open agents/i }))
@@ -1032,7 +1034,7 @@ describe('AppLayout', () => {
     fireEvent.click(screen.getByRole('button', { name: /new task/i }))
 
     await waitFor(() => expect(mockGetParticipants).toHaveBeenCalledWith('all'))
-    const briefGroup = screen.getByRole('group', { name: /task templates/i })
+    const briefGroup = await screen.findByRole('group', { name: /task templates/i })
     expect(screen.getByText(/clear task has three plain-language parts/i)).toBeDefined()
     expect(screen.getByText('Goal')).toBeDefined()
     expect(screen.getByText(/visible change, answer, or decision/i)).toBeDefined()
@@ -1070,14 +1072,14 @@ describe('AppLayout', () => {
     render(<MemoryRouter />)
     fireEvent.click(screen.getByRole('button', { name: /new task/i }))
 
-    const projectSelect = screen.getByLabelText(/project/i)
+    const projectSelect = await screen.findByLabelText(/project/i)
     const createButton = screen.getByRole('button', { name: /create task/i })
     expect(createButton).toBeEnabled()
 
     fireEvent.change(projectSelect, { target: { value: 'p1' } })
     await waitFor(() => expect(mockGetGroups).toHaveBeenCalledWith('p1'))
 
-    fireEvent.change(screen.getByLabelText(/what should the agent finish/i), {
+    fireEvent.change(await screen.findByLabelText(/what should the agent finish/i), {
       target: { value: 'Project-scoped task' },
     })
     await waitFor(() => expect(createButton).toBeEnabled())
@@ -1104,14 +1106,14 @@ describe('AppLayout', () => {
 
     render(<MemoryRouter />)
     fireEvent.click(screen.getByRole('button', { name: /new task/i }))
-    const projectSelect = screen.getByLabelText(/project/i)
+    const projectSelect = await screen.findByLabelText(/project/i)
     const createButton = screen.getByRole('button', { name: /create task/i })
     expect(createButton).toBeEnabled()
 
     fireEvent.change(projectSelect, { target: { value: 'p1' } })
     await waitFor(() => expect(mockGetGroups).toHaveBeenCalledWith('p1'))
 
-    fireEvent.change(screen.getByLabelText(/what should the agent finish/i), {
+    fireEvent.change(await screen.findByLabelText(/what should the agent finish/i), {
       target: { value: 'Initialize project board' },
     })
     await waitFor(() =>

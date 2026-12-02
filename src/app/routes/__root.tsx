@@ -6,6 +6,7 @@ import {
   useRouterState,
 } from '@tanstack/react-router'
 import { useEffect } from 'react'
+import { useTranslation } from 'react-i18next'
 import { AppLayout } from '@app/layouts/AppLayout'
 import { useNavigationStore } from '@app/entities/navigation'
 import { useContextFeaturesStore } from '@app/entities/context'
@@ -13,6 +14,7 @@ import { useSettingsStore } from '@app/entities/settings'
 import { useWsDispatch } from '@app/hooks/useWsDispatch'
 import { useAuth } from '@app/shared/model/auth.context'
 import { buildResetPasswordLoginHref, getResetTokenFromLocation } from '@app/shared/lib/publicAuth'
+import { FeatureRouteLoadingState } from '@app/shared/ui/FeatureRouteLoadingState'
 
 export function AuthShellLoadingState() {
   return (
@@ -81,6 +83,14 @@ export function AuthShellLoadingState() {
         </a>
       </div>
     </div>
+  )
+}
+
+export function PageRouteLoadingState() {
+  const { t } = useTranslation()
+
+  return (
+    <FeatureRouteLoadingState title={t('appPage.opening')} detail={t('appPage.openingDetail')} />
   )
 }
 

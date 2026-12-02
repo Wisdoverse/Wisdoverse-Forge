@@ -91,6 +91,53 @@ Run the union of the checks for every area you touched.
 
 If a change spans multiple areas, run the combined matrix before pushing.
 
+### Deletion PRs
+
+A PR that deletes code must show it broke nothing. In practice that means:
+
+- Test names stay the same, except the deleted code's own tests. Compare the test lists before and after, and name every removed test in the PR.
+- The coverage floors in `tests/vitest.config.ts` still hold (`npm run test:coverage`).
+- Any change to the route inventory is listed explicitly in the PR. The route inventory test arrives with the Rust part of #1403.
+- `npm run protocol:contract` and `npm run metrics:contract` are green (both run inside `npm run lint`).
+- The E2E Smoke CI job is green.
+
+To find candidates and measure the result:
+
+```bash
+# Unused files, exports, types and dependencies in the TypeScript code
+npm run unused:report
+
+# Fails only on findings that are not in knip-baseline.json
+npm run unused:check
+
+# After removing unused code, shrink the baseline in the same PR
+node scripts/check-unused-baseline.mjs --write
+
+# Lines by area (Rust, frontend, tests, generated, docs, ...) as a markdown table
+npm run size:ledger
+
+# Unused Rust dependencies (needs `cargo install cargo-machete` once)
+cd rust && cargo machete
+```
+
+How the unused-code tools behave:
+
+- `unused:report` exits 0 whatever it finds, but still exits non-zero when knip itself fails (for example a broken `knip.json`).
+- Member findings include the parent name so two enums can have distinct unused members with the same spelling.
+- `--write` only shrinks the baseline: it drops findings knip no longer reports and never adds new ones, so refreshing cannot hide a regression. To accept a new finding, add its line to `knip-baseline.json` by hand in a reviewed PR.
+- `knip.json` cannot hold comments, so its exceptions are explained here. `ignoreDependencies` lists `ts-proto` (run as a protoc plugin by `npm run proto:gen:platform`), and `@bufbuild/protobuf` and `@grpc/grpc-js` (imported by the generated platform client in `shared/generated/platform/`). They belong to that generated client and go away with it in #1407. The generated files themselves stay reported as unused, because nothing imports them. `ignoreBinaries` lists system tools (`protoc`, `flock`, `shellcheck`, `make`) that are not npm packages.
+
+Paste the size ledger from before and after the change into the PR description.
+
+### Property tests
+
+Rust property tests use `proptest` and run 256 cases each in the normal test suite.
+For a deeper local run, set `PROPTEST_CASES`, for example `cd rust && PROPTEST_CASES=4096 cargo test -p agentforge-jobs prop_`.
+Name each property `prop_<class>_<statement>`, for example `prop_parsing_bounds_replay_window_matches_wide_arithmetic`.
+Keep input strategies next to the property until a second crate needs them.
+When a property fails, proptest writes the shrunk failing input to the crate's `proptest-regressions/` directory.
+Commit that file with the fix, so that later runs replay the failing input first.
+
 ### Fix ledger
 
 The fix ledger (`tests/property/fix-ledger.json`) lists every past bug-fix commit

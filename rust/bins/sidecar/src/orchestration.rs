@@ -1174,12 +1174,14 @@ fn uuid_from_agent(agent_id: &str) -> Option<uuid::Uuid> {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/support/nats.rs"]
+mod test_nats;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use agentforge_core::orchestration_protocol::assign_subject_wildcard;
     use async_nats::jetstream::stream;
-    use std::collections::HashMap;
-    use std::fs as std_fs;
     use tokio::sync::watch;
     use tokio::time::timeout;
     use uuid::Uuid;
@@ -1315,70 +1317,6 @@ mod tests {
             agent_id: assignment.agent_id,
             outcome: TaskOutcome::Completed { stdout: stdout.to_string() },
         }
-    }
-
-    async fn try_connect() -> Option<async_nats::Client> {
-        let candidates = nats_candidates();
-        let mut failures = Vec::new();
-        for (label, url) in candidates {
-            match timeout(Duration::from_millis(500), agentforge_infra::nats::connect_nats(&url)).await {
-                Ok(Ok(client)) => return Some(client),
-                Ok(Err(err)) => failures.push(format!("{label}: {err}")),
-                Err(_) => failures.push(format!("{label}: timeout")),
-            }
-        }
-        eprintln!("skipping: failed to connect to project NATS ({})", failures.join("; "));
-        None
-    }
-
-    fn nats_candidates() -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        let mut seen = HashSet::new();
-        let docker_env = read_docker_env();
-
-        let mut push = |label: String, url: String| {
-            if seen.insert(url.clone()) {
-                out.push((label, url));
-            }
-        };
-
-        if let Ok(url) = std::env::var("NATS_URL") {
-            push("env:NATS_URL".to_string(), url);
-        }
-        if let Some(url) = docker_env.get("NATS_URL").cloned() {
-            push("docker/.env:NATS_URL".to_string(), url);
-        }
-
-        let port = std::env::var("NATS_PORT")
-            .ok()
-            .or_else(|| docker_env.get("NATS_PORT").cloned())
-            .unwrap_or_else(|| "4222".to_string());
-        if let Some(password) =
-            std::env::var("NATS_BACKEND_PASSWORD").ok().or_else(|| docker_env.get("NATS_BACKEND_PASSWORD").cloned())
-        {
-            push("docker/.env backend user".to_string(), format!("nats://backend:{password}@127.0.0.1:{port}"));
-        }
-
-        push("localhost anonymous".to_string(), format!("nats://127.0.0.1:{port}"));
-        out
-    }
-
-    fn read_docker_env() -> HashMap<String, String> {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docker/.env");
-        let Ok(contents) = std_fs::read_to_string(path) else {
-            return HashMap::new();
-        };
-        contents
-            .lines()
-            .filter_map(|line| {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with('#') {
-                    return None;
-                }
-                let (key, value) = line.split_once('=')?;
-                Some((key.trim().to_string(), value.trim().to_string()))
-            })
-            .collect()
     }
 
     fn test_result_subject_prefix() -> String {
@@ -1755,10 +1693,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires disposable JetStream at NATS_TEST_URL"]
     async fn subscriber_replays_pending_assignment_from_durable_inbox() {
-        let Some(client) = try_connect().await else {
-            return;
-        };
+        let client = test_nats::connect().await;
         let result_prefix = test_result_subject_prefix();
         let result_stream_name = test_results_stream_name(&result_prefix);
         ensure_live_streams(client.clone(), &result_stream_name, &result_prefix).await;
@@ -1807,10 +1744,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires disposable JetStream at NATS_TEST_URL"]
     async fn subscriber_replays_persisted_result_without_rerunning_cli() {
-        let Some(client) = try_connect().await else {
-            return;
-        };
+        let client = test_nats::connect().await;
         let result_prefix = test_result_subject_prefix();
         let result_stream_name = test_results_stream_name(&result_prefix);
         ensure_live_streams(client.clone(), &result_stream_name, &result_prefix).await;
@@ -1858,10 +1794,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires disposable JetStream at NATS_TEST_URL"]
     async fn completed_assignment_duplicate_is_not_executed_again() {
-        let Some(client) = try_connect().await else {
-            return;
-        };
+        let client = test_nats::connect().await;
         let result_prefix = test_result_subject_prefix();
         let result_stream_name = test_results_stream_name(&result_prefix);
         ensure_live_streams(client.clone(), &result_stream_name, &result_prefix).await;

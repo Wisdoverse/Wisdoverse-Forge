@@ -276,3 +276,21 @@ Response shape: `{ "ok": true, "data": { "items": [...], "total", "page",
 
 - [HMAC Envelope](../security/hmac-envelope.md) — signed result envelope schema + replay window.
 - [NATS Subject Namespacing](../architecture/nats-subjects.md) — runtime_kind subject discriminator. Phase 1 (`events.ingest.<kind>.<uuid>`) is live: the callout grants each agent BOTH the kind-namespaced and legacy ingest subjects, and the platform exports `agentforge_nats_legacy_subject_received_total`. Operators must keep deploying the control plane **before** agent images, and the legacy-drop deploy is gated on that metric holding at zero.
+
+## Auth Callout Integration Tests
+
+Set `NATS_TEST_URL` to an isolated NATS broker without auth callout before running the plumbing tests.
+Run `cargo test -p agentforge-api --test auth_callout_contract` from `rust/`.
+The Rust Tests CI job starts this broker.
+
+Use Docker for the separate known-Agent login test.
+From `rust/`, run:
+
+```sh
+cargo test -p agentforge-api --test auth_callout_contract \
+  callout_forged_connect_succeeds_against_callout_nats -- --exact --ignored
+```
+
+The test starts a temporary broker with `docker/nats.conf` and generates fresh keys.
+Success means the backend receives a heartbeat on the fixture Agent's own subject.
+CI runs this test in a separate named step.

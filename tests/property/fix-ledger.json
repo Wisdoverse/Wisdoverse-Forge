@@ -362,7 +362,7 @@
     },
     "2bba284578c6796a3f87db9447881cc818fd851c": {
       "class": "parsing-bounds",
-      "property": null
+      "property": "prop_parsing_bounds_sse_frame_partition_and_size"
     },
     "8b85c327d19bcc8a52c1f3124d53b329fb84dbd9": {
       "class": "idempotency-dedup",

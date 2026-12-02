@@ -142,6 +142,13 @@ pub const DEFAULT_CLONE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Must stay in lockstep with `clone-entrypoint.sh`.
 const CLONE_EXIT_TOO_LARGE: i64 = 5;
 
+/// Tail for a [`CloneRunOutcome::TooLarge`] run whose container log could not be read.
+const CLONE_TOO_LARGE_FALLBACK_TAIL: &str = "clone aborted: cloned tree exceeded CLONE_MAX_BYTES";
+
+/// Exit code `clone-entrypoint.sh` uses when the clone succeeded but writing
+/// the result file failed (`fail 4`). An infrastructure failure, not git's.
+const CLONE_EXIT_RESULT_WRITE: i64 = 4;
+
 /// Host file mode for the materialized credential. NOT 0400: the unprivileged
 /// backend (uid 100) cannot chown to the clone uid (1011), so an owner-only file
 /// would be unreadable cross-uid. Confidentiality is the 0700 secret-root dir
@@ -336,6 +343,14 @@ pub enum CloneRunOutcome {
     },
     /// The wall-clock timeout elapsed before the container exited.
     Timeout,
+    /// The run could not be read back for an infrastructure reason: the
+    /// container logs were unreadable, or the container exited 0 without a valid
+    /// result file. `detail` is raw and may name host paths or Docker driver
+    /// errors; the worker logs it redacted and never persists it (#1323).
+    Infrastructure {
+        /// What went wrong, for the server log only.
+        detail: RawStderr,
+    },
 }
 
 /// Shape of `.clone-result.json` written by `clone-entrypoint.sh`.
@@ -922,17 +937,27 @@ impl<B: CloneDockerBackend + 'static> CloneRuntime<B> {
         if exit_code == CLONE_EXIT_TOO_LARGE {
             // The entrypoint's disk guard aborted: surface a precise TooLarge, not
             // a lossy Failed (#11).
-            let tail = self.capture_log_tail(container_id).await;
             tracing::warn!(
                 attempt_id = %spec.attempt_id,
                 "clone aborted by the disk guard: cloned tree exceeded CLONE_MAX_BYTES"
             );
+            // The exit code alone classifies this run: an unreadable log only loses
+            // the tail, so a fixed tail stands in and the driver error is dropped.
+            let tail =
+                self.capture_log_tail(container_id).await.unwrap_or_else(|_| CLONE_TOO_LARGE_FALLBACK_TAIL.into());
             return CloneRunOutcome::TooLarge { stderr_tail: RawStderr::new(tail) };
         }
 
+        if exit_code == CLONE_EXIT_RESULT_WRITE {
+            tracing::warn!(attempt_id = %spec.attempt_id, "clone succeeded but the entrypoint could not write its result");
+            return self.result_file_failure(container_id, "entrypoint exit 4: result file write failed").await;
+        }
+
         if exit_code != 0 {
-            let tail = self.capture_log_tail(container_id).await;
-            return CloneRunOutcome::Failed { exit_code, stderr_tail: RawStderr::new(tail) };
+            return match self.capture_log_tail(container_id).await {
+                Ok(tail) => CloneRunOutcome::Failed { exit_code, stderr_tail: RawStderr::new(tail) },
+                Err(detail) => CloneRunOutcome::Infrastructure { detail },
+            };
         }
 
         // exit 0: require a valid result file with a non-empty head_sha.
@@ -943,37 +968,20 @@ impl<B: CloneDockerBackend + 'static> CloneRuntime<B> {
                 bytes: result.bytes,
             },
             Ok(_) => {
-                // Structurally-present but empty head_sha ⇒ down-map to Failed so an
-                // empty SHA can never reach M5 (#12).
-                let tail = self.capture_log_tail(container_id).await;
+                // Structurally-present but empty head_sha ⇒ never Ready, so an
+                // empty SHA can never reach M5 (#12). An infrastructure failure:
+                // the entrypoint, not git, broke its contract.
                 tracing::warn!(
                     attempt_id = %spec.attempt_id,
                     "clone exited 0 but result file had an empty head_sha"
                 );
-                CloneRunOutcome::Failed {
-                    exit_code: -1,
-                    stderr_tail: RawStderr::new(bounded_tail(
-                        &format!("{tail}\nresult-file error: empty head_sha"),
-                        STDERR_TAIL_LIMIT,
-                    )),
-                }
+                self.result_file_failure(container_id, "result-file error: empty head_sha").await
             }
             Err(err) => {
-                // Exit 0 but no/garbled result file ⇒ treat as a failure so the
-                // worker never marks a half-baked clone "ready".
-                let tail = self.capture_log_tail(container_id).await;
-                tracing::warn!(
-                    attempt_id = %spec.attempt_id,
-                    error = %err,
-                    "clone exited 0 but result file was missing/invalid"
-                );
-                CloneRunOutcome::Failed {
-                    exit_code: -1,
-                    stderr_tail: RawStderr::new(bounded_tail(
-                        &format!("{tail}\nresult-file error: {err}"),
-                        STDERR_TAIL_LIMIT,
-                    )),
-                }
+                // Exit 0 but no/garbled result file ⇒ never "ready". The error names
+                // the host staging path, so it travels only as raw detail (#1323).
+                tracing::warn!(attempt_id = %spec.attempt_id, "clone exited 0 but result file was missing/invalid");
+                self.result_file_failure(container_id, &format!("result-file error: {err}")).await
             }
         }
     }
@@ -1011,13 +1019,26 @@ impl<B: CloneDockerBackend + 'static> CloneRuntime<B> {
     /// log fetch ITSELF fails (e.g. the daemon dropped), return an explicit
     /// placeholder rather than an empty string so the worker can tell "the clone
     /// produced no output" apart from "we could not read the output".
-    async fn capture_log_tail(&self, container_id: &str) -> String {
+    async fn capture_log_tail(&self, container_id: &str) -> Result<String, RawStderr> {
         match self.backend.logs_tail(container_id, STDERR_TAIL_LIMIT).await {
-            Ok(tail) => tail,
+            Ok(tail) => Ok(tail),
             Err(err) => {
-                tracing::warn!(container_id = %container_id, error = %err, "failed to read clone container logs");
-                format!("<unable to read container logs: {err}>")
+                // The driver error goes up as raw detail; the worker logs it redacted (#1323).
+                tracing::warn!(container_id = %container_id, "failed to read clone container logs");
+                Err(RawStderr::new(format!("unable to read container logs: {err}")))
             }
+        }
+    }
+
+    /// Exit 0 without a usable result file: an infrastructure failure whose
+    /// detail (log tail + result-file error) is never persisted.
+    async fn result_file_failure(&self, container_id: &str, error: &str) -> CloneRunOutcome {
+        let tail = match self.capture_log_tail(container_id).await {
+            Ok(tail) => tail,
+            Err(detail) => detail.as_raw().to_string(),
+        };
+        CloneRunOutcome::Infrastructure {
+            detail: RawStderr::new(bounded_tail(&format!("{tail}\n{error}"), STDERR_TAIL_LIMIT)),
         }
     }
 
@@ -1381,6 +1402,8 @@ mod tests {
         /// When set, `wait_exit` sleeps this long (to drive the timeout path).
         wait_delay: Arc<Mutex<Option<Duration>>>,
         logs: Arc<Mutex<String>>,
+        /// When `Some`, `logs_tail` fails with this driver error.
+        logs_error: Arc<Mutex<Option<String>>>,
         list_result: Arc<Mutex<Vec<CloneContainerSummary>>>,
         /// Per-id inspect responses, keyed by container id.
         inspect_result: Arc<Mutex<HashMap<String, Option<CloneContainerState>>>>,
@@ -1472,6 +1495,9 @@ mod tests {
             Ok(self.inspect_result.lock().unwrap().get(id).cloned().flatten())
         }
         async fn logs_tail(&self, _id: &str, _limit: usize) -> AppResult<String> {
+            if let Some(err) = self.logs_error.lock().unwrap().clone() {
+                return Err(internal(err));
+            }
             Ok(self.logs.lock().unwrap().clone())
         }
         async fn force_remove(&self, id: &str) -> AppResult<()> {
@@ -1807,13 +1833,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_clone_too_large_exit_with_unreadable_logs_stays_too_large() {
+        // Exit 5 classifies the run by itself: an unreadable log keeps `too_large`
+        // with the fixed tail, and the driver error never becomes the tail (#1323).
+        let attempt_id = Uuid::now_v7();
+        let spec = spec_with(attempt_id, None);
+        let backend = MockBackend::with_exit(CLONE_EXIT_TOO_LARGE);
+        *backend.logs_error.lock().unwrap() = Some("driver says: /var/lib/docker/containers/x unreadable".to_string());
+        let runtime = CloneRuntime::new(backend.clone(), Duration::from_secs(600));
+        let outcome = runtime.run_clone(spec_with(attempt_id, None)).await.unwrap();
+        match outcome {
+            CloneRunOutcome::TooLarge { stderr_tail } => {
+                assert_eq!(stderr_tail.as_raw(), CLONE_TOO_LARGE_FALLBACK_TAIL);
+            }
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+        assert_eq!(backend.take_removed(), vec!["ctr-clone".to_string()], "must reap on TooLarge");
+        cleanup(&spec);
+    }
+
+    #[tokio::test]
     async fn run_clone_exit_zero_without_result_file_is_failed_not_ready() {
         let attempt_id = Uuid::now_v7();
         let spec = spec_with(attempt_id, None);
         // No result file written.
         let runtime = CloneRuntime::new(MockBackend::with_exit(0), Duration::from_secs(600));
         let outcome = runtime.run_clone(spec_with(attempt_id, None)).await.unwrap();
-        assert!(matches!(outcome, CloneRunOutcome::Failed { exit_code: -1, .. }));
+        // #1323: the result-file error names the host staging path, so it is an
+        // infrastructure failure (logged, never persisted), not a git Failed.
+        match outcome {
+            CloneRunOutcome::Infrastructure { detail } => {
+                assert!(detail.as_raw().contains("result-file error"), "detail keeps the cause for the log");
+            }
+            other => panic!("expected Infrastructure, got {other:?}"),
+        }
+        cleanup(&spec);
+    }
+
+    #[tokio::test]
+    async fn run_clone_result_write_exit_is_an_infrastructure_failure() {
+        // #1323: the entrypoint's exit 4 (result write failed) is not git output.
+        let attempt_id = Uuid::now_v7();
+        let spec = spec_with(attempt_id, None);
+        let backend = MockBackend::with_exit(CLONE_EXIT_RESULT_WRITE);
+        backend.set_logs("clone succeeded but failed to write result file /staging/.clone-result.json");
+        let runtime = CloneRuntime::new(backend.clone(), Duration::from_secs(600));
+        let outcome = runtime.run_clone(spec_with(attempt_id, None)).await.unwrap();
+        assert!(matches!(outcome, CloneRunOutcome::Infrastructure { .. }), "got {outcome:?}");
+        cleanup(&spec);
+    }
+
+    #[tokio::test]
+    async fn run_clone_unreadable_logs_are_an_infrastructure_failure() {
+        // #1323: a failed Docker log read must not become the persisted git tail.
+        let attempt_id = Uuid::now_v7();
+        let spec = spec_with(attempt_id, None);
+        let backend = MockBackend::with_exit(128);
+        *backend.logs_error.lock().unwrap() = Some("driver says: /var/lib/docker/containers/x unreadable".to_string());
+        let runtime = CloneRuntime::new(backend.clone(), Duration::from_secs(600));
+        let outcome = runtime.run_clone(spec_with(attempt_id, None)).await.unwrap();
+        match outcome {
+            CloneRunOutcome::Infrastructure { detail } => {
+                assert!(detail.as_raw().contains("unable to read container logs"), "detail names the log failure");
+            }
+            other => panic!("expected Infrastructure, got {other:?}"),
+        }
+        assert_eq!(backend.take_removed(), vec!["ctr-clone".to_string()], "must reap on infrastructure failure");
         cleanup(&spec);
     }
 
@@ -1830,7 +1915,7 @@ mod tests {
         .unwrap();
         let runtime = CloneRuntime::new(MockBackend::with_exit(0), Duration::from_secs(600));
         let outcome = runtime.run_clone(spec_with(attempt_id, None)).await.unwrap();
-        assert!(matches!(outcome, CloneRunOutcome::Failed { exit_code: -1, .. }), "got {outcome:?}");
+        assert!(matches!(outcome, CloneRunOutcome::Infrastructure { .. }), "got {outcome:?}");
         cleanup(&spec);
     }
 
@@ -1838,7 +1923,7 @@ mod tests {
     async fn run_clone_preclean_removes_stale_result_file_before_run() {
         // #5b: a result file from a PRIOR attempt must not be read when THIS run
         // exits 0 without producing its own — it must be precleaned so we get
-        // Failed, not a false Ready off the stale file.
+        // an infrastructure failure, not a false Ready off the stale file.
         let attempt_id = Uuid::now_v7();
         let spec = spec_with(attempt_id, None);
         // Stale result from a previous attempt.
@@ -1851,7 +1936,7 @@ mod tests {
         let runtime = CloneRuntime::new(MockBackend::with_exit(0), Duration::from_secs(600));
         let outcome = runtime.run_clone(spec_with(attempt_id, None)).await.unwrap();
         assert!(
-            matches!(outcome, CloneRunOutcome::Failed { exit_code: -1, .. }),
+            matches!(outcome, CloneRunOutcome::Infrastructure { .. }),
             "stale result file must not produce a false Ready; got {outcome:?}"
         );
         cleanup(&spec);
@@ -2195,38 +2280,25 @@ mod tests {
 
     // ---- real-docker e2e (gated; skipped cleanly if docker/image absent) ----
 
-    /// Returns a live backend only when a Docker daemon is reachable AND the
-    /// `agentforge-clone:latest` image is present. Otherwise returns `None` so
-    /// the test skips instead of failing on CI hosts without Docker.
-    async fn live_backend_if_available() -> Option<LiveCloneDockerBackend> {
-        let docker = match bollard::Docker::connect_with_local_defaults() {
-            Ok(d) => d,
-            Err(_) => return None,
-        };
-        if docker.ping().await.is_err() {
-            return None;
-        }
-        // Require the clone image to be present (don't pull from a registry here).
-        if docker.inspect_image("agentforge-clone:latest").await.is_err() {
-            eprintln!("clone e2e: docker is up but agentforge-clone:latest is not built — skipping");
-            return None;
-        }
-        Some(LiveCloneDockerBackend::new(std::sync::Arc::new(DockerClient::from_bollard(docker))))
+    async fn clone_test_docker() -> bollard::Docker {
+        let docker = bollard::Docker::connect_with_local_defaults().expect("connect to test Docker daemon");
+        docker.ping().await.expect("test Docker daemon must be reachable");
+        docker.inspect_image("agentforge-clone:latest").await.expect("run make build-clone before the clone tests");
+        docker
     }
 
     #[tokio::test]
+    #[ignore = "requires Docker, make build-clone, and access to the public Git fixture"]
     async fn e2e_real_clone_of_public_repo_when_docker_available() {
-        let Some(backend) = live_backend_if_available().await else {
-            eprintln!("clone e2e: docker/agentforge-clone:latest unavailable — skipping (not a failure)");
-            return;
-        };
+        let backend =
+            LiveCloneDockerBackend::new(std::sync::Arc::new(DockerClient::from_bollard(clone_test_docker().await)));
 
         let attempt_id = Uuid::now_v7();
-        // Staging must be writable by the container's agent uid (1011). On a dev
-        // host the test process can create it; if the uid mismatch prevents the
-        // clone, the outcome surfaces as Failed and we assert below only on the
-        // happy path being reachable.
+        // A private fixture parent isolates the bind mount writable by the image's UID.
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new().mode(0o700).create(temp_root(attempt_id)).expect("create private fixture");
         let staging = temp_staging(attempt_id);
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o777)).expect("prepare container staging");
 
         let runtime = CloneRuntime::new(backend, Duration::from_secs(120));
         let spec = CloneRunSpec {
@@ -2249,38 +2321,21 @@ mod tests {
                 assert!(staging.join("repo").join(".git").exists(), "cloned repo must contain .git");
             }
             other => {
-                // A uid/permission or network restriction on the test host can make
-                // this Failed; don't hard-fail the suite, but make the reason loud.
-                eprintln!("clone e2e: non-Ready outcome on this host: {other:?}");
+                let _ = std::fs::remove_dir_all(temp_root(attempt_id));
+                panic!("expected a completed public clone, got {other:?}");
             }
         }
 
         let _ = std::fs::remove_dir_all(temp_root(attempt_id));
     }
 
-    /// CREDENTIALED real-docker read test (#3): the production-breaking bug was a
-    /// 0400 secret the clone uid 1011 could not read. This proves the materialized
-    /// secret file is actually READABLE inside the `agentforge-clone` container as
-    /// the agent user — the test that should have caught the EACCES. It does NOT
-    /// require a live private repo: it runs the clone image's own shell to `cat`
-    /// the mounted secret as the agent user and asserts success.
+    /// The clone image's non-root agent user must read the materialized
+    /// credential. The fixture mounts a synthetic credential and uses the
+    /// image's real user and shell.
     #[tokio::test]
+    #[ignore = "requires Docker and make build-clone"]
     async fn e2e_credential_file_is_readable_by_clone_uid_when_docker_available() {
-        let docker = match bollard::Docker::connect_with_local_defaults() {
-            Ok(d) => d,
-            Err(_) => {
-                eprintln!("clone cred-read e2e: no docker — skipping");
-                return;
-            }
-        };
-        if docker.ping().await.is_err() {
-            eprintln!("clone cred-read e2e: docker not reachable — skipping");
-            return;
-        }
-        if docker.inspect_image("agentforge-clone:latest").await.is_err() {
-            eprintln!("clone cred-read e2e: agentforge-clone:latest not built — skipping");
-            return;
-        }
+        let docker = clone_test_docker().await;
 
         use bollard::models::{ContainerCreateBody, HostConfig};
         use bollard::query_parameters::{
@@ -2295,8 +2350,7 @@ mod tests {
         // Write via the SAME runtime path as production (0700 root + 0644 file).
         write_secret_file(&secret_root, &secret_path, sentinel.as_bytes()).await.expect("write secret");
 
-        // Run the clone image's bash to read the mounted secret as the agent user
-        // (the image's USER is uid 1011). Override the entrypoint to a one-shot cat.
+        // Run the image's shell as its configured user.
         let container_name = format!("agentforge-clone-credtest-{attempt_id}");
         let binds = vec![format!("{}:/run/secrets/git-credential:ro", secret_path.to_string_lossy())];
         let host_config = HostConfig {
@@ -2308,9 +2362,8 @@ mod tests {
         };
         let create_body = ContainerCreateBody {
             image: Some("agentforge-clone:latest".to_string()),
-            // id confirms we run as uid 1011; cat confirms the file is readable.
             entrypoint: Some(vec!["/bin/bash".to_string(), "-lc".to_string()]),
-            cmd: Some(vec!["id -u; cat /run/secrets/git-credential".to_string()]),
+            cmd: Some(vec!["id -un && id -u && cat /run/secrets/git-credential".to_string()]),
             host_config: Some(host_config),
             ..Default::default()
         };
@@ -2327,7 +2380,7 @@ mod tests {
 
         // Wait for exit.
         let mut wait = docker.wait_container(&id, Some(WaitContainerOptionsBuilder::new().build()));
-        let _ = wait.next().await;
+        let exit = wait.next().await;
 
         // Read logs.
         let mut logs = docker.logs(&id, Some(LogsOptionsBuilder::new().stdout(true).stderr(true).build()));
@@ -2343,10 +2396,11 @@ mod tests {
         let _ = docker.remove_container(&id, Some(RemoveContainerOptionsBuilder::new().force(true).build())).await;
         let _ = std::fs::remove_dir_all(temp_root(attempt_id));
 
-        assert!(output.contains("1011"), "clone container must run as uid 1011; output was: {output}");
-        assert!(
-            output.contains("SENTINEL-READABLE-TOKEN"),
-            "clone uid 1011 must be able to READ the mounted secret (this is the EACCES regression); output was: {output}"
-        );
+        assert_eq!(exit.expect("container reported exit").expect("clone shell succeeded").status_code, 0);
+        let mut fields = output.splitn(3, '\n');
+        assert_eq!(fields.next(), Some("agent"));
+        let uid = fields.next().expect("clone user UID").parse::<u32>().expect("numeric clone user UID");
+        assert!(uid > 0, "clone user must be non-root");
+        assert_eq!(fields.next(), Some(sentinel), "clone user must read the entire mounted credential");
     }
 }

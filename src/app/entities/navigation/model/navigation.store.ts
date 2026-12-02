@@ -318,6 +318,8 @@ const initialState = {
   error: null as string | null,
 }
 
+let organizationSelection = 0
+
 export const useNavigationStore = create<NavigationState>((set, get) => ({
   ...initialState,
 
@@ -349,19 +351,25 @@ export const useNavigationStore = create<NavigationState>((set, get) => ({
   },
 
   selectOrg: async (orgId: string) => {
+    const selection = ++organizationSelection
     set({ selectedOrgId: orgId, selectedProjectId: null, teams: [], projects: {}, agentGroups: [] })
     useBoardStore.getState().setSelectedGroupId(null)
     lsSet(LS_ORG, orgId)
 
     try {
       const teams = await teamApi.getTeams(orgId)
+      if (selection !== organizationSelection) return
+
       const projectMap: Record<string, NavProject[]> = {}
       const results = await Promise.all(teams.map((t) => projectApi.getProjects(t.id)))
+      if (selection !== organizationSelection) return
+
       teams.forEach((t, i) => {
         projectMap[t.id] = results[i]
       })
       set({ teams, projects: projectMap })
     } catch (err) {
+      if (selection !== organizationSelection) return
       set({ error: navigationActionErrorMessage('teamProjects', 'load', err) })
     }
   },
@@ -529,5 +537,8 @@ export const useNavigationStore = create<NavigationState>((set, get) => ({
     lsSet(LS_TEAMS, JSON.stringify(next))
   },
 
-  reset: () => set(initialState),
+  reset: () => {
+    organizationSelection += 1
+    set(initialState)
+  },
 }))

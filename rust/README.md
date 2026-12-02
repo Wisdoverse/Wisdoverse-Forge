@@ -2,12 +2,24 @@
 
 ## Quick Start
 
+Install the Rust toolchain, the protobuf compiler, and Git.
+For the full workspace test suite, use a PostgreSQL test server and a disposable JetStream broker.
+
+- Set `DATABASE_URL` to the PostgreSQL test database. Use a role that can create and drop SQLx test databases.
+- Put Git and standard Unix fixture tools on `PATH`.
+- Set `NATS_TEST_URL` to a disposable broker with JetStream enabled. See [JetStream integration tests](#jetstream-integration-tests) for a local Docker recipe.
+
+From the repository root, run:
+
 ```bash
 cd rust
-cargo check          # Verify compilation
-cargo test           # Run all tests
-cargo build --release # Build release binaries
+cargo check
+cargo test --workspace
+cargo build --release
 ```
+
+The test command prints the passing, failed, and ignored totals for each suite.
+The [integration prerequisites](#integration-prerequisites-and-test-counts) describe the separate opt-in test groups.
 
 ## Project Structure
 
@@ -57,7 +69,7 @@ make docker          # Build server + sidecar images
 
 ## Tests
 
-197 tests covering:
+The workspace suites cover:
 
 - Security policy enforcement
 - Error handling (3-layer system)
@@ -66,3 +78,79 @@ make docker          # Build server + sidecar images
 - HMAC message signing
 - WAL buffer resilience
 - Type system invariants
+
+### Redis presence integration tests
+
+Start a disposable Redis instance and set `REDIS_TEST_URL` to its URL. From `rust/`, run:
+
+```sh
+cargo test -p agentforge-jobs --test presence_redis_test -- --ignored
+```
+
+The Rust Tests CI job starts Redis and runs this command.
+
+### JetStream integration tests
+
+Start a disposable NATS broker with Docker. Set `DATABASE_URL` to a PostgreSQL test server that can create databases.
+
+From `rust/`, run:
+
+```sh
+(
+  set -e
+  broker=$(docker run --rm -d -p 127.0.0.1::4222 nats:2.12.7-alpine -js)
+  trap 'docker stop "$broker" >/dev/null' EXIT
+  export NATS_TEST_URL="nats://$(docker port "$broker" 4222/tcp)"
+  cargo test -p agentforge-jobs --test event_consumer_contract \
+    --test orchestration_result_contract --test orchestration_durable_delivery_test
+  cargo test -p agentforge-sidecar -- --ignored
+)
+```
+
+The Rust Tests CI job starts its own broker for the workspace and sidecar tests.
+
+### Clone image integration tests
+
+With Docker running and access to the public Git fixture, run `make build-clone` at the repository root.
+From `rust/`, run `cargo test -p agentforge-platform --lib clone_runtime::tests::e2e_ -- --ignored`.
+These cases check a public clone and the container user's access to its test credential.
+
+### Integration prerequisites and test counts
+
+The Rust Tests job reports passing, failing, and ignored totals for each command.
+Check the job summary for its actual counts.
+Each named integration step enforces its required pass count.
+
+| Test group                  | Where it runs                                                                                                         |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Self-fix bridge and rebuild | Workspace tests use Git and Unix fixture tools on the runner.                                                         |
+| Redis presence              | The named step runs the ignored cases against a disposable Redis service.                                             |
+| Jobs and sidecar JetStream  | Workspace tests and the named sidecar step use the job's disposable broker.                                           |
+| NATS auth callout           | Workspace plumbing tests use the shared broker. The known-agent step starts a separate broker with fresh credentials. |
+| Clone image                 | The named step builds the image and runs the public clone and credential-read cases.                                  |
+| Platform CLI                | Workspace tests run the Rust binary against HTTP and output fixtures. A supplied Go binary adds optional comparisons. |
+| Buildx context header       | A local socket accepts a request for a workspace-relative context.                                                    |
+
+Run `python3 scripts/check-rust-test-skips.py` from the repository root to check formatted Rust test functions for explicit
+early success returns. This guard covers the common `return;` and `return Ok(())` forms. Assertions still need to cover
+the result of each operation, including branches that reach the end of the function.
+
+### Unused Rust dependency report
+
+Install the pinned [cargo-machete 0.10.1](https://github.com/bnjbvr/cargo-machete/releases/tag/v0.10.1).
+Run these commands from the repository root:
+
+```sh
+cargo install --locked cargo-machete --version 0.10.1
+node scripts/report-rust-unused-deps.mjs
+```
+
+The report compares the current Rust workspace with `rust/unused-dependencies-baseline.tsv`.
+Each row has a repository-relative manifest path, package name, and dependency name.
+The scanner excludes build output and the vendored SQLx sources under `rust/third_party`.
+A successful scan reports additions and removals with exit code 0.
+A tool error or an incomplete scan returns exit code 2.
+
+Review each finding before changing a dependency.
+Generated code and build scripts can account for findings such as `prost` and `tonic-prost-build`.
+Use `node scripts/report-rust-unused-deps.mjs --snapshot` to print the current rows when validating a baseline change.
