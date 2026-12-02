@@ -197,7 +197,7 @@ rust/                  Active Rust backend workspace
   crates/auth/         JWT, Argon2, and auth middleware
   crates/infra/        Redis and NATS clients
   crates/api/          Axum routes, services, domain types, repositories, and WebSocket gateway
-  crates/platform/     Docker runtime, security policy, and warm pool
+  crates/platform/     Docker runtime and security policy
   crates/jobs/         PostgreSQL task queue
   crates/llm/          Provider gateway
   crates/orchestrator/ Temporal workflows
