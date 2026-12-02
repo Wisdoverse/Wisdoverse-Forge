@@ -118,6 +118,22 @@ function authRegisterErrorMessage(result: AuthFailure): string {
   return 'Check the fields, then create the account again. If it still fails, ask an owner or admin to check account creation settings.'
 }
 
+/** Fixed `auth_error` codes the single sign-on callback sends (a closed set). */
+const SSO_CALLBACK_CODE_COPY = new Map<string, string>([
+  [
+    'sso_invalid_request',
+    'Start sign-in again from this page. This sign-in link expired or could not be verified.',
+  ],
+  [
+    'sso_account_not_allowed',
+    'Ask an owner or admin to check your access. This account is not allowed to sign in here.',
+  ],
+  [
+    'sso_failed',
+    'Choose Password sign-in or a listed sign-in button, then start sign-in again. If it still fails, ask an owner or admin to check the sign-in option for this page.',
+  ],
+])
+
 function authSignInErrorMessage(error: unknown): string {
   const detail =
     error instanceof Error ? error.message.trim() : typeof error === 'string' ? error.trim() : ''
@@ -130,6 +146,10 @@ function authSignInErrorMessage(error: unknown): string {
 
   if (networkFailed) {
     return 'Check your connection, then choose Sign in again. Forge could not reach sign-in.'
+  }
+  const ssoCodeCopy = SSO_CALLBACK_CODE_COPY.get(lowerDetail)
+  if (ssoCodeCopy) {
+    return ssoCodeCopy
   }
   if (lowerDetail.includes('access_denied') || lowerDetail.includes('cancel')) {
     return 'Choose Password sign-in or a listed sign-in button, then start sign-in again. Sign-in was cancelled.'

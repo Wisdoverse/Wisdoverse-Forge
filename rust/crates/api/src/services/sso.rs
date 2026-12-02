@@ -26,10 +26,14 @@ use agentforge_infra::RedisClient;
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
-use crate::domain::sso::{SsoExchangeRecord, SsoPolicy, SsoProvider};
+use crate::domain::sso::{SsoExchangeRecord, SsoProvider};
+// Routes reach these SSO domain types through the service layer.
+pub(crate) use crate::domain::sso::{SSO_STATE_COOKIE_NAME, SsoFailureCode, SsoPolicy};
 use crate::services::user::UserService;
 
 const SSO_STATE_TTL_SECS: u64 = 300;
+/// Bytes of an OIDC token-endpoint or discovery error body read for the redacted log.
+const SSO_ERROR_BODY_MAX: usize = 16 * 1024;
 const SSO_EXCHANGE_CODE_TTL_SECS: u64 = 120;
 const SSO_STATE_REDIS_KEY_PREFIX: &str = "agentforge:sso-state:";
 const SSO_EXCHANGE_REDIS_KEY_PREFIX: &str = "agentforge:sso-exchange:";
@@ -227,9 +231,8 @@ impl SsoService {
             .map_err(|err| SsoPolicy::into_app_error(SsoPolicy::authorization_failed(err.to_string())))?;
 
         if !token_response.status().is_success() {
-            let detail = token_response.text().await.unwrap_or_default();
-            let snippet: String = detail.chars().take(160).collect();
-            return Err(SsoPolicy::into_app_error(SsoPolicy::authorization_failed(snippet)));
+            let detail = read_capped_error_body(token_response).await;
+            return Err(SsoPolicy::into_app_error(SsoPolicy::authorization_failed(detail)));
         }
 
         let tokens: serde_json::Value = token_response
@@ -343,9 +346,8 @@ impl SsoService {
             .await
             .map_err(|err| SsoPolicy::into_app_error(SsoPolicy::discovery_failed(err.to_string())))?;
         if !response.status().is_success() {
-            let detail = response.text().await.unwrap_or_default();
-            let snippet: String = detail.chars().take(120).collect();
-            return Err(SsoPolicy::into_app_error(SsoPolicy::discovery_failed(snippet)));
+            let detail = read_capped_error_body(response).await;
+            return Err(SsoPolicy::into_app_error(SsoPolicy::discovery_failed(detail)));
         }
         let discovery: OidcDiscovery = response
             .json()
@@ -354,6 +356,19 @@ impl SsoService {
         *self.discovery.lock().await = Some(discovery.clone());
         Ok(discovery)
     }
+}
+
+/// Read at most `SSO_ERROR_BODY_MAX` bytes of a provider error body for the
+/// redacted log: only the bytes that still fit are copied from the last chunk,
+/// and reading stops there. A UTF-8 sequence cut at the cap decodes lossily (#1323).
+async fn read_capped_error_body(mut response: reqwest::Response) -> String {
+    let mut body = Vec::new();
+    while body.len() < SSO_ERROR_BODY_MAX {
+        let Ok(Some(chunk)) = response.chunk().await else { break };
+        let room = SSO_ERROR_BODY_MAX - body.len();
+        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+    String::from_utf8_lossy(&body).into_owned()
 }
 
 /// Read the provider's group/role list from the userinfo claim (array of

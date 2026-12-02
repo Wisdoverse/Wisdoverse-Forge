@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::domain::dependency_error::log_dependency_failure;
+
 /// Valid subscription statuses.
 const VALID_STATUSES: &[&str] =
     &["active", "past_due", "canceled", "trialing", "unpaid", "incomplete", "incomplete_expired", "paused"];
@@ -253,8 +255,9 @@ pub(crate) fn stripe_api_response_body<T: DeserializeOwned>(body: &str) -> AppRe
     serde_json::from_str(body).map_err(|err| BillingStripeGatewayPolicy::api_response_decode_failed(err).into())
 }
 
-pub(crate) fn stripe_api_error_message(body: &str) -> Option<String> {
-    serde_json::from_str::<StripeErrorEnvelope>(body).ok().and_then(|envelope| envelope.error.message)
+/// Stripe's `error.type` and `error.message` from a failed API response body.
+pub(crate) fn stripe_api_error(body: &str) -> StripeErrorBody {
+    serde_json::from_str::<StripeErrorEnvelope>(body).map(|envelope| envelope.error).unwrap_or_default()
 }
 
 pub(crate) fn stripe_event(payload: Value) -> AppResult<StripeEvent> {
@@ -274,9 +277,11 @@ struct StripeErrorEnvelope {
     error: StripeErrorBody,
 }
 
-#[derive(Debug, Deserialize)]
-struct StripeErrorBody {
-    message: Option<String>,
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct StripeErrorBody {
+    #[serde(rename = "type")]
+    pub(crate) error_type: Option<String>,
+    pub(crate) message: Option<String>,
 }
 
 /// Billing repository lookup and conflict policy.
@@ -357,6 +362,83 @@ impl BillingPlanPolicy {
     }
 }
 
+/// Stripe's documented `error.type` values (https://docs.stripe.com/api/errors);
+/// anything else is logged as `other` so provider text never reaches the
+/// unredacted `operation` field (#1323).
+fn stripe_error_type_label(error_type: Option<&str>) -> &'static str {
+    match error_type {
+        Some("api_error") => "api_error",
+        Some("card_error") => "card_error",
+        Some("idempotency_error") => "idempotency_error",
+        Some("invalid_request_error") => "invalid_request_error",
+        Some(_) => "other",
+        None => "unknown",
+    }
+}
+
+/// One line of printable text, bounded, for a provider message shown as-is.
+///
+/// Control characters become spaces, Unicode bidirectional controls are
+/// dropped, and any run of 12+ digits (optionally separated by spaces or
+/// hyphens) is masked so a card number can never pass through. Reads at most
+/// `STRIPE_MESSAGE_SCAN_MAX` characters and keeps at most `STRIPE_MESSAGE_INPUT_MAX`.
+fn plain_text(message: &str) -> String {
+    // Separator runs of any mix of spaces and hyphens ("1234 - 5678") count as one gap.
+    static DIGIT_RUN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[0-9](?:[ -]*[0-9]){11,}").expect("card-number mask regex must compile")
+    });
+    let is_bidi =
+        |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    // One pass with bounded output: whitespace and control runs collapse to one space
+    // while copying, so neither "1234  5678" nor tab padding at a bound can leave a
+    // digit run unmasked, and the copy never grows with the provider's message.
+    let mut input = String::new();
+    let mut kept = 0usize;
+    let mut pending_space = false;
+    let mut truncated = false;
+    for (scanned, c) in message.chars().enumerate() {
+        if scanned >= STRIPE_MESSAGE_SCAN_MAX {
+            truncated = true;
+            break;
+        }
+        if is_bidi(c) {
+            continue;
+        }
+        if c.is_whitespace() || c.is_control() {
+            pending_space = kept > 0;
+            continue;
+        }
+        if kept + 1 + usize::from(pending_space) > STRIPE_MESSAGE_INPUT_MAX {
+            truncated = true;
+            break;
+        }
+        if pending_space {
+            input.push(' ');
+            kept += 1;
+            pending_space = false;
+        }
+        input.push(c);
+        kept += 1;
+    }
+    if truncated {
+        // Cut at a bound: drop a digit run cut there so no partial number survives.
+        let keep = input.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ' || c == '-').len();
+        input.truncate(keep);
+    }
+    DIGIT_RUN.replace_all(&input, "[number removed]").into_owned()
+}
+
+/// Characters of a normalised Stripe message that are masked (bounds the regex work).
+const STRIPE_MESSAGE_INPUT_MAX: usize = 4096;
+/// Raw characters of a Stripe message that are read at all (bounds the scan).
+const STRIPE_MESSAGE_SCAN_MAX: usize = 4 * STRIPE_MESSAGE_INPUT_MAX;
+
+/// The longest client-facing Stripe message, including the error-type prefix
+/// (`service unavailable: `) that `ErrorKind`'s Display adds when serialized.
+const STRIPE_PUBLIC_MESSAGE_MAX: usize = 300;
+/// Bound on the Stripe message text written to the warning log.
+const STRIPE_LOGGED_MESSAGE_MAX: usize = 1000;
+
 /// Stripe gateway and webhook error policy.
 pub(crate) struct BillingStripeGatewayPolicy;
 
@@ -368,25 +450,52 @@ impl BillingStripeGatewayPolicy {
         )
     }
 
+    // Stripe and HTTP client error text is logged, never returned (#1323).
     pub(crate) fn api_request_failed(err: impl std::fmt::Display) -> ErrorKind {
-        ErrorKind::Unavailable(format!("Stripe API request failed: {err}"))
+        log_dependency_failure("stripe", "send request", err);
+        ErrorKind::Unavailable("Stripe API request failed; try again in a few minutes".to_string())
     }
 
     pub(crate) fn api_response_read_failed(err: impl std::fmt::Display) -> ErrorKind {
-        ErrorKind::Unavailable(format!("failed to read Stripe API response: {err}"))
+        log_dependency_failure("stripe", "read response", err);
+        ErrorKind::Unavailable("failed to read Stripe API response; try again in a few minutes".to_string())
     }
 
     pub(crate) fn api_response_decode_failed(err: impl std::fmt::Display) -> ErrorKind {
-        ErrorKind::Unavailable(format!("failed to decode Stripe API response: {err}"))
+        log_dependency_failure("stripe", "decode response", err);
+        ErrorKind::Unavailable("failed to decode Stripe API response; try again in a few minutes".to_string())
     }
 
-    pub(crate) fn api_error_from_status(status: u16, message: String) -> ErrorKind {
+    /// `message` is Stripe's own error text: logged, and returned only for
+    /// `card_error`, which Stripe documents as safe to show the customer.
+    pub(crate) fn api_error_from_status(status: u16, error_type: Option<&str>, message: String) -> ErrorKind {
+        // One reduction (bounded input, bidi removed, digit runs masked) feeds both
+        // the log and, for card errors, the client.
+        let reduced = plain_text(&message);
+        let logged: String = reduced.chars().take(STRIPE_LOGGED_MESSAGE_MAX).collect();
+        log_dependency_failure("stripe", &format!("HTTP {status} {}", stripe_error_type_label(error_type)), logged);
+        let is_card = error_type == Some("card_error");
+        // The card text is capped so prefix + text stays within the public maximum.
+        let public = |kind: fn(String) -> ErrorKind, fixed: &str| -> ErrorKind {
+            let prefix = kind(String::new()).to_string().chars().count();
+            let budget = STRIPE_PUBLIC_MESSAGE_MAX.saturating_sub(prefix);
+            let card = is_card.then(|| reduced.chars().take(budget).collect::<String>()).filter(|m| !m.is_empty());
+            kind(card.unwrap_or_else(|| fixed.to_string()))
+        };
         match status {
-            400 => ErrorKind::Validation(message),
+            400 => public(
+                ErrorKind::Validation,
+                "Stripe rejected the billing request; check the plan and payment details, then try again",
+            ),
             401 | 403 => ErrorKind::Unavailable("Stripe credentials rejected".to_string()),
-            409 => ErrorKind::Conflict(message),
-            429 | 500 | 502 | 503 | 504 => ErrorKind::Unavailable(format!("Stripe API unavailable: {message}")),
-            _ => ErrorKind::Unavailable(message),
+            409 => public(
+                ErrorKind::Conflict,
+                "Stripe reported a conflicting billing change; refresh the billing page, then try again",
+            ),
+            429 | 500 | 502 | 503 | 504 => {
+                public(ErrorKind::Unavailable, "Stripe API unavailable; try again in a few minutes")
+            }
+            _ => public(ErrorKind::Unavailable, &format!("Stripe API returned HTTP {status}")),
         }
     }
 
@@ -713,21 +822,47 @@ mod tests {
         assert!(format!("{}", BillingStripeGatewayPolicy::invalid_invoice_object("bad")).contains("invoice object"));
 
         assert!(matches!(
-            BillingStripeGatewayPolicy::api_error_from_status(400, "bad".into()),
+            BillingStripeGatewayPolicy::api_error_from_status(400, None, "bad".into()),
             ErrorKind::Validation(_)
         ));
         assert!(matches!(
-            BillingStripeGatewayPolicy::api_error_from_status(403, "nope".into()),
+            BillingStripeGatewayPolicy::api_error_from_status(403, None, "nope".into()),
             ErrorKind::Unavailable(_)
         ));
         assert!(matches!(
-            BillingStripeGatewayPolicy::api_error_from_status(409, "conflict".into()),
+            BillingStripeGatewayPolicy::api_error_from_status(409, None, "conflict".into()),
             ErrorKind::Conflict(_)
         ));
         assert!(
-            format!("{}", BillingStripeGatewayPolicy::api_error_from_status(503, "down".into()))
+            format!("{}", BillingStripeGatewayPolicy::api_error_from_status(503, None, "down".into()))
                 .contains("unavailable")
         );
+    }
+
+    #[test]
+    fn stripe_errors_stay_out_of_client_messages() {
+        use crate::domain::dependency_error::test_support::dependency_error_with_secret;
+        let (stripe_error, host, secret) = dependency_error_with_secret();
+
+        type Helper = fn(&str) -> ErrorKind;
+        let cases: [(&str, Helper); 6] = [
+            ("request", |e| BillingStripeGatewayPolicy::api_request_failed(e)),
+            ("read", |e| BillingStripeGatewayPolicy::api_response_read_failed(e)),
+            ("decode", |e| BillingStripeGatewayPolicy::api_response_decode_failed(e)),
+            ("status 400", |e| {
+                BillingStripeGatewayPolicy::api_error_from_status(400, Some("api_error"), e.to_string())
+            }),
+            ("status 409", |e| {
+                BillingStripeGatewayPolicy::api_error_from_status(409, Some("api_error"), e.to_string())
+            }),
+            ("status 503", |e| BillingStripeGatewayPolicy::api_error_from_status(503, None, e.to_string())),
+        ];
+        for (label, helper) in cases {
+            let kind = helper(&stripe_error);
+            let body = AppError::from(kind).to_string();
+            assert!(!body.contains(host), "{label}: client message must not carry the Stripe error (host marker)");
+            assert!(!body.contains(&secret), "{label}: client message must not carry the secret marker");
+        }
     }
 
     #[test]
@@ -748,11 +883,135 @@ mod tests {
             format!("{}", stripe_api_response_body::<TestStripeResponse>("not-json").unwrap_err().kind)
                 .contains("failed to decode Stripe API response")
         );
-        assert_eq!(
-            stripe_api_error_message(r#"{"error":{"message":"card declined"}}"#).as_deref(),
-            Some("card declined")
+        let card = stripe_api_error(r#"{"error":{"type":"card_error","message":"card declined"}}"#);
+        assert_eq!(card.error_type.as_deref(), Some("card_error"));
+        assert_eq!(card.message.as_deref(), Some("card declined"));
+        let unparsed = stripe_api_error("not-json");
+        assert!(unparsed.error_type.is_none() && unparsed.message.is_none());
+    }
+
+    #[test]
+    fn stripe_card_text_fits_the_public_limit_with_its_prefix() {
+        let long = "Your card was declined. ".repeat(40);
+        for status in [400, 402, 409, 503] {
+            let kind = BillingStripeGatewayPolicy::api_error_from_status(status, Some("card_error"), long.clone());
+            let serialized = AppError::from(kind).to_string();
+            assert!(
+                serialized.chars().count() <= 300,
+                "serialized card message (with prefix) must be at most 300 chars"
+            );
+            assert!(serialized.contains("Your card was declined."), "card text still passes through");
+        }
+    }
+
+    #[test]
+    fn stripe_card_text_drops_bidi_controls_and_masks_card_numbers() {
+        let digits = "1234 5678 9012 3456";
+        let raw = format!("Your card \u{202E}ending{} {digits} was declined", '\u{2066}');
+        let kind = BillingStripeGatewayPolicy::api_error_from_status(402, Some("card_error"), raw);
+        let shown = AppError::from(kind).to_string();
+        assert!(!shown.contains('\u{202E}') && !shown.contains('\u{2066}'), "bidi controls must be dropped");
+        assert!(!shown.contains(digits), "a 12+ digit run must be masked (card-number marker)");
+        assert!(!shown.contains("9012"), "no digit group of the masked run survives");
+        assert!(shown.contains("was declined"), "surrounding text remains");
+
+        let double_spaced = "1234  5678  9012  3456";
+        let kind = BillingStripeGatewayPolicy::api_error_from_status(
+            402,
+            Some("card_error"),
+            format!("card {double_spaced} expired"),
         );
-        assert_eq!(stripe_api_error_message("not-json"), None);
+        let shown = AppError::from(kind).to_string();
+        assert!(!shown.contains("9012"), "double-spaced digit groups are masked after normalisation");
+        assert!(!shown.contains("1234 5678"), "no collapsed card-number prefix survives");
+        assert_eq!(plain_text(&format!("card {double_spaced}")), "card [number removed]", "log text is reduced too");
+
+        for separated in ["1234 - 5678 - 9012 - 3456", "1234 -- 5678 - - 9012 3456", "1234-  -5678 9012-3456"] {
+            let kind = BillingStripeGatewayPolicy::api_error_from_status(
+                402,
+                Some("card_error"),
+                format!("card {separated} declined"),
+            );
+            let shown = AppError::from(kind).to_string();
+            assert!(!shown.contains("9012"), "separator runs between digit groups are masked (client)");
+            assert!(shown.contains("declined"), "surrounding text remains (client)");
+            let logged = plain_text(&format!("card {separated} declined"));
+            assert!(!logged.contains("9012"), "separator runs between digit groups are masked (log)");
+            assert_eq!(logged, "card [number removed] declined", "the logged text is the same reduction");
+        }
+
+        let cut = format!("{}1234 5678 9012 3456", "x".repeat(STRIPE_MESSAGE_INPUT_MAX - 8));
+        assert!(!plain_text(&cut).contains("1234"), "a digit run cut at the input bound does not survive");
+
+        // Padding longer than the scan budget: the read stops inside the number's lead-in.
+        let padded = format!("card 1234 5678{}9012 3456", " ".repeat(STRIPE_MESSAGE_SCAN_MAX));
+        assert_eq!(plain_text(&padded), "card", "a digit run cut by the scan budget does not survive");
+
+        // The raw first 4096 characters end, after tab/space padding, in the first
+        // eight digits of a 16-digit number; normalising first keeps them masked.
+        for (pad, gap) in [("\t \t", "\t"), (" \t\t ", " \t"), ("\t\t", "\t \t")] {
+            let head = "1234 5678";
+            let filler = STRIPE_MESSAGE_INPUT_MAX - pad.chars().count() - head.len() - gap.chars().count();
+            let raw = format!("{}{pad}{head}{gap}9012 3456 declined", "x".repeat(filler));
+            assert!(raw.chars().take(STRIPE_MESSAGE_INPUT_MAX).collect::<String>().ends_with(&format!("{head}{gap}")));
+            let logged = plain_text(&raw);
+            let kind = BillingStripeGatewayPolicy::api_error_from_status(402, Some("card_error"), raw);
+            let shown = AppError::from(kind).to_string();
+            for (label, text) in [("log", &logged), ("client", &shown)] {
+                assert!(!text.chars().any(|c| c.is_ascii_digit()), "no card digit survives the padded cut ({label})");
+            }
+        }
+
+        let hyphenated = "1234-5678-9012-3456";
+        let kind = BillingStripeGatewayPolicy::api_error_from_status(
+            402,
+            Some("card_error"),
+            format!("card {hyphenated} expired"),
+        );
+        assert!(!AppError::from(kind).to_string().contains("9012"), "hyphen-separated digit runs are masked too");
+
+        let short = BillingStripeGatewayPolicy::api_error_from_status(
+            402,
+            Some("card_error"),
+            "Card ending 4242 was declined".into(),
+        );
+        assert!(AppError::from(short).to_string().contains("4242"), "a short digit group (last four) is kept");
+    }
+
+    #[test]
+    fn stripe_error_type_is_allowlisted_before_logging() {
+        assert_eq!(stripe_error_type_label(Some("card_error")), "card_error");
+        assert_eq!(stripe_error_type_label(Some("invalid_request_error")), "invalid_request_error");
+        assert_eq!(stripe_error_type_label(Some("sk_live_not_a_type")), "other", "unknown types are not echoed");
+        assert_eq!(stripe_error_type_label(None), "unknown");
+    }
+
+    #[test]
+    fn stripe_card_error_text_passes_through_and_other_types_stay_hidden() {
+        let card = BillingStripeGatewayPolicy::api_error_from_status(
+            402,
+            Some("card_error"),
+            "Your card was declined.\n".to_string(),
+        );
+        assert!(matches!(card, ErrorKind::Unavailable(_)), "402 keeps its existing status mapping");
+        assert_eq!(AppError::from(card).to_string(), "service unavailable: Your card was declined.");
+
+        let card_400 =
+            BillingStripeGatewayPolicy::api_error_from_status(400, Some("card_error"), "Your card has expired.".into());
+        assert!(matches!(card_400, ErrorKind::Validation(ref m) if m == "Your card has expired."));
+
+        let marker = uuid::Uuid::new_v4().simple().to_string();
+        for status in [400, 402, 409, 503] {
+            let hidden = BillingStripeGatewayPolicy::api_error_from_status(
+                status,
+                Some("api_error"),
+                format!("No such price: price_{marker}"),
+            );
+            assert!(
+                !AppError::from(hidden).to_string().contains(&marker),
+                "an api_error message must stay hidden (marker) at every status"
+            );
+        }
     }
 
     #[test]

@@ -22,6 +22,7 @@ use crate::domain::agent::{
     AgentContainerRuntimePolicy, AgentContainerStartOutcome, AgentContainerStopOutcome, ContainerAgent,
 };
 use crate::domain::context::{ContextFeature, ContextFeatureFlags};
+use crate::domain::dependency_error::log_dependency_failure;
 use crate::repositories::agent::AgentRepository;
 use crate::repositories::orchestration::{OrchestrationTaskRepository, ParticipantRepository};
 use crate::services::admin::PlatformAdminAuthority;
@@ -95,7 +96,7 @@ impl From<PlatformError> for ContainerAdmissionError {
     fn from(error: PlatformError) -> Self {
         match error {
             PlatformError::SecurityViolation(_) => Self::Rejected(
-                AgentContainerRuntimePolicy::lifecycle_action_unavailable(
+                AgentContainerRuntimePolicy::lifecycle_action_refused(
                     "verify security for",
                     "container security requirements are not met",
                 )
@@ -109,7 +110,7 @@ impl From<PlatformError> for ContainerAdmissionError {
 impl ContainerAdmissionError {
     fn inspection_unavailable() -> Self {
         Self::Unavailable(
-            AgentContainerRuntimePolicy::lifecycle_action_unavailable(
+            AgentContainerRuntimePolicy::lifecycle_action_refused(
                 "verify security for",
                 "security inspection is temporarily unavailable; try again",
             )
@@ -269,11 +270,11 @@ impl AgentContainerControlService {
                 }
                 Err(err) if err.is_not_found() => {
                     tracing::warn!(
-                        error = %err,
                         agent_id = %agent_id,
                         container_id = %container_id,
                         "agent container reference is stale; creating a replacement"
                     );
+                    log_dependency_failure("docker", "inspect stale agent container", &err);
                     if !self.agents.clear_container(scope, agent_id, container_id).await? {
                         return Err(AgentContainerRuntimePolicy::container_changed_during_lifecycle().into());
                     }
@@ -387,10 +388,10 @@ impl AgentContainerControlService {
         if !matches!(&created, Ok(info) if info.image_id == identity.id) {
             if let Err(cleanup_err) = docker.remove_container(&container_id, true).await {
                 tracing::warn!(
-                    error = %cleanup_err,
                     container_id = %container_id,
                     "failed to remove container after image identity verification failed"
                 );
+                log_dependency_failure("docker", "remove agent container after identity mismatch", cleanup_err);
             }
             match created {
                 Ok(info) => tracing::error!(
@@ -399,12 +400,14 @@ impl AgentContainerControlService {
                     actual_image_id = %info.image_id,
                     "created agent container image identity mismatch"
                 ),
-                Err(err) => tracing::error!(
-                    container_id = %container_id,
-                    expected_image_id = %identity.id,
-                    error = %err,
-                    "could not verify created agent container image identity"
-                ),
+                Err(err) => {
+                    tracing::error!(
+                        container_id = %container_id,
+                        expected_image_id = %identity.id,
+                        "could not verify created agent container image identity"
+                    );
+                    log_dependency_failure("docker", "inspect created agent container", err);
+                }
             }
             return Err(AgentContainerRuntimePolicy::image_identity_unavailable(&image).into());
         }
@@ -416,22 +419,16 @@ impl AgentContainerControlService {
             .await
         {
             if let Err(cleanup_err) = docker.remove_container(&container_id, true).await {
-                tracing::warn!(
-                    error = %cleanup_err,
-                    container_id = %container_id,
-                    "failed to clean up container after DB persist failure"
-                );
+                tracing::warn!(container_id = %container_id, "failed to clean up container after DB persist failure");
+                log_dependency_failure("docker", "remove agent container after DB persist failure", cleanup_err);
             }
             return Err(err);
         }
 
         if let Err(err) = docker.start_container(&container_id).await {
             if let Err(cleanup_err) = docker.remove_container(&container_id, true).await {
-                tracing::warn!(
-                    error = %cleanup_err,
-                    container_id = %container_id,
-                    "failed to clean up container after start failure"
-                );
+                tracing::warn!(container_id = %container_id, "failed to clean up container after start failure");
+                log_dependency_failure("docker", "remove agent container after start failure", cleanup_err);
             }
             match self.agents.clear_container(scope, agent_id, &container_id).await {
                 Ok(true) => {}
@@ -666,7 +663,8 @@ impl AgentContainerControlService {
         let created = docker.inspect_container(&container_id).await;
         if !matches!(&created, Ok(info) if info.image_id == image.identity.id) {
             if let Err(cleanup_err) = docker.remove_container(&container_id, true).await {
-                tracing::warn!(error = %cleanup_err, %container_id, "failed to remove roll container after image identity mismatch");
+                tracing::warn!(%container_id, "failed to remove roll container after image identity mismatch");
+                log_dependency_failure("docker", "remove roll container after identity mismatch", cleanup_err);
             }
             return Err(AgentContainerRuntimePolicy::image_identity_unavailable(&image.configured_source).into());
         }
@@ -683,13 +681,15 @@ impl AgentContainerControlService {
         .await?
         {
             if let Err(cleanup_err) = docker.remove_container(&container_id, true).await {
-                tracing::warn!(error = %cleanup_err, %container_id, "failed to clean up roll container after DB CAS failure");
+                tracing::warn!(%container_id, "failed to clean up roll container after DB CAS failure");
+                log_dependency_failure("docker", "remove roll container after DB CAS failure", cleanup_err);
             }
             return Err(AgentContainerRuntimePolicy::container_changed_during_lifecycle().into());
         }
         if let Err(err) = docker.start_container(&container_id).await {
             if let Err(cleanup_err) = docker.remove_container(&container_id, true).await {
-                tracing::warn!(error = %cleanup_err, %container_id, "failed to clean up roll container after start failure");
+                tracing::warn!(%container_id, "failed to clean up roll container after start failure");
+                log_dependency_failure("docker", "remove roll container after start failure", cleanup_err);
             }
             let _ = AgentRepository::clear_container_as_platform_admin_in_tx(
                 tx,
@@ -806,11 +806,11 @@ impl AgentContainerControlService {
             }
             Err(err) => {
                 tracing::warn!(
-                    error = %err,
                     agent_id = %agent_id,
                     container_id,
                     "could not verify agent container stopped; leaving DB row for reconciliation"
                 );
+                log_dependency_failure("docker", "inspect agent container after stop", &err);
                 AgentContainerStopOutcome::Unconfirmed
             }
         })
@@ -875,8 +875,9 @@ impl AgentContainerControlService {
                 }
             }
             Err(err) => {
+                // Docker text goes only through the redacted helper (warn level) (#1323).
+                log_dependency_failure("docker", "reconcile: inspect agent container", &err);
                 tracing::debug!(
-                    error = %err,
                     agent_id = %agent_id,
                     container_id = %container_id,
                     "reconcile: inspect failed; leaving reference for the next sweep"
@@ -1196,16 +1197,17 @@ where
         Ok(()) => {}
         Err(err) if err.is_not_found() => {}
         Err(first) => {
-            tracing::warn!(error = %first, "transient docker error during stop; retrying once");
+            tracing::warn!("transient docker error during stop; retrying once");
+            log_dependency_failure("docker", "stop or remove agent container", &first);
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             match op().await {
                 Ok(()) => {}
                 Err(err) if err.is_not_found() => {}
                 Err(second) => {
                     tracing::warn!(
-                        error = %second,
                         "docker op still failing after retry; the post-condition inspect decides the outcome"
                     );
+                    log_dependency_failure("docker", "stop or remove agent container (retry)", &second);
                 }
             }
         }

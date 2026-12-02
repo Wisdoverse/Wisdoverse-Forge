@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::domain::observability::AuditListPage;
 pub(crate) use crate::domain::observability::audit_data_response;
+use crate::domain::project_clone::CloneEvent;
 use crate::repositories::audit::AuditRepository;
 
 /// Business logic layer for audit log operations.
@@ -33,7 +34,15 @@ impl AuditService {
         offset: i64,
     ) -> AppResult<Vec<AuditLogEntry>> {
         let page = AuditListPage::new(limit, offset);
-        self.repo.list(scope.org_id(), action, resource_type, page.limit(), page.offset()).await
+        let entries = self.repo.list(scope.org_id(), action, resource_type, page.limit(), page.offset()).await?;
+        // #1323: historical clone.failed rows may hold git or Docker text.
+        Ok(entries
+            .into_iter()
+            .map(|mut entry| {
+                entry.details = CloneEvent::public_audit_details(&entry.action, entry.details);
+                entry
+            })
+            .collect())
     }
 
     /// Log an action to the audit trail — callable from other modules.

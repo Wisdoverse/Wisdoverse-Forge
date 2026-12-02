@@ -188,6 +188,52 @@ describe('AuthPage beginner guidance', () => {
     expect(window.location.search).toBe('')
   })
 
+  test('turns the fixed sso_failed callback code into a concrete sign-in choice', async () => {
+    window.history.replaceState({}, '', '/login?auth_error=sso_failed')
+    const page = new AuthPage(createAuthManager())
+
+    await page.show()
+
+    expect(bodyText()).toContain(
+      'Choose Password sign-in or a listed sign-in button, then start sign-in again. If it still fails, ask an owner or admin to check the sign-in option for this page.'
+    )
+    expect(bodyText()).not.toContain('sso_failed')
+    expect(window.location.search).toBe('')
+  })
+
+  test.each([
+    [
+      'sso_invalid_request',
+      'Start sign-in again from this page. This sign-in link expired or could not be verified.',
+    ],
+    [
+      'sso_account_not_allowed',
+      'Ask an owner or admin to check your access. This account is not allowed to sign in here.',
+    ],
+  ])('turns the %s callback code into plain copy', async (code, copy) => {
+    window.history.replaceState({}, '', `/login?auth_error=${code}`)
+    const page = new AuthPage(createAuthManager())
+
+    await page.show()
+
+    expect(bodyText()).toContain(copy)
+    expect(bodyText()).not.toContain(code)
+    expect(window.location.search).toBe('')
+  })
+
+  test('turns the bare access_denied callback code into the cancelled copy', async () => {
+    window.history.replaceState({}, '', '/login?auth_error=access_denied')
+    const page = new AuthPage(createAuthManager())
+
+    await page.show()
+
+    expect(bodyText()).toContain(
+      'Choose Password sign-in or a listed sign-in button, then start sign-in again. Sign-in was cancelled.'
+    )
+    expect(bodyText()).not.toContain('access_denied')
+    expect(window.location.search).toBe('')
+  })
+
   test('turns unknown sign-in URL errors into a concrete sign-in choice', async () => {
     window.history.replaceState({}, '', '/login?auth_error=unexpected_oops')
     const page = new AuthPage(createAuthManager())
