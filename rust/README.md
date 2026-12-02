@@ -154,3 +154,37 @@ A tool error or an incomplete scan returns exit code 2.
 Review each finding before changing a dependency.
 Generated code and build scripts can account for findings such as `prost` and `tonic-prost-build`.
 Use `node scripts/report-rust-unused-deps.mjs --snapshot` to print the current rows when validating a baseline change.
+
+### Verify a Rust test runner change
+
+The Rust Tests job runs the workspace with the pinned nextest CI profile.
+It publishes JUnit results and a test inventory, then runs the workspace doctests with Cargo.
+The separate service steps still count the sidecar JetStream, known-agent authentication, clone image, and Redis presence tests.
+
+For a runner change, compare the two inventories in one checkout with the same toolchain and features.
+From `rust/`, capture the baseline and candidate lists:
+
+```sh
+cargo test --workspace --locked --no-run --message-format json > libtest-binaries.json
+cargo nextest list --workspace --locked --profile ci --run-ignored all --message-format json > nextest-list.json
+cargo test --workspace --locked --doc -- --list
+```
+
+From each Cargo compiler artifact with `profile.test` and an executable, list tests with `--list --format terse`.
+List its ignored tests with `--list --format terse --ignored`. Keep rows ending in `: test`.
+Use Cargo metadata to map the artifact package ID to its package name.
+Compare sorted package, target kind, target name, test name, and ignored status against the nextest JSON suites.
+The workspace doctest command remains the same. Compare its names separately by crate.
+
+After the runner change merges, record five distinct completed main-branch CI run IDs.
+Set `repo` to the GitHub owner and repository.
+For each recorded `run_id`, read the Rust Tests job start time, end time, and conclusion:
+
+```sh
+gh api "repos/$repo/actions/runs/$run_id/jobs" --paginate \
+  --jq '.jobs[] | select(.name == "Rust Tests") | [.started_at, .completed_at, .conclusion] | @tsv'
+```
+
+Use total job time, including the CLI build and service tests, for the 420-second median target.
+
+The December 2 [runner comparison](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46783093958/job/143131695500) produced byte-identical Cargo and nextest inventories for 157 targets, including four empty targets. Nextest ran 3,088 tests successfully and listed 17 as ignored. Cargo retained the same 13 doctest harnesses and five ignored examples. All eleven explicit service cases passed. The full PR job took 1,371 seconds, including 261 seconds running the nextest cases. The five-run median on `main` must be measured after integration.

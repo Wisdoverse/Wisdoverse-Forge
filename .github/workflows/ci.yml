@@ -194,6 +194,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -U agentforge"
           --health-interval 5s
           --health-timeout 5s
@@ -227,6 +228,18 @@ jobs:
       - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
           workspaces: rust
+      - name: Install pinned cargo-nextest
+        run: CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" bash scripts/install-prebuilt-rust-tool.sh cargo-nextest
+      - name: Verify the PostgreSQL data filesystem
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" sh -ec '
+            data_dir=$(psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SHOW data_directory")
+            filesystem=$(stat -f -c %T "$data_dir")
+            echo "PostgreSQL data directory $data_dir uses $filesystem"
+            test "$filesystem" = tmpfs
+          '
       - name: Check for early successful returns in Rust tests
         run: |
           python3 scripts/check-rust-test-skips.py --self-test
@@ -245,7 +258,28 @@ jobs:
           trap 'docker stop "$broker" >/dev/null' EXIT
           timeout 20 bash -c 'until docker logs "$1" 2>&1 | grep "Server is ready" >/dev/null; do sleep 0.2; done' _ "$broker"
           export NATS_TEST_URL="nats://$(docker port "$broker" 4222/tcp)"
-          cargo test --workspace | python3 -u ../scripts/summarize-rust-tests.py Workspace
+          # Nextest launches each CLI contract in its own process. Build once
+          # and pass the exact executable instead of rebuilding in each test.
+          AGENTFORGE_RUST_BIN=$(cargo build --locked -p agentforge-cli-bin --bin agentforge --message-format json \
+            | jq -er 'select(.reason == "compiler-artifact" and .target.name == "agentforge" and .executable != null) | .executable')
+          export AGENTFORGE_RUST_BIN
+
+          target_dir=$(cargo metadata --locked --no-deps --format-version 1 | jq -er .target_directory)
+          junit="$target_dir/nextest/ci/junit.xml"
+          inventory="$RUNNER_TEMP/rust-nextest-inventory.json"
+          rm -f "$junit"
+          cargo nextest list --workspace --locked --profile ci --run-ignored all --message-format json > "$inventory"
+          nextest_status=0
+          cargo nextest run --workspace --locked --profile ci || nextest_status=$?
+          if [ -f "$junit" ]; then
+            cp "$junit" "$RUNNER_TEMP/rust-nextest-junit.xml"
+            python3 ../scripts/summarize-rust-tests.py Workspace --nextest "$inventory" "$junit"
+          fi
+          if [ "$nextest_status" -ne 0 ]; then
+            exit "$nextest_status"
+          fi
+          test -f "$junit"
+          cargo test --workspace --locked --doc | python3 -u ../scripts/summarize-rust-tests.py "Workspace doctests" 0
           cargo test -p agentforge-sidecar -- --ignored | python3 -u ../scripts/summarize-rust-tests.py "Sidecar JetStream" 3
       - name: Run known-agent NATS auth-callout integration test
         shell: bash
@@ -266,6 +300,16 @@ jobs:
         env:
           REDIS_TEST_URL: redis://127.0.0.1:6379
         run: cargo test -p agentforge-jobs --test presence_redis_test -- --ignored | python3 -u ../scripts/summarize-rust-tests.py "Redis presence" 5
+
+      - name: Upload workspace nextest results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-nextest-results
+          path: |
+            ${{ runner.temp }}/rust-nextest-junit.xml
+            ${{ runner.temp }}/rust-nextest-inventory.json
+          if-no-files-found: ignore
 
   # ---------------------------------------------------------------------------
   # E2E smoke — Playwright against an ephemeral, self-contained seeded stack.
