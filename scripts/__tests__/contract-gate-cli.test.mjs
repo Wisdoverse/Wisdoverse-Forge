@@ -5,8 +5,43 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { findingsFromScan } from '../report-rust-unused-deps.mjs'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+
+test('prop_contract_drift_rust_unused_rows_match_scanner_exit_status', () => {
+  // A complete scan exits 0 for zero rows or 1 for findings. Any mismatch,
+  // malformed result or scanner diagnostic must fail the report.
+  const scan = (stdout, status, stderr = '') => findingsFromScan({ stdout, status, stderr })
+  const reported = JSON.stringify({
+    crates: [
+      { manifest_path: 'rust/Cargo.toml', package_name: 'example', unused: ['z', 'a', 'a'] },
+    ],
+  })
+  assert.deepEqual(scan('{}\n', 0), new Set())
+  assert.deepEqual(
+    scan(reported, 1),
+    new Set(['rust/Cargo.toml\texample\ta', 'rust/Cargo.toml\texample\tz'])
+  )
+
+  for (const [output, status, stderr, diagnostic] of [
+    ['{', 0, '', /JSON/],
+    ['[]', 0, '', /Unrecognized cargo-machete JSON output/],
+    ['{"unexpected":[]}', 0, '', /Unrecognized cargo-machete JSON output/],
+    [
+      '{"crates":[{"package_name":"example","unused":["a"]}]}',
+      1,
+      '',
+      /Unrecognized cargo-machete crate record/,
+    ],
+    ['{}', 1, '', /does not match the exit status/],
+    [reported, 0, '', /does not match the exit status/],
+    [reported, 1, 'metadata failed', /metadata failed/],
+    ['{}', 2, '', /cargo-machete failed \(2\)/],
+  ]) {
+    assert.throws(() => scan(output, status, stderr), diagnostic)
+  }
+})
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-contract-gate-'))

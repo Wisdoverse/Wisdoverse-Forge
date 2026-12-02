@@ -45,6 +45,18 @@ Paths are relative to the repository root. Vocabulary follows the [glossary](glo
 | A task reaches a terminal state before the participant that ran it is released for another claim. A participant may be released after a committed quota block (`rust/crates/api/src/services/orchestration.rs`). | `rust/crates/api/tests/orchestration_terminal_release_test.rs`                                                                                                                                                         | tested by example      | none           |
 | The agent lifecycle sequence never goes negative, and the generation fingerprint is NULL or 64 lowercase hex characters.                                                                                         | Constraint `agents_lifecycle_sequence_valid`, added in `rust/crates/db/migrations/095_agent_lifecycle_event_receipts.sql` and validated in `rust/crates/db/migrations/097_validate_agent_lifecycle_event_receipts.sql` | proved by construction | none           |
 
+## Task and Agent creation input
+
+The two creation forms share a finite test input domain for names and titles.
+Blank values produce accessible, visible guidance and no create call. A valid
+value reaches the Task submit callback or the Agent API request once with its
+edges trimmed and internal spaces preserved. Success closes the form.
+
+The Task property checks both the focused inline title alert and the submit
+banner for whitespace-only titles. The Agent property also verifies that a
+configured provider with a missing model shows its recovery banner without
+making a create request.
+
 ## Messaging and realtime
 
 | Invariant                                                                                                                                                                                               | Guard today                                                                                                                                                                                                                                                                                   | Strength               | Tracking issue |
@@ -97,6 +109,19 @@ A property in `tests/unit/app/useWsDispatch.test.ts` varies the event category, 
 It covers both permission names, blocked events, and suppressed streaming updates.
 It also rejects malformed required fields without changing the feed or board store.
 The #1365 decoder evidence here covers the activity event branch.
+
+## EVENTS stream startup provisioning
+
+The server runs `streams::ensure` before connecting the event worker. On a
+fresh JetStream broker it creates `EVENTS` for `events.ingest.>` with file
+storage, limits retention, a 24-hour age limit, oldest-first discard, and no
+per-subject message cap. Repeated startup provisioning preserves existing
+messages and continues their sequence on a compatible stream.
+
+`prop_contract_drift_events_boot_preserves_stream_and_sequence` exercises the
+production function on a dedicated test broker. A pre-existing memory-backed
+`EVENTS` is a repair boundary. JetStream rejects the storage-type update and
+startup provisioning reports the error while leaving that stream in place.
 
 ## Provider HTTP error classification
 

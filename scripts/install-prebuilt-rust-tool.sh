@@ -4,7 +4,7 @@
 # rebuilt the tool from source on every cache-miss (5-10 min per tool).
 #
 # Usage: scripts/install-prebuilt-rust-tool.sh <tool>
-# <tool> ∈ { sccache | cargo-nextest | cargo-audit | cargo-auditable }
+# <tool> ∈ { sccache | cargo-nextest | cargo-audit | cargo-auditable | cargo-machete }
 #
 # Idempotent: skips if $CARGO_HOME/bin/<tool> already exists (cache hit).
 #
@@ -31,7 +31,7 @@ tool="${1:-}"
 # `-x` and silently short-circuits the install to a no-op "already
 # present" success.
 case "$tool" in
-  sccache | cargo-nextest | cargo-audit | cargo-auditable)
+  sccache | cargo-nextest | cargo-audit | cargo-auditable | cargo-machete)
     ;;
   "")
     echo "[install-prebuilt-rust-tool] usage: $0 <tool>" >&2
@@ -71,6 +71,13 @@ case "$tool" in
     url="https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv${version}/cargo-audit-x86_64-unknown-linux-musl-v${version}.tgz"
     archive_fmt=gz
     inner_path="cargo-audit-x86_64-unknown-linux-musl-v${version}/cargo-audit"
+    ;;
+  cargo-machete)
+    version=0.10.1
+    sha256=785d381985140ffa172246d82089adeb7f2eb9c774d961c48f77a4494023afb5
+    url="https://github.com/bnjbvr/cargo-machete/releases/download/v${version}/cargo-machete-v${version}-x86_64-unknown-linux-musl.tar.gz"
+    archive_fmt=gz
+    inner_path="cargo-machete-v${version}-x86_64-unknown-linux-musl/cargo-machete"
     ;;
   cargo-auditable)
     version=0.7.4

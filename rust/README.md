@@ -3,11 +3,12 @@
 ## Quick Start
 
 Install the Rust toolchain, the protobuf compiler, and Git.
-For the full workspace test suite, use a PostgreSQL test server and a disposable JetStream broker.
+For the full workspace test suite, use a PostgreSQL test server and two disposable JetStream brokers.
 
 - Set `DATABASE_URL` to the PostgreSQL test database. Use a role that can create and drop SQLx test databases.
 - Put Git and standard Unix fixture tools on `PATH`.
-- Set `NATS_TEST_URL` to a disposable broker with JetStream enabled. See [JetStream integration tests](#jetstream-integration-tests) for a local Docker recipe.
+- Set `NATS_TEST_URL` to a disposable broker with JetStream enabled and `NATS_BOOT_TEST_URL` to a separate fresh JetStream broker.
+  See [JetStream integration tests](#jetstream-integration-tests) for a local Docker recipe.
 
 From the repository root, run:
 
@@ -107,7 +108,11 @@ From `rust/`, run:
 )
 ```
 
-The Rust Tests CI job starts its own broker for the workspace and sidecar tests.
+For the server startup stream property, start a separate disposable broker using
+the same Docker recipe. Export its URL as `NATS_BOOT_TEST_URL` and run
+`cargo test -p agentforge-server --bin agentforge-server prop_contract_drift_events_boot_preserves_stream_and_sequence`.
+The property requires a fresh broker and verifies provisioning against its real
+stored messages. CI starts both brokers and runs the property in the workspace tests.
 
 ### Clone image integration tests
 
@@ -148,9 +153,43 @@ node scripts/report-rust-unused-deps.mjs
 The report compares the current Rust workspace with `rust/unused-dependencies-baseline.tsv`.
 Each row has a repository-relative manifest path, package name, and dependency name.
 The scanner excludes build output and the vendored SQLx sources under `rust/third_party`.
-A successful scan reports additions and removals with exit code 0.
+A successful scan reports additions and removals with exit code 0, including when there are no findings.
 A tool error or an incomplete scan returns exit code 2.
 
 Review each finding before changing a dependency.
-Generated code and build scripts can account for findings such as `prost` and `tonic-prost-build`.
+Check generated code, build scripts and feature-specific targets for uses the scanner may miss.
 Use `node scripts/report-rust-unused-deps.mjs --snapshot` to print the current rows when validating a baseline change.
+
+### Verify a Rust test runner change
+
+The Rust Tests job runs the workspace with the pinned nextest CI profile.
+It publishes JUnit results and a test inventory, then runs the workspace doctests with Cargo.
+The separate service steps still count the sidecar JetStream, known-agent authentication, clone image, and Redis presence tests.
+
+For a runner change, compare the two inventories in one checkout with the same toolchain and features.
+From `rust/`, capture the baseline and candidate lists:
+
+```sh
+cargo test --workspace --locked --no-run --message-format json > libtest-binaries.json
+cargo nextest list --workspace --locked --profile ci --run-ignored all --message-format json > nextest-list.json
+cargo test --workspace --locked --doc -- --list
+```
+
+From each Cargo compiler artifact with `profile.test` and an executable, list tests with `--list --format terse`.
+List its ignored tests with `--list --format terse --ignored`. Keep rows ending in `: test`.
+Use Cargo metadata to map the artifact package ID to its package name.
+Compare sorted package, target kind, target name, test name, and ignored status against the nextest JSON suites.
+The workspace doctest command remains the same. Compare its names separately by crate.
+
+After the runner change merges, record five distinct completed main-branch CI run IDs.
+Set `repo` to the GitHub owner and repository.
+For each recorded `run_id`, read the Rust Tests job start time, end time, and conclusion:
+
+```sh
+gh api "repos/$repo/actions/runs/$run_id/jobs" --paginate \
+  --jq '.jobs[] | select(.name == "Rust Tests") | [.started_at, .completed_at, .conclusion] | @tsv'
+```
+
+Use total job time, including the CLI build and service tests, for the 420-second median target.
+
+The December 2 [runner comparison](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46783093958/job/143131695500) produced byte-identical Cargo and nextest inventories for 157 targets, including four empty targets. Nextest ran 3,088 tests successfully and listed 17 as ignored. Cargo retained the same 13 doctest harnesses and five ignored examples. All eleven explicit service cases passed. The full PR job took 1,371 seconds, including 261 seconds running the nextest cases. The five-run median on `main` must be measured after integration.

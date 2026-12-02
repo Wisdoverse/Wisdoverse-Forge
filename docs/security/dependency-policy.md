@@ -6,11 +6,40 @@ CI runs `npm audit` and `trivy fs` on pull requests to `main`.
 
 The [Security workflow](../../.github/workflows/security.yml) runs `cargo audit` every Monday and on manual runs.
 On pull requests to `main`, it runs the Rust audit when a Cargo manifest, lockfile, or Rust audit policy file changes.
-The Rust audit fails if it finds a vulnerability of any severity or cannot complete.
-RustSec informational warnings, such as unmaintained dependencies, remain visible in the report.
+The Rust audit fails if a vulnerability is found or the scanner cannot complete.
+Informational warnings remain visible and follow the scanner's configured exit policy.
 The Security workflow runs its npm audit only on scheduled and manual runs.
 
-With `cargo-audit` installed, run `make -C rust audit` to scan the Rust lockfile locally.
+Install `cargo-audit` and Python 3, then run `make -C rust audit` to run the same
+Rust gate as CI.
+
+### Temporary exception for the NATS dependency chain
+
+The Platform CLI's TUF signing dependency resolves to `curve25519-dalek`
+5.1.0 through `ed25519-dalek` 3.0.0. The remaining 4.1.3 copy is used by
+`nkeys`, through `ed25519-dalek` 2.2.0 and `crypto_box` 0.9.1.
+
+Until **2026-12-16 00:00 UTC**, the audit may accept the crates.io 4.1.3 copy
+for [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
+when it is the only vulnerability and Cargo reports a stable Linux x86_64 GNU
+build with the qualified SIMD configuration and no nightly flag. The affected
+AVX-512 backend in 4.1.3 requires nightly. The gate checks the effective
+configuration of the locked crate on each qualifying audit run. This evidence
+applies to the audited build environment. Use the same direct `rustc`
+configuration for the audit and the build it qualifies. If the build uses a
+compiler wrapper such as sccache, clearing the wrapper for the audit alone
+does not qualify that build.
+
+The first scan remains unfiltered. A second scan on the same lockfile and
+advisory database enforces the scanner's ordinary warning policy. The existing
+`chrono` and `humantime` unmaintained warnings and the `sha2` yanked warning
+remain visible. If the scanner denies them, the gate fails. New warnings also
+block use of the exception.
+
+Track removal in [#1334](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1334)
+and follow the [upstream crypto_box upgrade](https://github.com/RustCrypto/nacl-compat/pull/193).
+The exception expires automatically. Update the NATS dependency chain and
+remove this exception when the locked 4.1.3 copy is gone.
 
 Renovate auto-creates MRs for updates (see Issue #1 Dependency Dashboard).
 

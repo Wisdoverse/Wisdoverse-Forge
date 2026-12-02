@@ -827,11 +827,11 @@
     },
     "e4857258b898329639625c96e25cc11983614ac2": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_task_title_is_required_and_trimmed_on_submit"
     },
     "24f16b71ad31d5ed0526c889857edf6371e8c297": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_agent_creation_rejects_blank_names_and_missing_models"
     },
     "d47f35ed3c9ec8d2544f070e122f2d5b99eae1cc": {
       "class": null,
@@ -988,7 +988,7 @@
     },
     "8a6821c96775da3671ee5a280e5243ee592806ec": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_events_boot_preserves_stream_and_sequence"
     },
     "7930017f023372595d2000b7811298b4fb15200b": {
       "class": "parsing-bounds",
@@ -996,7 +996,7 @@
     },
     "67b65ebe904eb9f197cb01ddbf0e517b3dcdbb3e": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_events_boot_preserves_stream_and_sequence"
     },
     "8587881f162205a0efa5b0d4c31b722fea549df0": {
       "class": "parsing-bounds",

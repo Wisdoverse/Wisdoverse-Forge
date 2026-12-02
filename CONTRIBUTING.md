@@ -91,6 +91,8 @@ Run the union of the checks for every area you touched.
 
 If a change spans multiple areas, run the combined matrix before pushing.
 
+For npm dependency updates, run `npm audit --audit-level=high` from the repository root with access to the configured registry. The required Dependency Audit check fails on high or critical findings or if npm cannot complete the audit. Lower-severity findings remain visible in the report.
+
 ### Deletion PRs
 
 A PR that deletes code must show it broke nothing. In practice that means:
@@ -119,6 +121,11 @@ npm run size:ledger
 # Unused Rust dependencies (needs `cargo install cargo-machete` once)
 cd rust && cargo machete
 ```
+
+CI runs both scanners in the **Unused code reports** job.
+Download `knip.txt` and `cargo-machete.txt` from the `unused-code-reports` artifact.
+Findings are informational. Scanner and configuration errors fail the job.
+For the local Rust command, see the [Rust dependency report](rust/README.md#unused-rust-dependency-report).
 
 How the unused-code tools behave:
 
@@ -316,6 +323,13 @@ engineers.
 For UI changes, PRs should include a screenshot or a concise description of the
 operator path that was tested. For CLI changes, include the command used, the
 target platform, and the expected success output.
+
+The browser copy guard runs with `npm run beginner:ux:copy`. Add line rules in
+`LINE_RULES` in `scripts/check-beginner-ux-copy.mjs`, which reports them in
+declaration order when multiple rules match a line. Use `fileSuffixes` and
+`patterns` when the shared parser-line exclusion applies. Use a `matches`
+predicate for rules that need exact paths or nearby lines. Test changed rules
+in `tests/unit/shared/check-beginner-ux-copy.test.ts`.
 
 ## CLI Platform Standard
 
