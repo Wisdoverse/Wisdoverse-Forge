@@ -326,6 +326,11 @@ declaration order when multiple rules match a line. Use `fileSuffixes` and
 predicate for rules that need exact paths or nearby lines. Test changed rules
 in `tests/unit/shared/check-beginner-ux-copy.test.ts`.
 
+Use `acceptsCopy` for fixtures that should pass and `flagsCopy` for fixtures with
+expected diagnostics. Keep the source text and the expected matching mode in
+each case. Run `npm run test:unit -- tests/unit/shared/check-beginner-ux-copy.test.ts`
+to exercise all 633 cases. Three cases cover the seven recorded mutations.
+
 ## CLI Platform Standard
 
 The Platform CLI and local sidecar are supported product surfaces. Changes to
