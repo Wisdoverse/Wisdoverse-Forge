@@ -430,7 +430,9 @@ mod tests {
     fn task_status_move_table_matches_expected_matrix() {
         // Rows are the current status and columns the next status, both in `TaskStatus::ALL` order:
         // backlog, queued, working, blocked, completed, failed, canceled.
-        const EXPECTED: [[bool; 7]; 7] = [
+        // Sized from `ALL`, so a new status fails to compile here until the matrix covers it.
+        const N: usize = TaskStatus::ALL.len();
+        const EXPECTED: [[bool; N]; N] = [
             [true, true, false, false, false, false, true],    // backlog
             [true, true, true, true, false, false, true],      // queued
             [false, false, false, true, true, true, false],    // working
@@ -464,12 +466,9 @@ mod tests {
     }
 
     #[test]
-    fn closed_task_statuses_reopen_only_through_retry() {
+    fn absorbing_and_closed_predicates_match_the_table() {
         let moves_from =
             |from: TaskStatus| TaskStatus::ALL.into_iter().filter(|&next| from.can_move_to(next)).collect::<Vec<_>>();
-        assert!(moves_from(TaskStatus::Completed).is_empty());
-        assert_eq!(moves_from(TaskStatus::Failed), [TaskStatus::Backlog, TaskStatus::Blocked]);
-        assert_eq!(moves_from(TaskStatus::Canceled), [TaskStatus::Backlog, TaskStatus::Blocked, TaskStatus::Canceled]);
         for status in TaskStatus::ALL {
             assert_eq!(status.is_absorbing(), moves_from(status).is_empty(), "{status}");
             let closed = matches!(status, TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Canceled);
