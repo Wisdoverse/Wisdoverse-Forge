@@ -99,8 +99,7 @@
   },
   "overrides": {
     "flatted": ">=3.4.0",
-    "js-yaml": "4.3.2",
-    "undici": "7.29.1"
+    "js-yaml": "4.3.2"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

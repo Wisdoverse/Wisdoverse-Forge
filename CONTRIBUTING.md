@@ -91,6 +91,8 @@ Run the union of the checks for every area you touched.
 
 If a change spans multiple areas, run the combined matrix before pushing.
 
+For npm dependency updates, run `npm audit --audit-level=high` from the repository root with access to the configured registry. The required Dependency Audit check fails on high or critical findings or if npm cannot complete the audit. Lower-severity findings remain visible in the report.
+
 ### Deletion PRs
 
 A PR that deletes code must show it broke nothing. In practice that means:
