@@ -54,7 +54,7 @@ async fn activate_license(
 ) -> AppResult<Json<serde_json::Value>> {
     let service = make_service(&state);
     let license = service.activate(&auth.scope, &req.license_key).await?;
-    tracing::info!(org_id = %auth.scope.org_id(), license = %license.license_key, "License activated");
+    tracing::info!(org_id = %auth.scope.org_id(), license_id = %license.id, "License activated");
     Ok(Json(license_data_response(license)))
 }
 

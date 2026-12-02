@@ -64,6 +64,6 @@ impl LicenseRepository {
         .bind(scope.org_id().as_uuid())
         .fetch_optional(&self.pool)
         .await?
-        .ok_or_else(|| LicenseRepositoryPolicy::license_key_not_found(license_key))
+        .ok_or_else(LicenseRepositoryPolicy::license_key_not_found)
     }
 }

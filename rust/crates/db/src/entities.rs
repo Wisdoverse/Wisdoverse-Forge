@@ -1011,6 +1011,9 @@ pub struct AnalyticsEvent {
 pub struct License {
     pub id: LicenseId,
     pub organization_id: OrgId,
+    /// The license key is a credential: whoever activates a license already
+    /// has it, so no response carries it (#1430).
+    #[serde(skip_serializing)]
     pub license_key: String,
     pub plan_name: String,
     pub max_agents: i32,
@@ -1146,7 +1149,7 @@ mod tests {
     use super::*;
     use agentforge_core::{
         AgentId, AgentStatus, AttachmentId, AuditLogId, DevEnvironmentId, EventId, FavoriteId, FeatureFlagId, GroupId,
-        OrgId, ProjectId, PromptId, QuotaUsageId, ResourceProfileId, SettingId, UserId, WorkspaceId,
+        LicenseId, OrgId, ProjectId, PromptId, QuotaUsageId, ResourceProfileId, SettingId, UserId, WorkspaceId,
     };
 
     #[test]
@@ -1478,6 +1481,30 @@ mod tests {
         assert_eq!(deserialized.stripe_invoice_id, None);
         assert_eq!(deserialized.amount_cents, 2999);
         assert_eq!(deserialized.currency, "usd");
+    }
+
+    #[test]
+    fn license_never_serializes_its_key() {
+        let license_key = format!("LIC-TEST-{}", Uuid::new_v4());
+        let license = License {
+            id: LicenseId::new(),
+            organization_id: OrgId::new(),
+            license_key: license_key.clone(),
+            plan_name: "team".to_string(),
+            max_agents: 10,
+            max_users: 5,
+            valid_from: Utc::now(),
+            valid_until: None,
+            is_active: true,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let value = serde_json::to_value(&license).unwrap();
+        // The key is a credential; responses built from this row must not carry it.
+        assert!(value.get("license_key").is_none(), "license_key member is serialized");
+        assert!(!value.to_string().contains(&license_key), "license key value is serialized");
+        assert_eq!(value["plan_name"], "team");
+        assert_eq!(value["id"], license.id.to_string());
     }
 
     #[test]
