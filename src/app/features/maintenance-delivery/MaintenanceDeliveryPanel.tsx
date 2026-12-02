@@ -29,9 +29,11 @@ function Panel({ taskId }: { taskId: string }) {
   const [state, setState] = useState<State>({ status: 'loading' }),
     [version, setVersion] = useState(0),
     [notice, setNotice] = useState(''),
-    [focusNotice, setFocusNotice] = useState(0)
+    [focusNotice, setFocusNotice] = useState(0),
+    [focusRefresh, setFocusRefresh] = useState(0)
   const noticeRef = useRef<HTMLParagraphElement>(null)
   const refreshRef = useRef<HTMLButtonElement>(null)
+  const sectionRef = useRef<HTMLElement>(null)
   // Every committed task write bumps rowVersion; a PR preparation failure changes no
   // other task field.
   const rowVersion = useBoardStore(
@@ -46,6 +48,10 @@ function Panel({ taskId }: { taskId: string }) {
   useEffect(() => {
     if (focusNotice) noticeRef.current?.focus()
   }, [focusNotice])
+  // A denial unmounts the forms; focus inside the cleared content moves to Refresh evidence.
+  useEffect(() => {
+    if (focusRefresh) refreshRef.current?.focus()
+  }, [focusRefresh])
   // A denied read bumps the generation; write callbacks started before it do nothing.
   // Task and identity changes remount the panel, which `mounted` covers.
   const generation = useRef(0)
@@ -82,6 +88,9 @@ function Panel({ taskId }: { taskId: string }) {
           if (revoked) {
             generation.current += 1
             setNotice('')
+            const focused = document.activeElement
+            if (focused !== refreshRef.current && sectionRef.current?.contains(focused))
+              setFocusRefresh((n) => n + 1)
           }
           setState((old) =>
             old.status === 'ready' && !revoked ? { ...old, message } : { status: 'error', message }
@@ -143,6 +152,7 @@ function Panel({ taskId }: { taskId: string }) {
   }
   return (
     <section
+      ref={sectionRef}
       className="mt-6 space-y-4 break-words"
       data-testid="maintenance-delivery"
       aria-labelledby="maintenance-delivery-title"
