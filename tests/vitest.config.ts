@@ -64,27 +64,35 @@ export default defineConfig({
     ],
     coverage: {
       provider: 'v8',
-      include: ['src/app/**/*.ts', 'shared/**/*.ts'],
+      include: ['src/app/**/*.{ts,tsx}', 'shared/**/*.{ts,tsx}'],
       exclude: [
         'node_modules',
         'dist',
-        '**/*.test.ts',
-        '**/*.spec.ts',
-        '**/*.d.ts',
+        '**/*.{test,spec}.{ts,tsx}',
+        '**/*.d.{ts,tsx}',
         'tests/**',
-        'shared/generated/platform/**',
       ],
-      // Scope: `include` covers `.ts` modules under src/app and shared only;
-      // React components (`.tsx`) are not measured (#1402).
-      // Two percentage points below the full CI coverage run at 77da24d5 (#1403).
+      // Keep the #1403 TypeScript floor independent of the component coverage.
+      // These values are two points below the full CI coverage run at 77da24d5.
       // Critical files also have per-file floors in scripts/check-critical-coverage.cjs.
       thresholds: {
-        lines: 71.47,
-        branches: 71.78,
-        functions: 69.32,
-        statements: 70.07,
+        '**/*.ts': {
+          lines: 71.47,
+          branches: 71.78,
+          functions: 69.32,
+          statements: 70.07,
+        },
+        // Two points below the component coverage measured at a1e02004 (#1437).
+        '**/*.tsx': {
+          lines: 77.14,
+          branches: 76.82,
+          functions: 78.17,
+          statements: 75.66,
+        },
       },
-      reporter: isCi ? ['text', 'cobertura'] : ['text', 'cobertura', 'html'],
+      reporter: isCi
+        ? ['text', 'cobertura', 'json-summary']
+        : ['text', 'cobertura', 'json-summary', 'html'],
       reportsDirectory: './coverage',
     },
   },
