@@ -10,6 +10,7 @@ An **invariant** is a statement that must hold for every request, row, or messag
 | ---------------------- | ----------------------------------------------------------------------------------------------- | --------------- |
 | proved by construction | The type system or a database constraint makes the broken state impossible to write or compile. | Yes             |
 | exhaustively checked   | A test or script enumerates every case of a finite table and fails on any miss.                 | Yes             |
+| proved from contracts  | A source-linked derivation covers every input under the named language or library contracts.    | Yes             |
 | tested by example      | A test checks chosen inputs. Inputs nobody thought of are not covered.                          | No              |
 | convention only        | A comment, a doc, or review habit. Nothing fails when it is broken.                             | No              |
 | unenforced             | No guard was found, or the guard cannot fail.                                                   | No              |
@@ -52,8 +53,23 @@ Paths are relative to the repository root. Vocabulary follows the [glossary](glo
 | A replayed signed envelope does not repeat database effects.                                                                                                                                            | `rust/crates/jobs/tests/event_consumer_contract.rs`                                                                                                                                                                                                                                           | tested by example      | none           |
 | At most one active dispatch exists per task.                                                                                                                                                            | Unique index `idx_task_dispatches_active_unique` in `rust/crates/orchestrator/migrations/013_task_dispatches_active_unique.sql`                                                                                                                                                               | proved by construction | none           |
 | Orchestration deliveries are kept until acknowledged, within the stream's age and count limits (`rust/bins/server/src/streams.rs`). Tasks whose lease expired fail and their participants are released. | `rust/crates/jobs/tests/orchestration_durable_delivery_test.rs` and `rust/crates/jobs/tests/orchestration_lease_recovery_test.rs`                                                                                                                                                             | tested by example      | none           |
-| A signed envelope is accepted only when its timestamp is within five minutes of the consumer clock, for every possible timestamp value.                                                                 | `rust/crates/jobs/src/replay_window.rs` (unsigned difference that cannot overflow; property test `prop_parsing_bounds_replay_window_matches_wide_arithmetic` compares it with wide arithmetic over the full range)                                                                            | tested by example      | none           |
+| For all signed 64-bit inputs, `within_replay_window` returns true exactly when the timestamp differs from the supplied time by at most 300 seconds.                                                     | [Replay window derivation](#replay-window) and the Rust tests in `rust/crates/jobs/src/replay_window.rs`                                                                                                                                                                                      | proved from contracts  | none           |
 | Per-agent NATS subjects are namespaced by runtime kind.                                                                                                                                                 | `rust/crates/api/src/services/auth_callout/perms.rs` (tests `namespaced_event_subject_uses_agents_own_kind` and `legacy_event_subject_still_granted_during_migration`); subject list in [NATS subjects](nats-subjects.md)                                                                     | tested by example      | none           |
+
+### Replay window
+
+For all `a, b: i64`, both values lie in `[-2^63, 2^63 - 1]`.
+The absolute difference is at least zero and at most `(2^63 - 1) - (-2^63) = 2^64 - 1`.
+This entire range fits in `u64`.
+Rust's `i64::abs_diff` returns that exact value without overflow. [Standard library contract](https://doc.rust-lang.org/std/primitive.i64.html#method.abs_diff)
+
+The [implementation](../../rust/crates/jobs/src/replay_window.rs) casts the literal policy value `300` to `u64`, which preserves its value.
+The unsigned `<=` comparison returns true exactly when the absolute difference is at most 300.
+The predicate includes a difference of 300 and rejects 301 in either direction.
+The derivation covers the supplied inputs. It does not cover authentication, clock selection, or side effects.
+
+The fixed tests exercise both policy edges and the opposite and equal signed extrema.
+The property test compares sampled inputs with independent `i128` arithmetic and the literal 300.
 
 ## Wire contracts
 
