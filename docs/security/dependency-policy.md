@@ -12,6 +12,12 @@ The Security workflow runs its npm audit only on scheduled and manual runs.
 
 With `cargo-audit` installed, run `make -C rust audit` to scan the Rust lockfile locally.
 
+The Platform CLI's TUF signing dependency resolves to `curve25519-dalek`
+5.1.0 through `ed25519-dalek` 3.0.0. The NATS dependency chain still resolves
+to 4.1.3 and the audit continues to fail on that copy.
+See [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
+and [#1334](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1334).
+
 Renovate auto-creates MRs for updates (see Issue #1 Dependency Dashboard).
 
 ## Severity SLA
