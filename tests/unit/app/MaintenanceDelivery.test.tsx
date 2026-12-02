@@ -532,6 +532,46 @@ describe('maintenance evidence refreshed by realtime task updates', () => {
     await waitFor(() => expect(screen.queryByTestId('maintenance-reconcile-head')).toBeNull())
     expect(screen.getByRole('button', { name: 'Refresh evidence' })).toHaveFocus()
   })
+  it.each([
+    ['the revision action', () => screen.getByRole('button', { name: 'Use the new revision' })],
+    ['a draft field', () => screen.getByLabelText('Allowed scope')],
+  ])(
+    'moves focus to Refresh evidence when a refused read removes focused %s',
+    async (_c, target) => {
+      openTaskFromDeepLink()
+      const data = maintenanceDelivery()
+      data.trace.producedState.headChanged = true
+      data.trace.producedState.snapshot!.headSha = 'd'.repeat(40)
+      mocks.get.mockResolvedValue(data)
+      render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+      await screen.findByRole('button', { name: 'Use the new revision' })
+      const focused = target()
+      act(() => focused.focus())
+      expect(focused).toHaveFocus()
+      mocks.get.mockRejectedValueOnce(new MaintenanceError('forbidden'))
+      announce(maintenanceTaskId, 4)
+      await waitFor(() => expect(focused).not.toBeInTheDocument())
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Refresh evidence' })).toHaveFocus()
+      )
+    }
+  )
+  it('does not take focus from outside the panel when a read is refused', async () => {
+    openTaskFromDeepLink()
+    render(
+      <>
+        <input aria-label="Outside the panel" />
+        <MaintenanceDeliveryPanel taskId={maintenanceTaskId} />
+      </>
+    )
+    await screen.findByTestId('verification-report')
+    const outside = screen.getByLabelText('Outside the panel')
+    act(() => outside.focus())
+    mocks.get.mockRejectedValueOnce(new MaintenanceError('forbidden'))
+    announce(maintenanceTaskId, 4)
+    await waitFor(() => expect(screen.queryByTestId('verification-report')).toBeNull())
+    expect(outside).toHaveFocus()
+  })
   it('moves focus to the revision action when an update closes the focused confirmation', async () => {
     openTaskFromDeepLink()
     const data = maintenanceDelivery()
