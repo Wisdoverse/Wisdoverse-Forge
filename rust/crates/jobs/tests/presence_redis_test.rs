@@ -1,10 +1,7 @@
 //! Integration coverage for the ADR 0008 Phase 2 Redis presence backend.
 //!
-//! Gated on a reachable Redis: set `REDIS_TEST_URL` (e.g.
-//! `redis://:password@127.0.0.1:6379`). When unset or unreachable the test
-//! skips, mirroring the NATS-gated orchestration tests — so CI without a Redis
-//! does not fail. The pure-PostgreSQL paths are covered by the unit tests in
-//! `presence_store` and the existing `participant_heartbeat_liveness_test`.
+//! Set `REDIS_TEST_URL` to an isolated Redis instance and run this binary with
+//! `-- --ignored`. CI supplies Redis and runs all five tests explicitly.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,22 +11,17 @@ use agentforge_jobs::{PresenceBackend, RedisRecord};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
-async fn backend(ttl: Duration) -> Option<PresenceBackend> {
-    let url = std::env::var("REDIS_TEST_URL").ok()?;
+async fn backend(ttl: Duration) -> PresenceBackend {
+    let url = std::env::var("REDIS_TEST_URL").expect("set REDIS_TEST_URL to an isolated Redis instance");
     let client = RedisClient::connect(Some(&url)).await;
-    if !client.is_connected() {
-        eprintln!("skipping presence_redis_test: REDIS_TEST_URL set but not connectable");
-        return None;
-    }
-    Some(PresenceBackend::new(Some(Arc::new(RwLock::new(client))), true, ttl))
+    assert!(client.is_connected(), "cannot connect to test Redis");
+    PresenceBackend::new(Some(Arc::new(RwLock::new(client))), true, ttl)
 }
 
 #[tokio::test]
+#[ignore = "requires isolated Redis at REDIS_TEST_URL"]
 async fn record_distinguishes_first_beat_from_steady_state() {
-    let Some(backend) = backend(Duration::from_secs(30)).await else {
-        eprintln!("skipping: no REDIS_TEST_URL");
-        return;
-    };
+    let backend = backend(Duration::from_secs(30)).await;
     assert!(backend.redis_enabled());
     let agent = Uuid::new_v4();
 
@@ -43,11 +35,9 @@ async fn record_distinguishes_first_beat_from_steady_state() {
 }
 
 #[tokio::test]
+#[ignore = "requires isolated Redis at REDIS_TEST_URL"]
 async fn changed_capabilities_force_a_transition() {
-    let Some(backend) = backend(Duration::from_secs(30)).await else {
-        eprintln!("skipping: no REDIS_TEST_URL");
-        return;
-    };
+    let backend = backend(Duration::from_secs(30)).await;
     let agent = Uuid::new_v4();
 
     // Steady-state on an old capability set.
@@ -66,12 +56,10 @@ async fn changed_capabilities_force_a_transition() {
 }
 
 #[tokio::test]
+#[ignore = "requires isolated Redis at REDIS_TEST_URL"]
 async fn dead_agents_reports_only_expired_keys() {
     // Short TTL so the key expires within the test.
-    let Some(backend) = backend(Duration::from_secs(1)).await else {
-        eprintln!("skipping: no REDIS_TEST_URL");
-        return;
-    };
+    let backend = backend(Duration::from_secs(1)).await;
     let live = Uuid::new_v4();
     let never_seen = Uuid::new_v4();
 
@@ -89,11 +77,9 @@ async fn dead_agents_reports_only_expired_keys() {
 }
 
 #[tokio::test]
+#[ignore = "requires isolated Redis at REDIS_TEST_URL"]
 async fn forget_clears_a_stray_key_so_the_next_beat_retries() {
-    let Some(backend) = backend(Duration::from_secs(30)).await else {
-        eprintln!("skipping: no REDIS_TEST_URL");
-        return;
-    };
+    let backend = backend(Duration::from_secs(30)).await;
     let agent = Uuid::new_v4();
 
     // First beat sets the key (Transition). Simulate the "no agent row" path by
@@ -108,10 +94,8 @@ async fn forget_clears_a_stray_key_so_the_next_beat_retries() {
 }
 
 #[tokio::test]
+#[ignore = "requires isolated Redis at REDIS_TEST_URL"]
 async fn empty_candidate_set_is_handled() {
-    let Some(backend) = backend(Duration::from_secs(30)).await else {
-        eprintln!("skipping: no REDIS_TEST_URL");
-        return;
-    };
+    let backend = backend(Duration::from_secs(30)).await;
     assert_eq!(backend.dead_agents(&[]).await, Some(Vec::new()));
 }
