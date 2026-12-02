@@ -1,21 +1,27 @@
 use sqlx::PgPool;
 
-use agentforge_orchestrator::review::{PgReviewStore, ReviewComment, ReviewState, Store as ReviewStore};
+use agentforge_orchestrator::review::{
+    PgReviewStore, ReviewComment, ReviewError, ReviewState, Store as ReviewStore, VerdictError, apply_review_verdict,
+};
 use agentforge_orchestrator::task::TaskState;
+
+async fn seed_human(pool: &PgPool, org_id: &str, user_id: &str) -> String {
+    sqlx::query_scalar(
+        "INSERT INTO participants (type, display_name, casdoor_user_id, org_id)
+         VALUES ('human', 'test-user', $1, $2)
+         RETURNING id::text",
+    )
+    .bind(user_id)
+    .bind(org_id)
+    .fetch_one(pool)
+    .await
+    .expect("seed participant")
+}
 
 /// Seed a minimal participant, task, and code_review row.
 /// Returns (task_id, review_id) as UUID strings.
 async fn seed_review_and_task(pool: &PgPool, org_id: &str) -> (String, String) {
-    // participants.created_by is a NOT NULL FK; seed one human participant.
-    let participant_id: String = sqlx::query_scalar(
-        "INSERT INTO participants (type, display_name, casdoor_user_id, org_id)
-         VALUES ('human', 'test-user', 'casdoor-test', $1)
-         RETURNING id::text",
-    )
-    .bind(org_id)
-    .fetch_one(pool)
-    .await
-    .expect("seed participant");
+    let participant_id = seed_human(pool, org_id, "casdoor-test").await;
 
     // tasks: state must be 'review' (legal state when a review exists)
     let task_id: String = sqlx::query_scalar(
@@ -195,4 +201,82 @@ async fn apply_verdict_with_feedback_rolls_back_comment_when_task_missing(pool: 
         .await
         .expect("count comments");
     assert_eq!(count, 0, "no orphan feedback comment after rollback");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn prop_review_verdict_is_atomic(pool: PgPool) {
+    const FEEDBACK: &str = "please fix the failing test";
+    // Only the failure cases' existing tasks reject the second UPDATE.
+    sqlx::query(
+        "ALTER TABLE tasks ADD CONSTRAINT property_fail_verdict_task_update
+         CHECK (org_id NOT LIKE 'verdict-property-fail-%' OR state = 'review')",
+    )
+    .execute(&pool)
+    .await
+    .expect("install the task failure fixture");
+
+    let store = PgReviewStore::new(pool.clone());
+    for initial in [ReviewState::Pending, ReviewState::InReview] {
+        for (verdict, next_task, feedback) in [
+            (ReviewState::Approved, TaskState::Completed, None),
+            (ReviewState::ChangesRequested, TaskState::ChangesRequested, Some(FEEDBACK)),
+        ] {
+            for fail_task_update in [false, true] {
+                let mode = if fail_task_update { "fail" } else { "commit" };
+                let case = format!("{mode}-{}-{}", initial.as_str(), verdict.as_str());
+                let org_id = format!("verdict-property-{case}");
+                let (task_id, review_id) = seed_review_and_task(&pool, &org_id).await;
+                let actor_id = seed_human(&pool, &org_id, "property-reviewer").await;
+                sqlx::query("UPDATE code_reviews SET state = $1 WHERE id = CAST($2 AS uuid)")
+                    .bind(initial.as_str())
+                    .bind(&review_id)
+                    .execute(&pool)
+                    .await
+                    .expect("set the initial review state");
+
+                let result = apply_review_verdict(
+                    &store, None, &org_id, &actor_id, "human", &review_id, verdict, next_task, feedback,
+                )
+                .await;
+                if fail_task_update {
+                    let Err(VerdictError::Review(ReviewError::Internal(message))) = result else {
+                        panic!("{case}: expected the task constraint error, got {result:?}");
+                    };
+                    assert!(message.contains("property_fail_verdict_task_update"), "{case}: {message}");
+                } else {
+                    assert_eq!(result.expect("apply a valid verdict"), verdict, "{case}");
+                }
+
+                let (review_state, task_state): (String, String) = sqlx::query_as(
+                    "SELECT review.state, task.state FROM code_reviews review
+                     JOIN tasks task ON task.id = review.task_id AND task.org_id = review.org_id
+                     WHERE review.id = CAST($1 AS uuid) AND task.id = CAST($2 AS uuid)",
+                )
+                .bind(&review_id)
+                .bind(&task_id)
+                .fetch_one(&pool)
+                .await
+                .expect("read both states after the verdict");
+                let (expected_review, expected_task) =
+                    if fail_task_update { (initial, TaskState::Review) } else { (verdict, next_task) };
+                assert_eq!(review_state, expected_review.as_str(), "{case}: review state");
+                assert_eq!(task_state, expected_task.as_str(), "{case}: task state");
+
+                let comments: Vec<(String, String, Option<String>, Option<i32>)> = sqlx::query_as(
+                    "SELECT author_id::text, body, file_path, line FROM review_comments
+                     WHERE review_id = CAST($1 AS uuid)",
+                )
+                .bind(&review_id)
+                .fetch_all(&pool)
+                .await
+                .expect("read feedback after the verdict");
+                let expected_comments: Vec<_> = feedback
+                    .filter(|_| !fail_task_update)
+                    .map(|body| (actor_id, body.to_owned(), None, None))
+                    .into_iter()
+                    .collect();
+                assert_eq!(comments, expected_comments, "{case}: exact reject feedback");
+            }
+        }
+    }
 }
