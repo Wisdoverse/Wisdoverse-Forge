@@ -17,6 +17,8 @@ on:
       - 'rust/rust-toolchain.toml'
       - 'rust/Makefile'
       - 'scripts/install-prebuilt-rust-tool.sh'
+      - 'scripts/check-rust-audit.py'
+      - 'scripts/test-check-rust-audit.py'
       - '.github/workflows/security.yml'
       - 'docs/security/dependency-policy.md'
   schedule:
@@ -64,4 +66,6 @@ jobs:
         run: |
           bash ../scripts/install-prebuilt-rust-tool.sh cargo-audit
           "$CARGO_HOME/bin/cargo-audit" audit --version
-          "$CARGO_HOME/bin/cargo-audit" audit --db "$CARGO_HOME/advisory-db" --file Cargo.lock
+          export PATH="$CARGO_HOME/bin:$PATH"
+          python3 ../scripts/test-check-rust-audit.py
+          make audit

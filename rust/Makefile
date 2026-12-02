@@ -10,7 +10,7 @@ clippy:
 	cargo clippy --workspace --all-targets -- -D warnings
 
 audit:
-	cargo audit
+	python3 ../scripts/check-rust-audit.py
 
 fmt:
 	cargo fmt --all
