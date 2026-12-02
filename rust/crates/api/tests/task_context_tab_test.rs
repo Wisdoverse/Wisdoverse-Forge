@@ -329,3 +329,34 @@ async fn task_summary_includes_context_counts_from_run_injections(pool: PgPool) 
     assert_eq!(summary.context_counts.applied_skills, 1);
     assert_eq!(summary.context_counts.total, 3);
 }
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn wait_estimate_requires_a_queued_response_snapshot(pool: PgPool) {
+    let seed = seed_context_task(&pool).await;
+    let task_repo = OrchestrationTaskRepository::new(pool.clone());
+    let completed = task_repo.find_by_id(&seed.scope, seed.task_id).await.expect("completed snapshot");
+
+    sqlx::query("UPDATE orchestration_tasks SET status = 'queued' WHERE id = $1 AND organization_id = $2")
+        .bind(seed.task_id)
+        .bind(seed.org_id)
+        .execute(&pool)
+        .await
+        .expect("queue task after reading the completed snapshot");
+
+    let queued = task_repo.find_by_id(&seed.scope, seed.task_id).await.expect("queued snapshot");
+    let service = OrchestrationService::new(task_repo, ParticipantRepository::new(pool));
+    let detail = service.summarize_task(&seed.scope, completed.clone()).await.expect("completed detail");
+    assert_eq!(detail.state, "completed");
+    assert!(detail.wait_estimate.is_none());
+
+    let summaries = service.summarize_tasks(&seed.scope, vec![completed]).await.expect("completed list");
+    assert_eq!(summaries[0].state, "completed");
+    assert!(summaries[0].wait_estimate.is_none());
+
+    let detail = service.summarize_task(&seed.scope, queued.clone()).await.expect("queued detail");
+    let summaries = service.summarize_tasks(&seed.scope, vec![queued]).await.expect("queued list");
+    for summary in [&detail, &summaries[0]] {
+        assert_eq!(summary.state, "queued");
+        assert_eq!(summary.wait_estimate.as_ref().expect("wait estimate").position, 1);
+    }
+}

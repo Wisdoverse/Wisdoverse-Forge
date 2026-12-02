@@ -75,6 +75,21 @@ python3 -c "import gzip,pathlib; print(len(gzip.compress(pathlib.Path('baseline-
 
 The reference used Python 3.14.6 with zlib 1.3.2. Use an empty destination directory for each artifact.
 
+## Task-list and detail SQL sample, December 2, 2026
+
+A local HTTP comparison of `4eda78f1` and the queue-estimate change on that revision used disposable PostgreSQL 18, 11 tasks across two organizations, and 30 measured requests in each of eight cases. PostgreSQL statement statistics showed the following total SQL calls per request.
+
+| Request                                                                        | Before | After |
+| ------------------------------------------------------------------------------ | -----: | ----: |
+| Group list containing queued and non-queued tasks                              |      4 |     4 |
+| Group list containing only non-queued tasks, with queued work in another group |      4 |     2 |
+| Global completed-task list or completed-task detail, with other queued work    |      3 |     1 |
+| Queued-task detail                                                             |      4 |     4 |
+| List or detail in an organization with an empty queue                          |      2 |     1 |
+| Group list after all queues drained                                            |      3 |     2 |
+
+The mixed list retained the same queue positions in the shared and assigned-Agent lanes. The non-queued responses omitted the estimate. HTTP tails varied on the shared runner, including a queued-detail p99 of 98.014 ms before and 164.012 ms after. Use the statement counts to compare database work in this fixture.
+
 ## Measure HTTP latency
 
 Use Node.js 24.15 or later and platform-admin access to the Rust API. Use a disposable CI runner for live measurements while [#1353](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1353) remains open.
