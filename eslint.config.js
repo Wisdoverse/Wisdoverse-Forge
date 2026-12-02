@@ -26,7 +26,6 @@ export default tseslint.config(
       '*.config.ts',
       'hooks/**',
       'sidecar/**',
-      'shared/generated/platform/**',
       '.worktrees/**',
       'docs/**',
       'docker/**',

@@ -566,20 +566,6 @@ clean-all: clean clean-images ## Remove everything (containers, volumes, images)
 	docker system prune -f
 
 # =============================================================================
-# Platform Service (Go)
-# =============================================================================
-
-.PHONY: platform-proto-ts
-platform-proto-ts: ## Generate TypeScript protobuf code from Rust-owned platform protos
-	mkdir -p shared/generated/platform && \
-	protoc \
-		--plugin=./node_modules/.bin/protoc-gen-ts_proto \
-		--ts_proto_out=shared/generated/platform \
-		--ts_proto_opt=outputServices=grpc-js,esModuleInterop=true,env=node,useExactTypes=false \
-		-I=rust/crates/platform/proto \
-		rust/crates/platform/proto/*.proto
-
-# =============================================================================
 # Version
 # =============================================================================
 
