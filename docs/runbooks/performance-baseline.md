@@ -86,6 +86,33 @@ python3 -c "import gzip,pathlib; print(len(gzip.compress(pathlib.Path('baseline-
 
 The reference used Python 3.14.6 with zlib 1.3.2. Use an empty destination directory for each artifact.
 
+## Task-list and detail SQL sample, December 2, 2026
+
+A local HTTP comparison of `4eda78f1` and the queue-estimate change on that revision used disposable PostgreSQL 18, 11 tasks across two organizations, and 30 measured requests in each of eight cases. PostgreSQL statement statistics showed the following total SQL calls per request.
+
+| Request                                                                        | Before | After |
+| ------------------------------------------------------------------------------ | -----: | ----: |
+| Group list containing queued and non-queued tasks                              |      4 |     4 |
+| Group list containing only non-queued tasks, with queued work in another group |      4 |     2 |
+| Global completed-task list or completed-task detail, with other queued work    |      3 |     1 |
+| Queued-task detail                                                             |      4 |     4 |
+| List or detail in an organization with an empty queue                          |      2 |     1 |
+| Group list after all queues drained                                            |      3 |     2 |
+
+The mixed list retained the same queue positions in the shared and assigned-Agent lanes. The non-queued responses omitted the estimate. HTTP tails varied on the shared runner, including a queued-detail p99 of 98.014 ms before and 164.012 ms after. Use the statement counts to compare database work in this fixture.
+
+### Completed-task detail as the queue grows
+
+A separate run used the same authenticated detail endpoint with 0, 1,000, or 10,000 queued tasks in another group in the same organization. All queued tasks were assigned to one Agent. The completed task was unassigned. Each version had five warmup requests and 30 timed requests per scale, with alternating version order across scales. All 180 timed responses returned the completed task without a wait estimate.
+
+| Queued tasks | p50 before → after |  p99 before → after | SQL calls per request | SQL rows returned per request |
+| -----------: | -----------------: | ------------------: | --------------------: | ----------------------------: |
+|            0 |   2.252 → 1.949 ms |   7.468 → 13.657 ms |                 2 → 1 |                         1 → 1 |
+|        1,000 |  32.120 → 2.129 ms |   84.723 → 7.777 ms |                 3 → 1 |                     1,002 → 1 |
+|       10,000 | 160.403 → 1.825 ms | 288.056 → 15.312 ms |                 3 → 1 |                    10,002 → 1 |
+
+The empty-queue p99 increased. With 30 observations, the nearest-rank p99 is the maximum. These timings describe one shared-host run against disposable PostgreSQL 18.7.
+
 ## Measure HTTP latency
 
 Use Node.js 24.15 or later and platform-admin access to the Rust API. Use a disposable CI runner for live measurements while [#1353](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1353) remains open.
