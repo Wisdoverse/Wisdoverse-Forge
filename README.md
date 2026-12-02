@@ -207,7 +207,7 @@ rust/                  Active Rust backend workspace
   bins/sidecar/        Agent container sidecar
   bins/cli/            agentforge operator CLI
 src/app/               Active browser app with Feature-Sliced Design boundaries
-shared/                TypeScript contracts and generated protocol output
+shared/                TypeScript contracts
 hooks/                 Agent event relay
 docker/                Dockerfiles and Compose profiles
 tests/                 Vitest and Playwright suites

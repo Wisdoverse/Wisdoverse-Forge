@@ -498,38 +498,35 @@ describe('prop_concurrency_timing_only_latest_org_selection_can_publish_navigati
     }
   )
 
-  it.each(completionOrders)(
-    'keeps the latest result after project completion order %i, %i, %i',
-    async (...order) => {
-      const organizations = ['a', 'b', 'a']
-      const teams = organizations.map((orgId, index) => team(`team-${index}`, orgId))
-      const projects = teams.map(() => Promise.withResolvers<NavProject[]>())
-      const requests = []
-      for (const [index, orgId] of organizations.entries()) {
-        vi.mocked(teamApi.getTeams).mockResolvedValueOnce([teams[index]])
-        vi.mocked(projectApi.getProjects).mockReturnValueOnce(projects[index].promise)
-        requests.push(useNavigationStore.getState().selectOrg(orgId))
-        await Promise.resolve()
-      }
-      expect(vi.mocked(projectApi.getProjects).mock.calls).toEqual(teams.map(({ id }) => [id]))
-
-      let latestFinished = false
-      for (const index of order) {
-        if (index === 0) projects[index].reject(apiError(403, 'stale failure'))
-        else projects[index].resolve([])
-        await requests[index]
-        if (index === 2) latestFinished = true
-        expect(useNavigationStore.getState()).toMatchObject({
-          selectedOrgId: 'a',
-          teams: latestFinished ? [teams[2]] : [],
-          error: null,
-        })
-        expect(useNavigationStore.getState().projects).toEqual(
-          latestFinished ? { [teams[2].id]: [] } : {}
-        )
-      }
+  it.each(completionOrders)('prop_concurrency_timing_latest_org_wins', async (...order) => {
+    const organizations = ['a', 'b', 'a']
+    const teams = organizations.map((orgId, index) => team(`team-${index}`, orgId))
+    const projects = teams.map(() => Promise.withResolvers<NavProject[]>())
+    const requests = []
+    for (const [index, orgId] of organizations.entries()) {
+      vi.mocked(teamApi.getTeams).mockResolvedValueOnce([teams[index]])
+      vi.mocked(projectApi.getProjects).mockReturnValueOnce(projects[index].promise)
+      requests.push(useNavigationStore.getState().selectOrg(orgId))
+      await Promise.resolve()
     }
-  )
+    expect(vi.mocked(projectApi.getProjects).mock.calls).toEqual(teams.map(({ id }) => [id]))
+
+    let latestFinished = false
+    for (const index of order) {
+      if (index === 0) projects[index].reject(apiError(403, 'stale failure'))
+      else projects[index].resolve([])
+      await requests[index]
+      if (index === 2) latestFinished = true
+      expect(useNavigationStore.getState()).toMatchObject({
+        selectedOrgId: 'a',
+        teams: latestFinished ? [teams[2]] : [],
+        error: null,
+      })
+      expect(useNavigationStore.getState().projects).toEqual(
+        latestFinished ? { [teams[2].id]: [] } : {}
+      )
+    }
+  })
 
   it('preserves the latest failure when stale projects succeed and stale teams fail', async () => {
     const staleProjects = Promise.withResolvers<NavProject[]>()
