@@ -1,356 +1,295 @@
-//! Parity gate: run the same arg vector against the Go and Rust binaries
-//! against an identical wiremock server, then byte-diff stdout, stderr, and
-//! exit codes.
-//!
-//! The Go binary path comes from `AGENTFORGE_GO_BIN` (set by build.rs).
-//! If empty, every test is skipped with a descriptive message.
+//! Exercise the real Rust CLI against API fixtures. An explicitly supplied
+//! AGENTFORGE_GO_BIN adds a stdout and exit-code comparison after the Rust checks.
 
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::OnceLock;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const GO_BIN: Option<&str> = option_env!("AGENTFORGE_GO_BIN");
-const RS_BIN: Option<&str> = option_env!("AGENTFORGE_RUST_BIN");
-
 static RUST_BIN: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
-fn go_bin_path() -> Option<PathBuf> {
-    GO_BIN.filter(|path| !path.is_empty()).map(PathBuf::from)
-}
-
-fn rust_workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("crate manifest should live under rust/crates/cli")
-        .to_path_buf()
-}
-
-fn rust_bin_path() -> PathBuf {
-    RS_BIN.filter(|path| !path.is_empty()).map(PathBuf::from).unwrap_or_else(|| {
-        rust_workspace_root().join("target").join("debug").join(format!("agentforge{}", std::env::consts::EXE_SUFFIX))
+fn binary_override(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).filter(|path| !path.is_empty()).map(|path| {
+        let path = PathBuf::from(path);
+        assert!(path.is_file(), "{name} must point to an existing executable");
+        path.canonicalize().expect("resolve CLI executable path")
     })
 }
 
-fn ensure_rust_bin() -> Result<PathBuf, String> {
-    match RUST_BIN.get_or_init(|| {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-        let workspace_root = rust_workspace_root();
-        let rust_bin = rust_bin_path();
+fn build_rust_bin() -> Result<PathBuf, String> {
+    if let Some(path) = binary_override("AGENTFORGE_RUST_BIN") {
+        return Ok(path);
+    }
 
-        let status = Command::new(&cargo)
-            .arg("build")
-            .arg("-q")
-            .arg("-p")
-            .arg("agentforge-cli-bin")
-            .arg("--bin")
-            .arg("agentforge")
-            .current_dir(&workspace_root)
-            .status()
-            .map_err(|err| format!("failed to invoke `{cargo} build -p agentforge-cli-bin --bin agentforge`: {err}"))?;
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = Command::new(cargo)
+        .args(["build", "--locked", "--message-format=json", "-p", "agentforge-cli-bin", "--bin", "agentforge"])
+        .current_dir(workspace)
+        .output()
+        .map_err(|error| format!("run Cargo to build the Rust CLI: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "Rust CLI build failed: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
 
-        if !status.success() {
-            return Err(format!("`{cargo} build -p agentforge-cli-bin --bin agentforge` exited with {status}"));
-        }
-        if !rust_bin.exists() {
-            return Err(format!("Rust parity binary {} was not produced by cargo build", rust_bin.display()));
-        }
+    // Cargo reports the executable's full path, including a custom target directory or .exe suffix.
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|message| {
+            if message["reason"] == "compiler-artifact" && message["target"]["name"] == "agentforge" {
+                message["executable"].as_str().map(PathBuf::from)
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| "Cargo did not report the Rust CLI executable".to_string())
+}
 
-        Ok(rust_bin)
-    }) {
-        Ok(path) => Ok(path.clone()),
-        Err(err) => Err(err.clone()),
+fn rust_bin() -> &'static Path {
+    match RUST_BIN.get_or_init(build_rust_bin) {
+        Ok(path) => path,
+        Err(error) => panic!("{error}"),
     }
 }
 
-fn skip_if_no_go_bin() -> bool {
-    let Some(go_bin) = go_bin_path() else {
-        eprintln!("SKIP: AGENTFORGE_GO_BIN is empty (no Go source tree, toolchain, or override available)");
-        return true;
-    };
-    if !go_bin.exists() {
-        eprintln!("SKIP: AGENTFORGE_GO_BIN={} does not exist", go_bin.display());
-        return true;
-    }
-    ensure_rust_bin().expect("failed to build current Rust parity binary");
-    false
-}
-
-/// Runs both binaries against `server` with `args`, returns (go_output, rs_output).
-fn run_both(server_uri: &str, args: &[&str]) -> (std::process::Output, std::process::Output) {
-    let go_bin = go_bin_path().expect("Go parity binary should have been validated by skip_if_no_go_bin");
-    let rust_bin = ensure_rust_bin().expect("Rust parity binary should have been built before running tests");
-
-    let go = Command::new(&go_bin)
+fn run(bin: &Path, home: &Path, server_uri: &str, args: &[&str]) -> Output {
+    Command::new(bin)
         .args(args)
         .env_remove("AGENTFORGE_TOKEN")
-        .env_remove("XDG_CONFIG_HOME")
-        .env("HOME", "/tmp/parity-nonexistent-home")
+        .env_remove("AGENTFORGE_OUTPUT")
+        .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("XDG_CONFIG_HOME", home)
         .env("AGENTFORGE_SERVER", server_uri)
         .env("AGENTFORGE_NON_INTERACTIVE", "true")
+        .env("NO_PROXY", "127.0.0.1,localhost")
         .env("NO_COLOR", "1")
         .env("CI", "true")
         .output()
-        .expect("go binary failed to run");
-    let rs = Command::new(&rust_bin)
-        .args(args)
-        .env_remove("AGENTFORGE_TOKEN")
-        .env_remove("XDG_CONFIG_HOME")
-        .env("HOME", "/tmp/parity-nonexistent-home")
-        .env("AGENTFORGE_SERVER", server_uri)
-        .env("AGENTFORGE_NON_INTERACTIVE", "true")
-        .env("NO_COLOR", "1")
-        .env("CI", "true")
-        .output()
-        .expect("rust binary failed to run");
-    (go, rs)
+        .expect("run CLI executable")
 }
 
-fn assert_parity(args: &[&str], go: &std::process::Output, rs: &std::process::Output) {
-    let go_stdout = String::from_utf8_lossy(&go.stdout).into_owned();
-    let rs_stdout = String::from_utf8_lossy(&rs.stdout).into_owned();
-    let go_stderr = String::from_utf8_lossy(&go.stderr).into_owned();
-    let rs_stderr = String::from_utf8_lossy(&rs.stderr).into_owned();
-    let go_code = go.status.code();
-    let rs_code = rs.status.code();
-
-    if go_stdout != rs_stdout || go_code != rs_code {
-        eprintln!("=== PARITY FAILURE for args: {args:?} ===");
-        eprintln!("--- GO stdout ---\n{go_stdout}");
-        eprintln!("--- RS stdout ---\n{rs_stdout}");
-        eprintln!("--- GO stderr ---\n{go_stderr}");
-        eprintln!("--- RS stderr ---\n{rs_stderr}");
-        eprintln!("GO exit={go_code:?}  RS exit={rs_code:?}");
+async fn check(server: &MockServer, args: &[&str], request: Option<&str>, assert_rust: impl FnOnce(&Output)) {
+    let home = tempfile::tempdir().expect("create isolated CLI config directory");
+    let uri = server.uri();
+    let rust = run(rust_bin(), home.path(), &uri, args);
+    assert_rust(&rust);
+    let requests = server.received_requests().await.expect("record Rust CLI requests");
+    if let Some(path) = request {
+        assert_eq!(requests.len(), 1, "one request for {args:?}");
+        assert_eq!(requests[0].method.as_str(), "GET", "request method for {args:?}");
+        assert_eq!(requests[0].url.path(), path, "request path for {args:?}");
+    } else {
+        assert!(requests.is_empty(), "{args:?} should make no HTTP requests");
     }
-    assert_eq!(go_code, rs_code, "exit code parity for {args:?}");
-    similar_asserts::assert_eq!(go_stdout.trim_end(), rs_stdout.trim_end(), "stdout parity for {args:?}");
+
+    if let Some(go_bin) = binary_override("AGENTFORGE_GO_BIN") {
+        let go = run(&go_bin, home.path(), &uri, args);
+        assert_eq!(go.status.code(), rust.status.code(), "Go and Rust exit codes for {args:?}");
+        assert_eq!(go.stdout, rust.stdout, "Go and Rust stdout bytes for {args:?}");
+    }
 }
 
-// ---------- Tests ----------
+async fn mock_get(server: &MockServer, endpoint: &str, status: u16, body: Value) {
+    Mock::given(method("GET"))
+        .and(path(endpoint))
+        .respond_with(ResponseTemplate::new(status).set_body_json(body))
+        .mount(server)
+        .await;
+}
+
+fn json_output(bytes: &[u8]) -> Value {
+    serde_json::from_slice(bytes)
+        .unwrap_or_else(|err| panic!("invalid CLI JSON: {err}: {}", String::from_utf8_lossy(bytes)))
+}
+
+fn assert_success(output: &Output, expected: Value) {
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(json_output(&output.stdout), expected);
+}
+
+fn assert_error(output: &Output, exit: i32, code: &str, message: &str) {
+    assert_eq!(output.status.code(), Some(exit), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stdout.is_empty());
+    assert_eq!(json_output(&output.stderr), json!({"ok": false, "error": code, "message": message}));
+}
+
+fn readiness() -> Value {
+    json!({"status":"ready","checks":{"database":true,"redis":true,"nats":true,"docker":true}})
+}
 
 #[tokio::test]
 async fn health_json() {
-    if skip_if_no_go_bin() {
-        return;
-    }
     let server = MockServer::start().await;
-    // Compare output across the current Rust route and the legacy Go route.
-    for health_path in ["/api/health", "/api/v1/health"] {
-        Mock::given(method("GET"))
-            .and(path(health_path))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "ok": true,
-                "data": { "status": "ok", "version": "1.2.3", "uptime": "10m" }
-            })))
-            .mount(&server)
-            .await;
-    }
-
-    let (go, rs) = run_both(&server.uri(), &["health", "-o", "json"]);
-    assert_parity(&["health", "-o", "json"], &go, &rs);
+    let data = readiness();
+    let mut response = data.clone();
+    response["ok"] = json!(true);
+    mock_get(&server, "/api/health", 200, response).await;
+    check(&server, &["health", "-o", "json"], Some("/api/health"), |output| {
+        assert_success(output, json!({"ok":true,"data":data}));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn whoami_json() {
-    if skip_if_no_go_bin() {
-        return;
-    }
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v1/users/me"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "ok": true,
-            "data": { "id": "u1", "email": "dev@example.com", "name": "Dev User" }
-        })))
-        .mount(&server)
-        .await;
-
-    let (go, rs) = run_both(&server.uri(), &["whoami", "-o", "json"]);
-    assert_parity(&["whoami", "-o", "json"], &go, &rs);
+    let identity = json!({
+        "user_id":"00000000-0000-4000-8000-000000000001",
+        "org_id":"00000000-0000-4000-8000-000000000002",
+        "role":"member",
+        "isAdmin":false,
+        "protocolVersion":agentforge_core::ws_protocol::PROTOCOL_VERSION
+    });
+    let mut response = identity.clone();
+    response["ok"] = json!(true);
+    mock_get(&server, "/api/v1/me", 200, response).await;
+    check(&server, &["whoami", "-o", "json"], Some("/api/v1/me"), |output| {
+        assert_success(output, json!({"ok":true,"data":identity}));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn agents_list_json() {
-    if skip_if_no_go_bin() {
-        return;
-    }
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v1/agents"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "ok": true,
-            "data": [
-                {"id":"a","name":"alpha","cliTool":"claude","status":"idle","projectId":"p1","createdAt":"2026-04-14T00:00:00Z"},
-                {"id":"b","name":"beta","cliTool":"codex","status":"working","projectId":"p1","createdAt":"2026-04-14T00:00:00Z"}
-            ],
-            "total": 2, "limit": 50, "offset": 0
-        })))
-        .mount(&server)
-        .await;
-
-    let (go, rs) = run_both(&server.uri(), &["agents", "list", "-o", "json"]);
-    assert_parity(&["agents", "list", "-o", "json"], &go, &rs);
+    let agents = json!([
+        {"id":"a","name":"alpha","cliTool":"claude","status":"idle"},
+        {"id":"b","name":"beta","cliTool":"codex","status":"working"}
+    ]);
+    mock_get(&server, "/api/v1/agents", 200, json!({"ok":true,"agents":agents})).await;
+    check(&server, &["agents", "list", "-o", "json"], Some("/api/v1/agents"), |output| {
+        assert_success(output, json!({"ok":true,"data":agents,"pagination":{"total":2,"limit":50,"offset":0}}));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn agents_get_json() {
-    if skip_if_no_go_bin() {
-        return;
-    }
+    const ID: &str = "00000000-0000-4000-8000-000000000003";
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v1/agents/x"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "ok": true,
-            "data": {"id":"x","name":"xenon","cliTool":"claude","status":"idle","projectId":"p1","createdAt":"2026-04-14T00:00:00Z"}
-        })))
-        .mount(&server)
-        .await;
-
-    let (go, rs) = run_both(&server.uri(), &["agents", "get", "x", "-o", "json"]);
-    assert_parity(&["agents", "get", "x", "-o", "json"], &go, &rs);
+    let route = format!("/api/v1/agents/{ID}");
+    let agent = json!({"id":ID,"name":"xenon","cliTool":"claude","status":"idle"});
+    mock_get(&server, &route, 200, json!({"ok":true,"agent":agent})).await;
+    check(&server, &["agents", "get", ID, "-o", "json"], Some(&route), |output| {
+        assert_success(output, json!({"ok":true,"data":agent}));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn agents_get_not_found() {
-    if skip_if_no_go_bin() {
-        return;
-    }
+    const ID: &str = "00000000-0000-4000-8000-000000000004";
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v1/agents/missing"))
-        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
-            "ok": false, "error": "NOT_FOUND", "message": "agent missing not found"
-        })))
-        .mount(&server)
-        .await;
-
-    let (go, rs) = run_both(&server.uri(), &["agents", "get", "missing", "-o", "json"]);
-    assert_parity(&["agents", "get", "missing", "-o", "json"], &go, &rs);
+    let route = format!("/api/v1/agents/{ID}");
+    let message = "not found: agent";
+    mock_get(&server, &route, 404, json!({"ok":false,"error":{"code":"NOT_FOUND","message":message}})).await;
+    check(&server, &["agents", "get", ID, "-o", "json"], Some(&route), |output| {
+        assert_error(output, 4, "NOT_FOUND", message);
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn events_list_json() {
-    if skip_if_no_go_bin() {
-        return;
-    }
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v1/events"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "ok": true,
-            "data": [
-                {"id":"e1","type":"tool_start","agentId":"a","createdAt":"2026-04-14T00:00:00Z"},
-                {"id":"e2","type":"agent_idle","agentId":"a","createdAt":"2026-04-14T00:00:01Z"}
-            ],
-            "total": 2, "limit": 50, "offset": 0
-        })))
-        .mount(&server)
-        .await;
-
-    let (go, rs) = run_both(&server.uri(), &["events", "list", "-o", "json"]);
-    assert_parity(&["events", "list", "-o", "json"], &go, &rs);
+    let events = json!([
+        {"id":"e1","type":"tool_start","agentId":"a","timestamp":1776124800000_i64},
+        {"id":"e2","type":"agent_idle","agentId":"a","timestamp":1776124801000_i64}
+    ]);
+    mock_get(&server, "/api/v1/events", 200, json!({"ok":true,"events":events})).await;
+    check(&server, &["events", "list", "-o", "json"], Some("/api/v1/events"), |output| {
+        assert_success(output, json!({"ok":true,"data":events,"pagination":{"total":2,"limit":50,"offset":0}}));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn events_stats_json() {
-    if skip_if_no_go_bin() {
-        return;
-    }
+    // Compatibility fixture: the CLI and OpenAPI still specify this path.
+    // The Rust API router does not currently register it.
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v1/events/stats"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "ok": true,
-            "data": { "total": 100, "by_type": { "tool_start": 50, "agent_idle": 50 } }
-        })))
-        .mount(&server)
-        .await;
-
-    let (go, rs) = run_both(&server.uri(), &["events", "stats", "-o", "json"]);
-    assert_parity(&["events", "stats", "-o", "json"], &go, &rs);
+    let data = json!({"total":100,"by_type":{"tool_start":50,"agent_idle":50}});
+    mock_get(&server, "/api/v1/events/stats", 200, json!({"ok":true,"data":data})).await;
+    check(&server, &["events", "stats", "-o", "json"], Some("/api/v1/events/stats"), |output| {
+        assert_success(output, json!({"ok":true,"data":data}));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn groups_list_json() {
-    if skip_if_no_go_bin() {
-        return;
-    }
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v1/groups"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "ok": true,
-            "data": [
-                {"id":"g1","name":"core","description":"core team","teamId":"t1","projectId":"p1"},
-                {"id":"g2","name":"infra","description":"infra team","teamId":"t1","projectId":"p1"}
-            ]
-        })))
-        .mount(&server)
-        .await;
-
-    let (go, rs) = run_both(&server.uri(), &["groups", "list", "-o", "json"]);
-    assert_parity(&["groups", "list", "-o", "json"], &go, &rs);
+    let groups = json!([
+        {"id":"g1","name":"core","description":"core team"},
+        {"id":"g2","name":"infra","description":"infra team"}
+    ]);
+    mock_get(&server, "/api/v1/groups", 200, json!({"ok":true,"data":groups})).await;
+    check(&server, &["groups", "list", "-o", "json"], Some("/api/v1/groups"), |output| {
+        assert_success(output, json!({"ok":true,"data":groups,"pagination":{"total":2,"limit":50,"offset":0}}));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn auth_status_no_creds_json() {
-    if skip_if_no_go_bin() {
-        return;
-    }
     let server = MockServer::start().await;
-    let (go, rs) = run_both(&server.uri(), &["auth", "status", "-o", "json"]);
-    assert_parity(&["auth", "status", "-o", "json"], &go, &rs);
+    check(&server, &["auth", "status", "-o", "json"], None, |output| {
+        assert_success(output, json!({"ok":true,"data":{"authenticated":false}}));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn version_offline() {
-    if skip_if_no_go_bin() {
-        return;
-    }
-    // Don't mount any health mock — server will 404 → version prints (unavailable).
     let server = MockServer::start().await;
-    let (go, rs) = run_both(&server.uri(), &["version", "-o", "json"]);
-    assert_parity(&["version", "-o", "json"], &go, &rs);
+    mock_get(&server, "/api/health", 404, json!({"ok":false,"error":"NOT_FOUND","message":"health unavailable"})).await;
+    check(&server, &["version", "-o", "json"], Some("/api/health"), |output| {
+        assert_eq!(output.status.code(), Some(0));
+        let body = json_output(&output.stdout);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["data"]["serverVersion"], "(unavailable)");
+        for field in ["cliVersion", "commit", "buildDate"] {
+            assert!(body["data"][field].as_str().is_some_and(|s| !s.is_empty()), "missing {field}");
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("Server version: (unavailable:") && stderr.contains("health unavailable"), "{stderr}");
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn api_low_level_get_json() {
-    if skip_if_no_go_bin() {
-        return;
-    }
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v1/health"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "ok": true,
-            "data": { "status": "ok", "version": "1.2.3" }
-        })))
-        .mount(&server)
-        .await;
-
-    let (go, rs) = run_both(&server.uri(), &["api", "/api/v1/health"]);
-    assert_parity(&["api", "/api/v1/health"], &go, &rs);
+    let data = readiness();
+    let mut response = data.clone();
+    response["ok"] = json!(true);
+    mock_get(&server, "/api/health", 200, response).await;
+    check(&server, &["api", "/api/health", "-o", "json"], Some("/api/health"), |output| {
+        assert_success(output, data);
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn unauthorized_exit_code_3() {
-    if skip_if_no_go_bin() {
-        return;
-    }
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v1/agents"))
-        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
-            "ok": false, "error": "UNAUTHORIZED", "message": "missing or invalid token"
-        })))
-        .mount(&server)
+    let message = "missing or invalid token";
+    mock_get(&server, "/api/v1/agents", 401, json!({"ok":false,"error":{"code":"UNAUTHORIZED","message":message}}))
         .await;
-
-    let (go, rs) = run_both(&server.uri(), &["agents", "list"]);
-    assert_eq!(go.status.code(), Some(3), "Go should exit 3 on UNAUTHORIZED");
-    assert_eq!(rs.status.code(), Some(3), "Rust should exit 3 on UNAUTHORIZED");
+    check(&server, &["agents", "list"], Some("/api/v1/agents"), |output| {
+        assert_eq!(output.status.code(), Some(3));
+        assert!(output.stdout.is_empty());
+        assert_eq!(String::from_utf8_lossy(&output.stderr), format!("Error: {message} (UNAUTHORIZED)\n"));
+    })
+    .await;
 }

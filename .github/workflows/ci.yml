@@ -207,11 +207,17 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       DATABASE_URL: postgres://agentforge@localhost:5432/agentforge_test
-      # The git-backed self-fix bridge tests skip themselves (and report as
-      # passed) unless this is set; CI is the place they must run.
-      SELF_FIX_IT: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install protobuf compiler and mold linker
@@ -230,15 +236,45 @@ jobs:
       - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
           workspaces: rust
+      - name: Check for early successful returns in Rust tests
+        run: |
+          python3 scripts/check-rust-test-skips.py --self-test
+          python3 scripts/check-rust-test-skips.py
       - name: Check Rust formatting
         working-directory: rust
         run: cargo fmt --all -- --check
       - name: Run Rust clippy
         working-directory: rust
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Run Rust tests
+      - name: Run Rust tests with a disposable JetStream broker
+        shell: bash
         working-directory: rust
-        run: cargo test --workspace
+        run: |
+          broker=$(docker run --rm -d -p 127.0.0.1::4222 nats:2.12.7-alpine -js)
+          trap 'docker stop "$broker" >/dev/null' EXIT
+          timeout 20 bash -c 'until docker logs "$1" 2>&1 | grep "Server is ready" >/dev/null; do sleep 0.2; done' _ "$broker"
+          export NATS_TEST_URL="nats://$(docker port "$broker" 4222/tcp)"
+          cargo test --workspace | python3 -u ../scripts/summarize-rust-tests.py Workspace
+          cargo test -p agentforge-sidecar -- --ignored | python3 -u ../scripts/summarize-rust-tests.py "Sidecar JetStream" 3
+      - name: Run known-agent NATS auth-callout integration test
+        shell: bash
+        working-directory: rust
+        run: >-
+          cargo test -p agentforge-api --test auth_callout_contract
+          callout_forged_connect_succeeds_against_callout_nats -- --exact --ignored
+          | python3 -u ../scripts/summarize-rust-tests.py "Known-agent authentication" 1
+      - name: Run clone image integration tests
+        shell: bash
+        run: |
+          make build-clone
+          cd rust
+          cargo test -p agentforge-platform --lib clone_runtime::tests::e2e_ -- --ignored | python3 -u ../scripts/summarize-rust-tests.py "Clone image" 2
+      - name: Run Redis presence integration tests
+        shell: bash
+        working-directory: rust
+        env:
+          REDIS_TEST_URL: redis://127.0.0.1:6379
+        run: cargo test -p agentforge-jobs --test presence_redis_test -- --ignored | python3 -u ../scripts/summarize-rust-tests.py "Redis presence" 5
 
   # ---------------------------------------------------------------------------
   # E2E smoke — Playwright against an ephemeral, self-contained seeded stack.
