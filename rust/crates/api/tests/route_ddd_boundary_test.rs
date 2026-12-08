@@ -886,3 +886,115 @@ fn from_impl_input_type(line: &str) -> Option<&str> {
     let end = after.find('>')?;
     Some(&after[..end])
 }
+
+// ── #1322: task and participant status logic uses the shared types ───────────
+// `agentforge_core::{TaskStatus, ParticipantStatus}` own the status vocabularies.
+// Production Rust under `src/` must not compare a status against one of their
+// string literals. SQL text is out of scope: it writes literals in single
+// quotes, which these patterns never match.
+
+const TASK_STATUS_LITERALS: [&str; 7] = ["backlog", "queued", "working", "blocked", "completed", "failed", "canceled"];
+const PARTICIPANT_STATUS_LITERALS: [&str; 3] = ["available", "busy", "offline"];
+
+/// The rejected patterns, where `"S"` is one of the ten status literals above.
+const STATUS_COMPARISON_PATTERNS: &str = r#"`== "S"`, `!= "S"`, `== Some("S")`, `!= Some("S")`, `"S" ==`, `"S" !=`, `"S" =>`, `"S" |`, `| "S"`, a match arm `Some("S") ... =>`, and any `matches!(` on a line that names `"S"`"#;
+
+/// Lines whose status literal belongs to another vocabulary, keyed by path
+/// relative to `src/` and an exact fragment of the line. Shrink-only: an
+/// entry that matches no line fails the check.
+const OTHER_STATUS_VOCABULARIES: &[(&str, &str, &str)] = &[
+    ("domain/admin.rs", r#""working" => Some(AgentStatus::Working)"#, "agents.status"),
+    ("domain/admin.rs", r#""offline" => Some(AgentStatus::Offline)"#, "agents.status"),
+    ("domain/context.rs", r#"matches!(status, "completed" | "failed" | "canceled")"#, "task_runs.status"),
+    ("domain/context.rs", r#"matches!(source_run_status, Some("completed"))"#, "task_runs.status"),
+    ("domain/project_clone.rs", r#""queued" => Ok(Self::Queued)"#, "project clone status"),
+    ("domain/project_clone.rs", r#""failed" => Ok(Self::Failed)"#, "project clone status"),
+    (
+        "repositories/orchestration/task_run.rs",
+        r#"matches!(status, "completed" | "failed" | "canceled")"#,
+        "task_runs.status",
+    ),
+    ("services/github_app/mod.rs", r#"run.status == "completed""#, "GitHub check run status"),
+];
+
+static STATUS_COMPARISON: LazyLock<Regex> = LazyLock::new(|| {
+    let literals =
+        TASK_STATUS_LITERALS.iter().chain(&PARTICIPANT_STATUS_LITERALS).copied().collect::<Vec<_>>().join("|");
+    let s = format!(r#""(?:{literals})""#);
+    Regex::new(&format!(
+        r#"(?:==|!=)\s*(?:Some\(\s*)?{s}|{s}\)?\s*(?:==|!=|=>|\|)|\|\s*{s}|matches!\(.*{s}|Some\(\s*{s}\s*\).*=>"#
+    ))
+    .expect("status-comparison regex")
+});
+
+/// 1-based line numbers of status-literal comparisons in production code.
+fn status_literal_comparisons(source: &str) -> Vec<(usize, &str)> {
+    production_lines(source)
+        .into_iter()
+        .filter(|(_, line)| !line.trim_start().starts_with("//") && STATUS_COMPARISON.is_match(line))
+        .collect()
+}
+
+/// `#[cfg(test)] mod tests;` and `mod *_tests;` files hold unit tests only.
+fn is_test_module_file(path: &Path) -> bool {
+    path.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| stem == "tests" || stem.ends_with("_tests"))
+}
+
+#[test]
+fn status_comparison_rule_rejects_literals_but_not_sql_or_enums() {
+    let fixture = r#"
+fn rejected(status: &str) -> bool { status == "working" }
+fn rejected_match(status: &str) -> bool { matches!(status, "completed" | "failed") }
+fn rejected_arm(state: Option<&str>) -> u8 { match (state, 0) { (Some("canceled"), _) => 1, _ => 0 } }
+const ALLOWED_SQL: &str = r"UPDATE orchestration_tasks SET status = 'canceled' WHERE status = 'queued'";
+fn allowed_enum(status: TaskStatus) -> bool { matches!(status, TaskStatus::Working | TaskStatus::Queued) }
+#[cfg(test)]
+mod tests {
+    fn allowed_in_tests(status: &str) -> bool { status == "busy" }
+}
+"#;
+    let lines: Vec<usize> = status_literal_comparisons(fixture).into_iter().map(|(line, _)| line).collect();
+    assert_eq!(lines, vec![2, 3, 4]);
+}
+
+#[test]
+fn production_code_does_not_compare_statuses_against_string_literals() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut violations = Vec::new();
+    let mut used_exceptions = std::collections::BTreeSet::new();
+
+    for file in rust_files_recursive(&src) {
+        if is_test_module_file(&file) {
+            continue;
+        }
+        let rel = file.strip_prefix(&src).unwrap_or(&file).to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+        let source = fs::read_to_string(&file).expect("read api source");
+        for (line_no, line) in status_literal_comparisons(&source) {
+            let exception = OTHER_STATUS_VOCABULARIES
+                .iter()
+                .position(|(path, fragment, _)| *path == rel && line.contains(fragment));
+            match exception {
+                Some(index) => {
+                    used_exceptions.insert(index);
+                }
+                None => violations.push(format!("src/{rel}:{line_no}: {}", line.trim())),
+            }
+        }
+    }
+    for (index, (path, fragment, _)) in OTHER_STATUS_VOCABULARIES.iter().enumerate() {
+        if !used_exceptions.contains(&index) {
+            violations.push(format!("stale OTHER_STATUS_VOCABULARIES entry: src/{path}: {fragment}"));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "{} status comparison(s) against string literals in production code.\n\
+         Rejected patterns: {STATUS_COMPARISON_PATTERNS}.\n\
+         Parse with `stored_task_status` / `stored_participant_status` (src/domain/orchestration.rs) or \
+         `str::parse::<TaskStatus>()` and compare `TaskStatus` / `ParticipantStatus` variants.\n\
+         A literal from another vocabulary goes in OTHER_STATUS_VOCABULARIES.\n{}",
+        violations.len(),
+        violations.join("\n")
+    );
+}
