@@ -887,52 +887,181 @@ fn from_impl_input_type(line: &str) -> Option<&str> {
     Some(&after[..end])
 }
 
-// ── #1322: task and participant status logic uses the shared types ───────────
+// ── #1322: task and participant statuses use the shared types ────────────────
 // `agentforge_core::{TaskStatus, ParticipantStatus}` own the status vocabularies.
-// Production Rust under `src/` must not compare a status against one of their
-// string literals. SQL text is out of scope: it writes literals in single
-// quotes, which these patterns never match.
+// In production Rust under `src/`, a string literal whose whole content is a
+// task or participant status word is rejected wherever it appears: comparison,
+// `matches!`, `.contains(&...)`, function argument, map key or constant. SQL text
+// writes statuses in single quotes (`status = 'queued'`), so it never matches.
 
 const TASK_STATUS_LITERALS: [&str; 7] = ["backlog", "queued", "working", "blocked", "completed", "failed", "canceled"];
 const PARTICIPANT_STATUS_LITERALS: [&str; 3] = ["available", "busy", "offline"];
 
-/// The rejected patterns, where `"S"` is one of the ten status literals above.
-const STATUS_COMPARISON_PATTERNS: &str = r#"`== "S"`, `!= "S"`, `== Some("S")`, `!= Some("S")`, `"S" ==`, `"S" !=`, `"S" =>`, `"S" |`, `| "S"`, a match arm `Some("S") ... =>`, and any `matches!(` on a line that names `"S"`"#;
-
-/// Lines whose status literal belongs to another vocabulary, keyed by path
-/// relative to `src/` and an exact fragment of the line. Shrink-only: an
-/// entry that matches no line fails the check.
-const OTHER_STATUS_VOCABULARIES: &[(&str, &str, &str)] = &[
-    ("domain/admin.rs", r#""working" => Some(AgentStatus::Working)"#, "agents.status"),
-    ("domain/admin.rs", r#""offline" => Some(AgentStatus::Offline)"#, "agents.status"),
-    ("domain/context.rs", r#"matches!(status, "completed" | "failed" | "canceled")"#, "task_runs.status"),
-    ("domain/context.rs", r#"matches!(source_run_status, Some("completed"))"#, "task_runs.status"),
-    ("domain/project_clone.rs", r#""queued" => Ok(Self::Queued)"#, "project clone status"),
-    ("domain/project_clone.rs", r#""failed" => Ok(Self::Failed)"#, "project clone status"),
+/// Sites where the same word belongs to another vocabulary. Each entry exempts
+/// exactly one line: path relative to `src/`, the exact trimmed line, and which
+/// occurrence of that line text in the file (1-based). A stale or duplicate
+/// entry fails the check.
+const OTHER_STATUS_VOCABULARIES: &[(&str, &str, usize, &str)] = &[
     (
-        "repositories/orchestration/task_run.rs",
-        r#"matches!(status, "completed" | "failed" | "canceled")"#,
+        "services/llm_provider.rs",
+        r#"self.repo.record_test_result(scope, id, "failed", Some("disabled"), Some("Provider is disabled.")).await?;"#,
+        1,
+        "LLM provider connection test result",
+    ),
+    (
+        "services/llm_provider.rs",
+        r#".record_test_result(scope, id, "failed", Some(test_error.code()), Some(test_error.message()))"#,
+        1,
+        "LLM provider connection test result",
+    ),
+    (
+        "services/llm_provider.rs",
+        r#".record_test_result(scope, id, "failed", Some(test_error.code()), Some(test_error.message()))"#,
+        2,
+        "LLM provider connection test result",
+    ),
+    (
+        "services/llm_provider.rs",
+        r#".record_test_result(scope, id, "failed", Some(test_error.code()), Some(test_error.message()))"#,
+        3,
+        "LLM provider connection test result",
+    ),
+    ("services/llm_provider.rs", r#""failed","#, 1, "LLM provider connection test result"),
+    (
+        "services/orchestration.rs",
+        r#"self.task_run_repo.finish_current_in_tx(&mut tx, scope, id, "canceled").await?;"#,
+        1,
         "task_runs.status",
     ),
-    ("services/github_app/mod.rs", r#"run.status == "completed""#, "GitHub check run status"),
+    (
+        "services/orchestration.rs",
+        r#"self.task_run_repo.finish_current_in_tx(&mut tx, scope, task_id, "completed").await?;"#,
+        1,
+        "task_runs.status",
+    ),
+    (
+        "services/orchestration.rs",
+        r#"self.task_run_repo.finish_current_in_tx(&mut tx, scope, task_id, "failed").await?;"#,
+        1,
+        "task_runs.status",
+    ),
+    (
+        "services/orchestration.rs",
+        r#"self.task_run_repo.finish_current_in_tx(&mut tx, scope, task_id, "failed").await?;"#,
+        2,
+        "task_runs.status",
+    ),
+    (
+        "services/project_clone_worker.rs",
+        r#"metrics::counter!("agentforge_project_clone_completed_total", "status" => "failed").increment(1);"#,
+        1,
+        "project clone status",
+    ),
+    (
+        "services/project_clone_worker.rs",
+        r#"metrics::gauge!("agentforge_project_clone_in_flight", "state" => "queued").set(queued as f64);"#,
+        1,
+        "project clone status",
+    ),
+    (
+        "services/project_clone_worker.rs",
+        r#"metrics::counter!("agentforge_project_clone_completed_total", "status" => "failed").increment(1);"#,
+        2,
+        "project clone status",
+    ),
+    ("services/project_clone_worker.rs", r#""clone.failed" => "failed","#, 1, "project clone status"),
+    ("services/project_clone_worker.rs", r#""clone.retry" => "queued","#, 1, "project clone status"),
+    ("services/project_clone_worker.rs", r#"_ => "queued","#, 1, "project clone status"),
+    (
+        "services/project_clone_worker.rs",
+        r#"metrics::gauge!("agentforge_project_clone_in_flight", "state" => "queued").set(0.0);"#,
+        1,
+        "project clone status",
+    ),
+    (
+        "services/self_fix_pr_worker.rs",
+        r#"metrics::counter!("agentforge_self_fix_pr_total", "outcome" => "failed").increment(1);"#,
+        1,
+        "self-fix PR job metric outcome",
+    ),
+    (
+        "services/self_fix_pr_worker.rs",
+        r#"metrics::counter!("agentforge_self_fix_pr_total", "outcome" => "failed").increment(0);"#,
+        1,
+        "self-fix PR job metric outcome",
+    ),
+    (
+        "services/github_app/mod.rs",
+        r#"if !(run.status == "completed" && run.conclusion.as_deref() == Some("success")) {"#,
+        1,
+        "GitHub check run status",
+    ),
+    ("services/self_fix/mod.rs", r#"metrics::record_merge_outcome("failed");"#, 1, "self-fix merge metric outcome"),
+    (
+        "repositories/orchestration/task_run.rs",
+        r#"if !matches!(status, "completed" | "failed" | "canceled") {"#,
+        1,
+        "task_runs.status",
+    ),
+    ("domain/admin.rs", r#""working" => Some(AgentStatus::Working),"#, 1, "agents.status filter"),
+    ("domain/admin.rs", r#""offline" => Some(AgentStatus::Offline),"#, 1, "agents.status filter"),
+    (
+        "domain/billing.rs",
+        r#"&["active", "past_due", "canceled", "trialing", "unpaid", "incomplete", "incomplete_expired", "paused"];"#,
+        1,
+        "subscription status",
+    ),
+    ("domain/context.rs", r#"if matches!(status, "completed" | "failed" | "canceled") {"#, 1, "task_runs.status"),
+    (
+        "domain/context.rs",
+        r#"if source_run_id.is_some() && matches!(source_run_status, Some("completed")) {"#,
+        1,
+        "task_runs.status",
+    ),
+    ("domain/dependency_error.rs", r#""failed","#, 1, "dependency error message keyword"),
+    ("domain/project_clone.rs", r#"Self::Queued => "queued","#, 1, "project clone status"),
+    ("domain/project_clone.rs", r#"Self::Failed => "failed","#, 1, "project clone status"),
+    ("domain/project_clone.rs", r#""queued" => Ok(Self::Queued),"#, 1, "project clone status"),
+    ("domain/project_clone.rs", r#""failed" => Ok(Self::Failed),"#, 1, "project clone status"),
+    ("domain/project_clone.rs", r#"Self::Queued => "queued","#, 2, "project clone status"),
+    ("domain/project_clone.rs", r#"Self::Failed => "failed","#, 2, "project clone status"),
+    ("domain/project_clone.rs", r#""queued" => Ok(Self::Queued),"#, 2, "project clone status"),
+    ("domain/project_clone.rs", r#""failed" => Ok(Self::Failed),"#, 2, "project clone status"),
+    ("domain/self_fix.rs", r#""failed","#, 1, "self-fix merge metric outcome"),
+    ("domain/self_fix.rs", r#"_ => "failed","#, 1, "self-fix merge metric outcome"),
 ];
 
-static STATUS_COMPARISON: LazyLock<Regex> = LazyLock::new(|| {
-    let literals =
-        TASK_STATUS_LITERALS.iter().chain(&PARTICIPANT_STATUS_LITERALS).copied().collect::<Vec<_>>().join("|");
-    let s = format!(r#""(?:{literals})""#);
-    Regex::new(&format!(
-        r#"(?:==|!=)\s*(?:Some\(\s*)?{s}|{s}\)?\s*(?:==|!=|=>|\|)|\|\s*{s}|matches!\(.*{s}|Some\(\s*{s}\s*\).*=>"#
-    ))
-    .expect("status-comparison regex")
+static STATUS_LITERAL: LazyLock<Regex> = LazyLock::new(|| {
+    let words = TASK_STATUS_LITERALS.iter().chain(&PARTICIPANT_STATUS_LITERALS).copied().collect::<Vec<_>>().join("|");
+    Regex::new(&format!(r#""(?:{words})""#)).expect("status-literal regex")
 });
 
-/// 1-based line numbers of status-literal comparisons in production code.
-fn status_literal_comparisons(source: &str) -> Vec<(usize, &str)> {
+/// Production lines (1-based number, line) that contain a status-word string literal.
+fn status_literal_lines(source: &str) -> Vec<(usize, &str)> {
     production_lines(source)
         .into_iter()
-        .filter(|(_, line)| !line.trim_start().starts_with("//") && STATUS_COMPARISON.is_match(line))
+        .filter(|(_, line)| !line.trim_start().starts_with("//") && STATUS_LITERAL.is_match(line))
         .collect()
+}
+
+/// Splits one file's status-literal lines into violations and the indexes of
+/// the exceptions they used. An exception covers one occurrence of one line.
+fn unexempted_status_literals<'a>(
+    rel: &str,
+    source: &'a str,
+    exceptions: &[(&str, &str, usize, &str)],
+) -> (Vec<(usize, &'a str)>, Vec<usize>) {
+    let mut seen = std::collections::HashMap::<&str, usize>::new();
+    let (mut violations, mut used) = (Vec::new(), Vec::new());
+    for (line_no, line) in status_literal_lines(source) {
+        let text = line.trim();
+        let occurrence = seen.entry(text).and_modify(|count| *count += 1).or_insert(1);
+        match exceptions.iter().position(|(path, line, nth, _)| *path == rel && *line == text && nth == occurrence) {
+            Some(index) => used.push(index),
+            None => violations.push((line_no, text)),
+        }
+    }
+    (violations, used)
 }
 
 /// `#[cfg(test)] mod tests;` and `mod *_tests;` files hold unit tests only.
@@ -941,27 +1070,50 @@ fn is_test_module_file(path: &Path) -> bool {
 }
 
 #[test]
-fn status_comparison_rule_rejects_literals_but_not_sql_or_enums() {
-    let fixture = r#"
-fn rejected(status: &str) -> bool { status == "working" }
-fn rejected_match(status: &str) -> bool { matches!(status, "completed" | "failed") }
-fn rejected_arm(state: Option<&str>) -> u8 { match (state, 0) { (Some("canceled"), _) => 1, _ => 0 } }
-const ALLOWED_SQL: &str = r"UPDATE orchestration_tasks SET status = 'canceled' WHERE status = 'queued'";
+fn status_literal_rule_rejects_every_position_but_not_sql_or_enums() {
+    let fixture = r##"
+fn rejected_comparison(status: &str) -> bool { status == "working" }
+fn rejected_split_matches(status: &str) -> bool {
+    matches!(
+        status,
+        "completed"
+    )
+}
+fn rejected_contains(statuses: &[&str]) -> bool { statuses.contains(&"queued") }
+fn rejected_argument(repo: &Repo) { repo.set_status("failed") }
+const REJECTED_CONSTANT: &str = "busy";
+fn rejected_key(map: &mut Map) { map.insert("backlog".into(), 1); }
+const ALLOWED_SQL: &str = "UPDATE orchestration_tasks SET status = 'canceled' WHERE status = 'queued'";
+const ALLOWED_RAW_SQL: &str = r#"
+    UPDATE participants SET status = 'offline' WHERE status = 'available'
+"#;
 fn allowed_enum(status: TaskStatus) -> bool { matches!(status, TaskStatus::Working | TaskStatus::Queued) }
+fn allowed_longer_word() -> &'static str { "workingset" }
+// A comment may say "working".
 #[cfg(test)]
 mod tests {
     fn allowed_in_tests(status: &str) -> bool { status == "busy" }
 }
-"#;
-    let lines: Vec<usize> = status_literal_comparisons(fixture).into_iter().map(|(line, _)| line).collect();
-    assert_eq!(lines, vec![2, 3, 4]);
+"##;
+    let lines: Vec<usize> = status_literal_lines(fixture).into_iter().map(|(line, _)| line).collect();
+    assert_eq!(lines, vec![2, 6, 9, 10, 11, 12]);
 }
 
 #[test]
-fn production_code_does_not_compare_statuses_against_string_literals() {
+fn status_literal_exception_covers_exactly_one_line() {
+    let source = "fn a() { f(\"failed\") }\nfn b() { f(\"failed\") }\n";
+    let exceptions = [("x.rs", "fn a() { f(\"failed\") }", 1, "test"), ("x.rs", "fn b() { f(\"failed\") }", 2, "test")];
+    let (violations, used) = unexempted_status_literals("x.rs", source, &exceptions);
+    // The first entry covers line 1. The second names occurrence 2, which does not exist: line 2 stays a violation.
+    assert_eq!(violations, vec![(2, "fn b() { f(\"failed\") }")]);
+    assert_eq!(used, vec![0]);
+}
+
+#[test]
+fn production_code_has_no_status_word_literals() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut violations = Vec::new();
-    let mut used_exceptions = std::collections::BTreeSet::new();
+    let mut used = vec![0usize; OTHER_STATUS_VOCABULARIES.len()];
 
     for file in rust_files_recursive(&src) {
         if is_test_module_file(&file) {
@@ -969,31 +1121,38 @@ fn production_code_does_not_compare_statuses_against_string_literals() {
         }
         let rel = file.strip_prefix(&src).unwrap_or(&file).to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
         let source = fs::read_to_string(&file).expect("read api source");
-        for (line_no, line) in status_literal_comparisons(&source) {
-            let exception = OTHER_STATUS_VOCABULARIES
-                .iter()
-                .position(|(path, fragment, _)| *path == rel && line.contains(fragment));
-            match exception {
-                Some(index) => {
-                    used_exceptions.insert(index);
-                }
-                None => violations.push(format!("src/{rel}:{line_no}: {}", line.trim())),
-            }
+        let (file_violations, file_used) = unexempted_status_literals(&rel, &source, OTHER_STATUS_VOCABULARIES);
+        violations.extend(file_violations.into_iter().map(|(line_no, text)| format!("src/{rel}:{line_no}: {text}")));
+        for index in file_used {
+            used[index] += 1;
         }
     }
-    for (index, (path, fragment, _)) in OTHER_STATUS_VOCABULARIES.iter().enumerate() {
-        if !used_exceptions.contains(&index) {
-            violations.push(format!("stale OTHER_STATUS_VOCABULARIES entry: src/{path}: {fragment}"));
+    for (index, (path, line, nth, _)) in OTHER_STATUS_VOCABULARIES.iter().enumerate() {
+        if used[index] != 1 {
+            violations.push(format!(
+                "OTHER_STATUS_VOCABULARIES entry {index} matched {} lines, expected 1: src/{path} occurrence {nth}: {line}",
+                used[index]
+            ));
+        }
+    }
+    for (index, entry) in OTHER_STATUS_VOCABULARIES.iter().enumerate() {
+        if OTHER_STATUS_VOCABULARIES[..index]
+            .iter()
+            .any(|earlier| (earlier.0, earlier.1, earlier.2) == (entry.0, entry.1, entry.2))
+        {
+            violations
+                .push(format!("OTHER_STATUS_VOCABULARIES entry {index} duplicates an earlier entry: src/{}", entry.0));
         }
     }
 
     assert!(
         violations.is_empty(),
-        "{} status comparison(s) against string literals in production code.\n\
-         Rejected patterns: {STATUS_COMPARISON_PATTERNS}.\n\
-         Parse with `stored_task_status` / `stored_participant_status` (src/domain/orchestration.rs) or \
-         `str::parse::<TaskStatus>()` and compare `TaskStatus` / `ParticipantStatus` variants.\n\
-         A literal from another vocabulary goes in OTHER_STATUS_VOCABULARIES.\n{}",
+        "{} status-word string literal(s) or exception problem(s) in production code.\n\
+         Rejected: a string literal whose whole content is one of {TASK_STATUS_LITERALS:?} or \
+         {PARTICIPANT_STATUS_LITERALS:?}, in any position (comparison, matches!, .contains, argument, map key, constant).\n\
+         Use `TaskStatus::X` / `ParticipantStatus::X` (`.as_str()` for SQL binds and wire keys); read stored rows with \
+         `stored_task_status` / `stored_participant_status` in src/domain/orchestration.rs.\n\
+         A word from another vocabulary goes in OTHER_STATUS_VOCABULARIES with its exact line and occurrence.\n{}",
         violations.len(),
         violations.join("\n")
     );
