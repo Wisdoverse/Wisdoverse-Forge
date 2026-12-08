@@ -30,6 +30,10 @@ const NEW_AGENTS = [
   agent('00000000-0000-4000-8000-000000000003', '2026-11-24T00:06:00.000Z', false),
 ]
 
+// Snapshot-class volumes: the only volumes whose contents the model tracks (world.volumes). The
+// excluded compliance volume (CREATED_VOLUME) exists or not; it has no modelled contents.
+const TRACKED_VOLUMES = ['forge_nats-data', 'forge_agentforge-uploads']
+
 const IDENTITY = 'c'.repeat(64)
 const PREV_INPUTS = {
   generation: 'prevgen1',
@@ -97,10 +101,10 @@ export function createWorld() {
     nextOid: 200,
     running: 'prev',
     agents: [],
-    volumes: { 'forge_nats-data': 'prev', 'forge_agentforge-uploads': 'prev' },
+    volumes: Object.fromEntries(TRACKED_VOLUMES.map((v) => [v, 'prev'])),
     // Named volumes that exist in Docker. The target adds forge_agentforge-compliance (R4).
-    dockerVolumes: new Set(['forge_nats-data', 'forge_agentforge-uploads']),
-    volumesEver: ['forge_nats-data', 'forge_agentforge-uploads'],
+    dockerVolumes: new Set(TRACKED_VOLUMES),
+    volumesEver: [...TRACKED_VOLUMES],
     tars: {},
     webroot: 'prev',
     sqlHelper: null,
@@ -563,25 +567,41 @@ export function outcomeErrors(world, wanted) {
   if (rev !== 'prev' && !world.dockerVolumes.has(CREATED_VOLUME)) {
     errors.push(`volume ${CREATED_VOLUME} of the new release is missing`)
   }
-  if (!['forge_nats-data', 'forge_agentforge-uploads'].every((v) => world.dockerVolumes.has(v))) {
+  if (!TRACKED_VOLUMES.every((v) => world.dockerVolumes.has(v))) {
     errors.push('a volume that existed before the attempt was removed')
   }
   // #1472: no volume that ever existed is gone, whenever it appeared (also mid-recovery).
   world.volumesEver
     .filter((v) => !world.dockerVolumes.has(v))
     .forEach((v) => errors.push(`volume ${v} was removed`))
-  if (!Object.values(world.volumes).every((v) => v === rev)) {
-    errors.push(`volume contents are not at ${rev}`)
-  }
+  // By name: a missing contents entry is an error, not a skip.
+  TRACKED_VOLUMES.filter((v) => world.volumes[v] !== rev).forEach((v) =>
+    errors.push(`volume ${v} holds ${world.volumes[v]}, expected ${rev}`)
+  )
   // #1472: a rolled-back attempt leaves none of its `<db>__snap_<attempt>` copies. A
   // complete snapshot is renamed back into place (the new release's data stays, by design, as
   // `<db>__failed_<attempt>` until a later deploy prunes it); a partial one is dropped
   // (partialSnapshotSteps in plan.js). Only a committed attempt keeps its copies: they are the
-  // last-good rollback point (`protected.lastGood`) that prune spares.
+  // last-good rollback point (`protected.lastGood`) that prune spares: each one keeps its name
+  // and the OID it got when the snapshot was taken (world.snapshots, also in the journal).
   if (rev === 'prev' && state.attempt) {
     DBS.map((d) => `${d.name}__snap_${state.attempt.attemptId}`)
       .filter((name) => world.databases[name])
       .forEach((name) => errors.push(`snapshot copy ${name} was left behind`))
+  }
+  if (rev === NEXT && state.attempt) {
+    for (const d of DBS) {
+      const name = `${d.name}__snap_${state.attempt.attemptId}`
+      const recorded = state.attempt.snapshot.databases.find((j) => j.source === d.name)
+      const oid = world.snapshots[d.name]
+      if (
+        oid === undefined ||
+        world.databases[name]?.oid !== oid ||
+        recorded?.snapshotOid !== oid
+      ) {
+        errors.push(`committed snapshot copy ${name} is not kept with OID ${oid}`)
+      }
+    }
   }
   if (rev === 'prev' && world.agents.some((a) => NEW_AGENTS.includes(a))) {
     errors.push('an agent container of the discarded release survived the rollback')
@@ -682,7 +702,7 @@ async function recoverSweep(label, firstFault, results, seen, stats) {
   })
   const probe = ctxFor(cloneWorld(crashed), { indexHelpers: true })
   await recover(probe)
-  const world = { label, writes: probe.exec.writes(), ops: probe.exec.calls(), tried: 0, ran: 0 }
+  const world = { label, writes: probe.exec.writes(), ops: probe.exec.calls(), points: [], ran: 0 }
   stats.worlds.push(world)
   const interruptions = []
   for (let w = 0; w < world.writes; w += 1) {
@@ -694,7 +714,10 @@ async function recoverSweep(label, firstFault, results, seen, stats) {
     }
   }
   for (const [where, opts] of interruptions) {
-    world.tried += 1
+    // Recorded from the options actually injected, not from the scenario name.
+    world.points.push(
+      'crashWrite' in opts ? `write ${opts.crashWrite}` : `op ${opts.crash.at} ${opts.crash.when}`
+    )
     const interrupted = cloneWorld(crashed)
     const injected = await crashes(recover(ctxFor(interrupted, { ...opts, indexHelpers: true })))
     const key = `interrupted ${rev} ${worldSnapshot(interrupted)}`
@@ -713,9 +736,16 @@ async function recoverSweep(label, firstFault, results, seen, stats) {
   }
 }
 
+// Every interruption point a swept world must try, from its probe: each journal write, and
+// before and after each indexed op.
+const expectedPoints = (w) => [
+  ...Array.from({ length: w.writes }, (_, i) => `write ${i}`),
+  ...Array.from({ length: w.ops }, (_, k) => [`op ${k} before`, `op ${k} after`]).flat(),
+]
+
 // Every boundary of the sweep is accounted for: each first fault is swept or a duplicate, each
-// swept world tried exactly its probed writes plus two crashes per probed op, and produced its
-// base scenario plus one scenario per interruption that was not a duplicate.
+// swept world tried exactly the points its probe implies (each once), and produced its base
+// scenario plus one scenario per interruption that was not a duplicate.
 export function sweepAccountingErrors(stats, total, totalWrites, scenarios) {
   const errors = []
   if (stats.firstFaults !== 2 * total + totalWrites) {
@@ -725,8 +755,11 @@ export function sweepAccountingErrors(stats, total, totalWrites, scenarios) {
     errors.push('a first fault was neither swept nor a duplicate of a swept world')
   }
   for (const w of stats.worlds) {
-    if (w.tried !== w.writes + 2 * w.ops || w.ran > w.tried) {
-      errors.push(`${w.label}: tried ${w.tried} of ${w.writes} writes + 2 x ${w.ops} ops`)
+    const tried = [...w.points].sort().join()
+    if (tried !== expectedPoints(w).sort().join() || w.ran > w.points.length) {
+      errors.push(
+        `${w.label}: tried [${w.points}], expected each of ${w.writes} writes + 2 x ${w.ops} ops`
+      )
     }
     const own = scenarios.filter((r) => r.name.startsWith(`${w.label}; `)).length
     if (own !== 1 + w.ran) {
@@ -745,7 +778,7 @@ const SEEN_OPS = new Set()
 export const VOLUME_OPS_ALLOWED = ['archive_volume', 'restore_volume']
 
 /**
- * @typedef {{ label: string, writes: number, ops: number, tried: number, ran: number }} SweptWorld
+ * @typedef {{ label: string, writes: number, ops: number, points: string[], ran: number }} SweptWorld
  * @typedef {{ firstFaults: number, duplicateWorlds: number, worlds: SweptWorld[] }} SweepStats
  * @returns {Promise<{ name: string, errors: string[], stats?: SweepStats }[]>}
  */

@@ -1068,7 +1068,12 @@ describe('state machine end to end (fake executor)', () => {
     expect(stats.firstFaults).toBe(2 * happy.exec.calls() + happy.exec.writes())
     expect(stats.worlds.length + stats.duplicateWorlds).toBe(stats.firstFaults)
     for (const w of stats.worlds) {
-      expect(w.tried, w.label).toBe(w.writes + 2 * w.ops)
+      // Exactly these points, each once: every write, and before and after every indexed op.
+      const expected = [
+        ...Array.from({ length: w.writes }, (_, i) => `write ${i}`),
+        ...Array.from({ length: w.ops }, (_, k) => [`op ${k} before`, `op ${k} after`]).flat(),
+      ]
+      expect([...w.points].sort(), w.label).toEqual(expected.sort())
       const own = results.filter((r) => r.name.startsWith(`${w.label}; `))
       expect(own.map((r) => r.name)).toContain(`${w.label}; recover; recover`)
       expect(own.length, w.label).toBe(1 + w.ran)
