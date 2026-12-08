@@ -1055,24 +1055,26 @@ export async function faultMatrix() {
   }
   results.push({ name: 'first baseline interrupted after activating inputs', errors: freshErrors })
 
-  // Round-3 finding 2: a persistent journal write failure from write w on. Before the commit the
-  // deploy fails (rolled back later by recover); from the commit on the committed release keeps
-  // running, nothing is stopped, and recover confirms and closes it.
+  // Round-3 finding 2: a persistent journal write failure from write w on. Up to and including
+  // the commit write the deploy ends RECOVERY_REQUIRED with services stopped (rolled back later
+  // by recover); after it the committed release keeps running, nothing is stopped, and the
+  // deploy ends FINALIZE_FAILED; recover confirms and closes it.
   for (let w = 1; w < totalWrites; w += 1) {
     const world = createWorld()
     const code = await deploy(ctxFor(world, { failWritesFrom: w }))
-    const onDisk = committedPhase(world)
+    const committed = w > commitWrite
+    const [wantCode, wantRunning] = committed
+      ? [EXIT.FINALIZE_FAILED, NEXT]
+      : [EXIT.RECOVERY_REQUIRED, null]
     const errors = []
-    if (onDisk && (code !== EXIT.FINALIZE_FAILED || world.running !== NEXT)) {
-      errors.push(
-        `after commit: exit ${code} (want ${EXIT.FINALIZE_FAILED}), running ${world.running}`
-      )
+    if (code !== wantCode || world.running !== wantRunning) {
+      errors.push(`exit ${code} (want ${wantCode}), running ${world.running} (want ${wantRunning})`)
     }
-    if (!onDisk && code === EXIT.OK) {
-      errors.push('a deploy whose commit never reached disk reported success')
+    if (committedPhase(world) !== committed) {
+      errors.push(`the journal on disk ${committed ? 'lost' : 'shows'} the commit`)
     }
     const recovered = await recover(ctxFor(world, {}))
-    errors.push(...outcomeErrors(world, onDisk ? 'next' : 'prev'))
+    errors.push(...outcomeErrors(world, committed ? 'next' : 'prev'))
     if (recovered !== EXIT.OK) {
       errors.push(`recover exit ${recovered}`)
     }
