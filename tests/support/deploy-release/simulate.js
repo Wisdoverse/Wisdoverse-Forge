@@ -276,8 +276,9 @@ export function fakeExecutor(world, opts = {}) {
   // recorded where it is thrown so the sweep's accounting sees what happened, not what it asked.
   const thrown = []
   const die = (point, message) => {
-    thrown.push(point)
-    return new Crash(message)
+    const error = new Crash(message)
+    thrown.push({ point, error })
+    return error
   }
   const indexed = (name, act) => () => {
     if (!indexHelpers) {
@@ -521,7 +522,8 @@ export function fakeExecutor(world, opts = {}) {
     },
     calls: () => calls,
     writes: () => writes,
-    thrown: () => [...thrown],
+    thrown: () => thrown.map((t) => t.point),
+    threw: (err) => thrown.some((t) => t.error === err),
   }
   function observed() {
     return {
@@ -607,6 +609,10 @@ export function outcomeErrors(world, wanted) {
       if (world.databases[name]?.oid !== want) {
         errors.push(`${name} has OID ${world.databases[name]?.oid}, expected ${want}`)
       }
+      // Runbook (What a rollback restores): kept with connections disabled.
+      if (want !== undefined && world.databases[name]?.allowConnections !== false) {
+        errors.push(`${name} accepts connections`)
+      }
     }
   }
   if (rev === NEXT && state.attempt) {
@@ -661,17 +667,21 @@ const worldSnapshot = (world) =>
     inspectFails: [...(world.inspectFails ?? [])].sort(),
   })
 
-// Throws anything but the injected Crash; returns whether the crash happened.
-const crashes = (run) =>
-  run.then(
-    () => false,
-    (err) => {
-      if (!(err instanceof Crash)) {
-        throw err
-      }
-      return true
-    }
+// One injected crash: `run` must reject with the very Crash the executor threw, which it threw
+// exactly once, at the `requested` boundary. Anything else is reported: resolving with an exit
+// code (the crash was swallowed), rejecting with another error, or crashing elsewhere.
+async function crashErrors(ctx, run, requested) {
+  const outcome = await run.then(
+    (code) => `resolved with exit ${code}`,
+    (err) => (ctx.exec.threw(err) ? null : `rejected with ${err?.message ?? err}`)
   )
+  const actual = ctx.exec.thrown()
+  const errors = outcome ? [`${outcome} instead of the injected crash`] : []
+  if (actual.length !== 1 || actual[0] !== requested) {
+    errors.push(`crashed at [${actual}], requested ${requested}`)
+  }
+  return { errors, actual }
+}
 
 // `recover` until settled: it must end at `rev` with exit 0, and one more `recover` must exit 0
 // and change neither the world nor the journal.
@@ -705,8 +715,16 @@ async function recoverSweep(label, firstFault, results, seen, stats) {
   }
   stats.firstFaults += 1
   const crashed = createWorld()
-  if (!(await crashes(deploy(ctxFor(crashed, firstFault))))) {
-    results.push({ name: `${label}: first fault`, errors: ['the crash was not injected'] })
+  const deployCtx = ctxFor(crashed, firstFault)
+  const first = await crashErrors(
+    deployCtx,
+    deploy(deployCtx),
+    'crashWrite' in firstFault
+      ? `write ${firstFault.crashWrite}`
+      : `op ${firstFault.crash.at} ${firstFault.crash.when}`
+  )
+  if (first.errors.length > 0) {
+    results.push({ name: `${label}: first fault`, errors: first.errors })
     return
   }
   const rev = committedPhase(crashed) ? 'next' : 'prev'
@@ -736,23 +754,18 @@ async function recoverSweep(label, firstFault, results, seen, stats) {
   for (const [where, requested, opts] of interruptions) {
     const interrupted = cloneWorld(crashed)
     const ctx = ctxFor(interrupted, { ...opts, indexHelpers: true })
-    await crashes(recover(ctx))
+    const { errors, actual } = await crashErrors(ctx, recover(ctx), requested)
     // Accounting uses the boundaries where the executor actually threw, not the request.
-    const actual = ctx.exec.thrown()
     world.points.push(...actual)
-    const exact = actual.length === 1 && actual[0] === requested
     const key = `interrupted ${rev} ${worldSnapshot(interrupted)}`
-    if (exact && seen.has(key)) {
+    if (errors.length === 0 && seen.has(key)) {
       continue
     }
     seen.add(key)
     world.ran += 1
     results.push({
       name: `${label}; recover interrupted ${where}; recover; recover`,
-      errors: [
-        ...(exact ? [] : [`recover crashed at [${actual}], requested ${requested}`]),
-        ...(await settleErrors(interrupted, rev)),
-      ],
+      errors: [...errors, ...(await settleErrors(interrupted, rev))],
     })
   }
 }
