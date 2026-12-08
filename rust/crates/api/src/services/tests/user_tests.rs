@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use crate::domain::user::{UserEmail, UserPassword};
 use crate::services::user::LoginResult;
 

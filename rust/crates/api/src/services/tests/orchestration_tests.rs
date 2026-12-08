@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use crate::domain::orchestration::{
     BlockedTaskPolicy, ParticipantName, ParticipantStatusPolicy, TaskPatchPolicy, TaskStatusPolicy, TaskTitle,
 };
