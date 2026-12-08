@@ -2,7 +2,7 @@ use crate::domain::orchestration::{
     BlockedTaskPolicy, ParticipantName, ParticipantStatusPolicy, TaskPatchPolicy, TaskStatusPolicy, TaskTitle,
 };
 use crate::repositories::orchestration::{PARTICIPANT_COUNT_SQL, UNBLOCK_CHILDREN_SQL};
-use agentforge_core::AgentId;
+use agentforge_core::{AgentId, TaskStatus};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -128,15 +128,15 @@ fn test_patch_business_transitions_are_not_raw_column_updates() {
     let unassign = Some(None);
     let assign = Some(Some(agent_id));
 
-    assert!(TaskPatchPolicy::is_business_transition(Some("working"), &no_assignment));
-    assert!(TaskPatchPolicy::is_business_transition(Some("completed"), &no_assignment));
-    assert!(TaskPatchPolicy::is_business_transition(Some("failed"), &no_assignment));
-    assert!(TaskPatchPolicy::is_business_transition(Some("canceled"), &no_assignment));
+    assert!(TaskPatchPolicy::is_business_transition(Some(TaskStatus::Working), &no_assignment));
+    assert!(TaskPatchPolicy::is_business_transition(Some(TaskStatus::Completed), &no_assignment));
+    assert!(TaskPatchPolicy::is_business_transition(Some(TaskStatus::Failed), &no_assignment));
+    assert!(TaskPatchPolicy::is_business_transition(Some(TaskStatus::Canceled), &no_assignment));
     assert!(TaskPatchPolicy::is_business_transition(None, &assign));
 
-    assert!(!TaskPatchPolicy::is_business_transition(Some("queued"), &no_assignment));
-    assert!(!TaskPatchPolicy::is_business_transition(Some("backlog"), &no_assignment));
-    assert!(!TaskPatchPolicy::is_business_transition(Some("blocked"), &no_assignment));
+    assert!(!TaskPatchPolicy::is_business_transition(Some(TaskStatus::Queued), &no_assignment));
+    assert!(!TaskPatchPolicy::is_business_transition(Some(TaskStatus::Backlog), &no_assignment));
+    assert!(!TaskPatchPolicy::is_business_transition(Some(TaskStatus::Blocked), &no_assignment));
     assert!(!TaskPatchPolicy::is_business_transition(None, &unassign));
 }
 

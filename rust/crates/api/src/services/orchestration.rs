@@ -11,7 +11,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use agentforge_core::context_envelope::ContextEnvelope;
 use agentforge_core::orchestration_protocol::DEFAULT_ASSIGNMENT_LEASE_SECS;
-use agentforge_core::{AgentId, AppResult, TenantScope};
+use agentforge_core::{AgentId, AppResult, TaskStatus, TenantScope};
 use agentforge_db::entities::{OrchestrationTask, Participant, TaskRun};
 use agentforge_db::inbox_notifications::{TaskOwnerNotificationKind, upsert_task_owner_lifecycle_notification_in_tx};
 use agentforge_infra::NatsClient;
@@ -27,7 +27,7 @@ use crate::domain::orchestration::{
     ParticipantStatusPolicy, QuotaBlockPolicy, ReviewGatePolicy, TaskAssignmentPolicy, TaskAssignmentSnapshot,
     TaskCreationPolicy, TaskDependencyPolicy, TaskLifecyclePolicy, TaskListPage, TaskPatchAction, TaskPatchPolicy,
     TaskPriority, TaskRetirePolicy, TaskRunCapabilityProfile, TaskStatusPolicy, TaskTitle, TaskWaitEstimate,
-    TaskWaitEstimatePolicy,
+    TaskWaitEstimatePolicy, stored_task_status,
 };
 pub(crate) use crate::domain::orchestration::{
     CreateTaskParamsInput, TaskHistoryExportRowProjection, create_task_request_parts, orchestration_delete_response,
@@ -387,7 +387,7 @@ impl OrchestrationService {
                     params: params.as_ref(),
                     assigned_agent_id: None,
                     parent_task_id,
-                    initial_status: initial_state.initial_status,
+                    initial_status: initial_state.initial_status.as_str(),
                     initial_blocked_reason: initial_state.initial_blocked_reason,
                     initial_blocked_metadata: initial_state.initial_blocked_metadata,
                     requires_approval,
@@ -396,7 +396,7 @@ impl OrchestrationService {
             )
             .await?;
 
-        self.release_ready_dependency_block(scope, task, "backlog").await
+        self.release_ready_dependency_block(scope, task, TaskStatus::Backlog).await
     }
 
     /// List tasks with optional status + agent filters and pagination (org-scoped).
@@ -466,15 +466,12 @@ impl OrchestrationService {
         progress: Option<i16>,
         assigned_to: Option<Option<AgentId>>,
     ) -> AppResult<OrchestrationTask> {
-        if let Some(ref s) = state {
-            TaskStatusPolicy::validate_patch_state(s)?;
-        }
+        let transition_state = state.as_deref().map(TaskStatusPolicy::validate_patch_state).transpose()?;
         if let Some(ref p) = priority {
             TaskPriority::validate(p)?;
         }
         TaskPatchPolicy::validate_progress(progress)?;
 
-        let transition_state = state.as_deref();
         let current_for_guard = if TaskPatchPolicy::requires_current_task(transition_state, &assigned_to) {
             Some(self.task_repo.find_by_id(scope, id).await?)
         } else {
@@ -511,7 +508,6 @@ impl OrchestrationService {
             TaskPatchAction::Patch => {}
         }
 
-        let next_state = state.clone();
         let updated = self
             .task_repo
             .patch(
@@ -530,7 +526,7 @@ impl OrchestrationService {
             )
             .await?;
 
-        if TaskPatchPolicy::should_auto_dispatch_after_patch(next_state.as_deref(), updated.assigned_agent_id) {
+        if TaskPatchPolicy::should_auto_dispatch_after_patch(transition_state, updated.assigned_agent_id) {
             return self.try_auto_dispatch(scope, updated).await;
         }
         Ok(updated)
@@ -596,12 +592,12 @@ impl OrchestrationService {
                 id,
                 &task.status,
                 task.row_version,
-                initial_state.initial_status,
+                initial_state.initial_status.as_str(),
                 initial_state.initial_blocked_reason,
                 initial_state.initial_blocked_metadata,
             )
             .await?;
-        let reset = self.release_ready_dependency_block(scope, reset, "backlog").await?;
+        let reset = self.release_ready_dependency_block(scope, reset, TaskStatus::Backlog).await?;
         self.try_auto_dispatch(scope, reset).await
     }
 
@@ -643,9 +639,11 @@ impl OrchestrationService {
         &self,
         scope: &TenantScope,
         task: OrchestrationTask,
-        ready_status: &str,
+        ready_status: TaskStatus,
     ) -> AppResult<OrchestrationTask> {
-        if task.status != "blocked" || task.blocked_reason.as_deref() != Some("waiting_dependency") {
+        if stored_task_status(&task.status) != Some(TaskStatus::Blocked)
+            || task.blocked_reason.as_deref() != Some("waiting_dependency")
+        {
             return Ok(task);
         }
         TaskDependencyPolicy::ensure_within_limit(task.params.as_ref())?;
@@ -655,7 +653,7 @@ impl OrchestrationService {
         {
             return Ok(task);
         }
-        match self.task_repo.release_waiting_dependency(scope, task.id, ready_status).await? {
+        match self.task_repo.release_waiting_dependency(scope, task.id, ready_status.as_str()).await? {
             Some(released) => Ok(released),
             None => self.task_repo.find_by_id(scope, task.id).await,
         }
@@ -1254,8 +1252,11 @@ impl OrchestrationService {
             parent_status.as_deref(),
             if dependencies_unresolved { &dependencies } else { &[] },
         );
-        let next_status =
-            if release_state.initial_status == "backlog" { "queued" } else { release_state.initial_status };
+        let next_status = if release_state.initial_status == TaskStatus::Backlog {
+            TaskStatus::Queued
+        } else {
+            release_state.initial_status
+        };
         let approved = self
             .task_repo
             .approve_waiting_task(
@@ -1263,12 +1264,12 @@ impl OrchestrationService {
                 task_id,
                 task.row_version,
                 scope.user_id(),
-                next_status,
+                next_status.as_str(),
                 release_state.initial_blocked_reason,
                 release_state.initial_blocked_metadata,
             )
             .await?;
-        let approved = self.release_ready_dependency_block(scope, approved, "queued").await?;
+        let approved = self.release_ready_dependency_block(scope, approved, TaskStatus::Queued).await?;
         if BlockedTaskPolicy::should_auto_dispatch_after_approval(&approved.status) {
             return self.try_auto_dispatch(scope, approved).await;
         }
@@ -1335,8 +1336,11 @@ impl OrchestrationService {
         let task_ids: Vec<Uuid> = tasks.iter().map(|task| task.id).collect();
         let mut context_counts = self.context_injections.count_by_tasks(scope, &task_ids).await?;
         // Eligibility comes from the task snapshot used in the response.
-        let queued_task_ids: Vec<Uuid> =
-            tasks.iter().filter(|task| task.status == "queued").map(|task| task.id).collect();
+        let queued_task_ids: Vec<Uuid> = tasks
+            .iter()
+            .filter(|task| stored_task_status(&task.status) == Some(TaskStatus::Queued))
+            .map(|task| task.id)
+            .collect();
         let wait_estimates = self.queued_wait_estimates(scope, &queued_task_ids).await?;
         Ok(tasks
             .into_iter()
@@ -1399,7 +1403,7 @@ impl OrchestrationService {
         if let Some(counts) = self.context_injections.count_by_tasks(scope, &[summary.id]).await?.remove(&summary.id) {
             summary.context_counts = counts.into();
         }
-        if summary.state == "queued"
+        if stored_task_status(&summary.state) == Some(TaskStatus::Queued)
             && let Some(estimate) = self.queued_wait_estimates(scope, &[summary.id]).await?.remove(&summary.id)
         {
             summary.wait_estimate = Some(estimate);
