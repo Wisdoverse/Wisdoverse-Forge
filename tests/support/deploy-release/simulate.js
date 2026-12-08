@@ -272,6 +272,13 @@ export function fakeExecutor(world, opts = {}) {
       throw new Error('SQL helper container is not running (No such container)')
     }
   }
+  // Every Crash this executor actually threw, by boundary (`write <i>`, `op <k> before|after`),
+  // recorded where it is thrown so the sweep's accounting sees what happened, not what it asked.
+  const thrown = []
+  const die = (point, message) => {
+    thrown.push(point)
+    return new Crash(message)
+  }
   const indexed = (name, act) => () => {
     if (!indexHelpers) {
       return act()
@@ -282,11 +289,11 @@ export function fakeExecutor(world, opts = {}) {
       throw new Error(`injected failure at ${name}`)
     }
     if (crash?.at === k && crash.when === 'before') {
-      throw new Crash(`crash before ${name}`)
+      throw die(`op ${k} before`, `crash before ${name}`)
     }
     act()
     if (crash?.at === k) {
-      throw new Crash(`crash after ${name}`)
+      throw die(`op ${k} after`, `crash after ${name}`)
     }
   }
   const SQL_OPS = new Set([
@@ -428,7 +435,7 @@ export function fakeExecutor(world, opts = {}) {
       world.stateJson = JSON.stringify(state)
       writes += 1
       if (writes - 1 === crashWrite) {
-        throw new Crash(`crash after journal write ${crashWrite}`)
+        throw die(`write ${writes - 1}`, `crash after journal write ${crashWrite}`)
       }
     },
     removeHelpers: indexed('removeHelpers', () => {
@@ -443,7 +450,7 @@ export function fakeExecutor(world, opts = {}) {
     activateStaged: (generation) => {
       world.generations.push(generation)
       if (crashAfterActivate) {
-        throw new Crash('crash after the staged inputs were renamed')
+        throw die('activate', 'crash after the staged inputs were renamed')
       }
       return { generation, ...staged }
     },
@@ -501,19 +508,20 @@ export function fakeExecutor(world, opts = {}) {
         throw new Error(`injected failure at ${step.op}`)
       }
       if (crash?.at === k && crash.when === 'before') {
-        throw new Crash(`crash before ${step.op}`)
+        throw die(`op ${k} before`, `crash before ${step.op}`)
       }
       if (SQL_OPS.has(step.op)) {
         sql()
       }
       const result = op(step) ?? {}
       if (crash?.at === k) {
-        throw new Crash(`crash after ${step.op}`)
+        throw die(`op ${k} after`, `crash after ${step.op}`)
       }
       return result
     },
     calls: () => calls,
     writes: () => writes,
+    thrown: () => [...thrown],
   }
   function observed() {
     return {
@@ -588,6 +596,18 @@ export function outcomeErrors(world, wanted) {
     DBS.map((d) => `${d.name}__snap_${state.attempt.attemptId}`)
       .filter((name) => world.databases[name])
       .forEach((name) => errors.push(`snapshot copy ${name} was left behind`))
+  }
+  // A rolled-back attempt whose snapshot was complete was swapped: each `<db>__failed_<attempt>`
+  // holds the data the new release had, which is the original database (its OID). An incomplete
+  // snapshot is never swapped (partialSnapshotSteps only drops copies), so no failed copy exists.
+  if (rev === 'prev' && state.attempt) {
+    for (const d of DBS) {
+      const name = `${d.name}__failed_${state.attempt.attemptId}`
+      const want = state.attempt.snapshot.complete ? world.originals[d.name] : undefined
+      if (world.databases[name]?.oid !== want) {
+        errors.push(`${name} has OID ${world.databases[name]?.oid}, expected ${want}`)
+      }
+    }
   }
   if (rev === NEXT && state.attempt) {
     for (const d of DBS) {
@@ -706,22 +726,23 @@ async function recoverSweep(label, firstFault, results, seen, stats) {
   stats.worlds.push(world)
   const interruptions = []
   for (let w = 0; w < world.writes; w += 1) {
-    interruptions.push([`after its journal write ${w}`, { crashWrite: w }])
+    interruptions.push([`after its journal write ${w}`, `write ${w}`, { crashWrite: w }])
   }
   for (let k = 0; k < world.ops; k += 1) {
     for (const when of ['before', 'after']) {
-      interruptions.push([`${when} its op ${k}`, { crash: { at: k, when } }])
+      interruptions.push([`${when} its op ${k}`, `op ${k} ${when}`, { crash: { at: k, when } }])
     }
   }
-  for (const [where, opts] of interruptions) {
-    // Recorded from the options actually injected, not from the scenario name.
-    world.points.push(
-      'crashWrite' in opts ? `write ${opts.crashWrite}` : `op ${opts.crash.at} ${opts.crash.when}`
-    )
+  for (const [where, requested, opts] of interruptions) {
     const interrupted = cloneWorld(crashed)
-    const injected = await crashes(recover(ctxFor(interrupted, { ...opts, indexHelpers: true })))
+    const ctx = ctxFor(interrupted, { ...opts, indexHelpers: true })
+    await crashes(recover(ctx))
+    // Accounting uses the boundaries where the executor actually threw, not the request.
+    const actual = ctx.exec.thrown()
+    world.points.push(...actual)
+    const exact = actual.length === 1 && actual[0] === requested
     const key = `interrupted ${rev} ${worldSnapshot(interrupted)}`
-    if (injected && seen.has(key)) {
+    if (exact && seen.has(key)) {
       continue
     }
     seen.add(key)
@@ -729,7 +750,7 @@ async function recoverSweep(label, firstFault, results, seen, stats) {
     results.push({
       name: `${label}; recover interrupted ${where}; recover; recover`,
       errors: [
-        ...(injected ? [] : ['recover was not interrupted']),
+        ...(exact ? [] : [`recover crashed at [${actual}], requested ${requested}`]),
         ...(await settleErrors(interrupted, rev)),
       ],
     })
