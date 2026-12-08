@@ -273,6 +273,51 @@ impl fmt::Display for TaskStatus {
     }
 }
 
+/// A status write declared as the statuses it may start from and the one status it writes.
+///
+/// Declare each move as a `const`. [`TaskStatusMove::new`] then runs at compile time, so a
+/// move that [`TaskStatus::can_move_to`] forbids does not compile:
+///
+/// ```
+/// use agentforge_core::{TaskStatus, TaskStatusMove};
+///
+/// const CANCEL: TaskStatusMove =
+///     TaskStatusMove::new(&[TaskStatus::Backlog, TaskStatus::Queued, TaskStatus::Blocked], TaskStatus::Canceled);
+/// assert!(CANCEL.allows(TaskStatus::Queued));
+/// assert!(!CANCEL.allows(TaskStatus::Working));
+/// ```
+///
+/// ```compile_fail
+/// use agentforge_core::{TaskStatus, TaskStatusMove};
+///
+/// // Completed is absorbing: no move leaves it.
+/// const REOPEN: TaskStatusMove = TaskStatusMove::new(&[TaskStatus::Completed], TaskStatus::Backlog);
+/// ```
+///
+/// Outside a `const`, a forbidden move panics when `new` runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskStatusMove {
+    pub from: &'static [TaskStatus],
+    pub to: TaskStatus,
+}
+
+impl TaskStatusMove {
+    pub const fn new(from: &'static [TaskStatus], to: TaskStatus) -> Self {
+        assert!(!from.is_empty(), "a task status move needs at least one start status");
+        let mut index = 0;
+        while index < from.len() {
+            assert!(from[index].can_move_to(to), "the task status table forbids this move");
+            index += 1;
+        }
+        Self { from, to }
+    }
+
+    /// Whether a task in `current` may take this move.
+    pub fn allows(self, current: TaskStatus) -> bool {
+        self.from.contains(&current)
+    }
+}
+
 impl FromStr for TaskStatus {
     type Err = StatusParseError;
 
@@ -375,8 +420,8 @@ mod tests {
         assert_eq!(deserialized, AgentStatus::Working);
     }
 
-    // These lists copy VALID_TASK_STATUSES and VALID_PARTICIPANT_STATUSES in
-    // rust/crates/api/src/domain/orchestration.rs, which the next #1322 PR replaces with these types.
+    // These lists copy the former VALID_TASK_STATUSES and VALID_PARTICIPANT_STATUSES of
+    // rust/crates/api/src/domain/orchestration.rs, which now use these types (#1322).
     const API_TASK_STATUSES: [&str; 7] = ["backlog", "queued", "working", "blocked", "completed", "failed", "canceled"];
     const API_PARTICIPANT_STATUSES: [&str; 3] = ["available", "busy", "offline"];
 
@@ -474,5 +519,20 @@ mod tests {
             let closed = matches!(status, TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Canceled);
             assert_eq!(status.is_closed(), closed, "{status}");
         }
+    }
+
+    #[test]
+    fn task_status_moves_declare_allowed_moves() {
+        use TaskStatus::{Backlog, Blocked, Canceled, Completed, Failed, Queued, Working};
+        const FINISH: TaskStatusMove = TaskStatusMove::new(&[Working, Blocked], Completed);
+        const RETRY: TaskStatusMove = TaskStatusMove::new(&[Failed, Canceled, Blocked], Backlog);
+        const LEASE_LOSS: TaskStatusMove = TaskStatusMove::new(&[Working], Failed);
+        for status in TaskStatus::ALL {
+            assert_eq!(FINISH.allows(status), matches!(status, Working | Blocked), "{status}");
+            assert_eq!(RETRY.allows(status), matches!(status, Failed | Canceled | Blocked), "{status}");
+            assert_eq!(LEASE_LOSS.allows(status), status == Working, "{status}");
+        }
+        assert_eq!(RETRY.to, Backlog);
+        assert!(!FINISH.allows(Queued));
     }
 }
