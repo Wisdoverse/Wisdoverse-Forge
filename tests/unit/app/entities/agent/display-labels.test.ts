@@ -19,7 +19,7 @@ describe('agent display labels', () => {
         id: 'agent-1',
         name: 'Build Agent',
         provider: 'OpenAI',
-        model: 'OpenCode',
+        model: 'tool-large',
         status: 'idle',
         tasksCompleted: 0,
         tasksInProgress: 0,

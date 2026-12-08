@@ -203,7 +203,9 @@ describe('TaskMetadata', () => {
   })
 
   test('does not show a broken retry label when the count is missing', () => {
-    render(<TaskMetadata task={mockTask} />)
+    const { attempt: _attempt, ...taskWithoutAttempt } = mockTask
+    // @ts-expect-error -- `attempt` is required, but a payload without it must not render a broken label.
+    render(<TaskMetadata task={taskWithoutAttempt} />)
 
     expect(screen.queryByText(/Attempt undefined|Try undefined/i)).toBeNull()
   })

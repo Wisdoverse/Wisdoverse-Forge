@@ -313,6 +313,7 @@ describe('GettingStartedView', () => {
   })
 
   test('routes incomplete file-change access setup to code tool sign-in after runtime exists', async () => {
+    // A non-Codex tool alone must count as a ready work location.
     useNavigationStore.setState({
       teams: [
         {
@@ -342,12 +343,12 @@ describe('GettingStartedView', () => {
       runtimeSettings: {
         defaultRuntime: 'container',
         availableRuntimes: ['container'],
-        defaultCliTool: 'codex',
-        availableCliTools: ['codex'],
+        defaultCliTool: 'claude',
+        availableCliTools: ['claude'],
         cliToolDetails: [
           {
-            cliTool: 'codex',
-            image: 'agentforge-agent:codex',
+            cliTool: 'claude',
+            image: 'agentforge-agent:claude',
             version: '1.0.0',
             imagePresent: true,
             versionSource: 'docker-label',
@@ -773,51 +774,55 @@ describe('GettingStartedView', () => {
     expect(screen.queryByText(/future provider/i)).toBeNull()
   })
 
-  test('accepts a local agent as work access', async () => {
-    useSettingsStore.setState({
-      runtimeSettings: {
-        defaultRuntime: 'container',
-        availableRuntimes: ['container'],
-        defaultCliTool: 'codex',
-        availableCliTools: ['codex'],
-        cliToolDetails: [
+  // Each tool runs as the only one available, so no single tool is required.
+  test.each(['codex', 'claude'] as const)(
+    'accepts a local agent as work access with only %s available',
+    async (tool) => {
+      useSettingsStore.setState({
+        runtimeSettings: {
+          defaultRuntime: 'container',
+          availableRuntimes: ['container'],
+          defaultCliTool: tool,
+          availableCliTools: [tool],
+          cliToolDetails: [
+            {
+              cliTool: tool,
+              image: `agentforge-agent:${tool}`,
+              version: '1.0.0',
+              imagePresent: true,
+              versionSource: 'docker-label',
+            },
+          ],
+        },
+        providers: [],
+      })
+      useAgentsStore.setState({
+        agents: [
           {
-            cliTool: 'codex',
-            image: 'agentforge-agent:codex',
-            version: '1.0.0',
-            imagePresent: true,
-            versionSource: 'docker-label',
+            id: 'host-agent',
+            name: 'Local Agent',
+            provider: 'local-model',
+            model: 'local-runner',
+            cliTool: tool,
+            runtimeId: 'host-abc12345',
+            runtimeKind: 'cli',
+            status: 'idle',
+            tasksCompleted: 0,
+            tasksInProgress: 0,
+            successRate: 0,
           },
         ],
-      },
-      providers: [],
-    })
-    useAgentsStore.setState({
-      agents: [
-        {
-          id: 'host-agent',
-          name: 'Local Agent',
-          provider: 'local-model',
-          model: 'local-runner',
-          cliTool: 'codex',
-          runtimeId: 'host-abc12345',
-          runtimeKind: 'cli',
-          status: 'idle',
-          tasksCompleted: 0,
-          tasksInProgress: 0,
-          successRate: 0,
-        },
-      ],
-    })
+      })
 
-    render(<GettingStartedView />)
+      render(<GettingStartedView />)
 
-    expect(
-      await screen.findByText('Local Agent is ready to run work from this computer.')
-    ).toBeDefined()
-    expect(screen.getByTestId('getting-started-completed-steps')).toHaveTextContent('Local Agent')
-    expect(screen.queryByRole('button', { name: /open agents/i })).toBeNull()
-  })
+      expect(
+        await screen.findByText('Local Agent is ready to run work from this computer.')
+      ).toBeDefined()
+      expect(screen.getByTestId('getting-started-completed-steps')).toHaveTextContent('Local Agent')
+      expect(screen.queryByRole('button', { name: /open agents/i })).toBeNull()
+    }
+  )
 
   test('routes project-file sign-in setup to code tool sign-in settings', async () => {
     useNavigationStore.setState({

@@ -744,10 +744,11 @@ describe('CreateAgentModal', () => {
     fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: 'Provider Worker' } })
     fireEvent.click(screen.getByRole('button', { name: /^add agent$/i }))
 
-    let alert!: HTMLElement
-    await waitFor(() =>
-      expect((alert = screen.getByRole('alert'))).toHaveTextContent(/open ai services in settings/i)
-    )
+    const alert = await waitFor(() => {
+      const element = screen.getByRole('alert')
+      expect(element).toHaveTextContent(/open ai services in settings/i)
+      return element
+    })
     expect(alert).toHaveTextContent(/paste the key from that service/i)
     expect(alert).toHaveTextContent(/come back when it shows ready/i)
     expect(alert).not.toHaveTextContent(/open ai service settings/i)
