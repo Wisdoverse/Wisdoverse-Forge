@@ -138,6 +138,27 @@ With four teams in each of two stale results, the fixture reduces project
 requests from nine to one. The current selection supplies the one remaining request.
 The guard discards late results from requests that already started.
 
+## Clear chat request order
+
+Start a clear in Agent A, then open Agent B while the request is pending.
+Previously A's success emptied B's transcript, and A's failure displayed an
+error in B. Now the clear only reports errors in the view that started it.
+A successful clear invalidates older reads of that Agent's visible history.
+Repeated clicks share one delete for the Agent. A new history load for that
+Agent, including reopening it, waits for the pending delete before reading.
+The clear keeps new local messages and the active reply. A read waiting for
+that delete leaves overlapping local updates visible until the next ordinary load.
+
+The store tests control success, failure, and read completion independently.
+They cover loaded and loading destinations, reset, and switching A to B to A.
+The server can process a send on either side of a delete. A later history
+load shows what persisted. Until then the store keeps the local transcript
+when a read cannot match optimistic prompts to persisted rows by ID.
+
+```sh
+npm run test:unit -- tests/unit/app/chat.store-errors.test.ts
+```
+
 ## Local validation (2026-10-10)
 
 This result used source commit `238c172f217f4576c5a572c08603117aee53a5e0`.

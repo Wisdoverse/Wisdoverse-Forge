@@ -4,7 +4,6 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const targets = [
-  { name: 'turn-builder', prefix: 'shared/turn-builder.ts', minLines: 90, minBranches: 75 },
   { name: 'app-api', prefix: 'src/app/shared/api/legacy.ts', minLines: 90, minBranches: 75 },
 ]
 

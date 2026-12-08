@@ -81,7 +81,7 @@ describe('check-critical-coverage.cjs', () => {
     const filePath = writeXml(xml)
     const result = runScript(filePath)
     expect(result.exitCode).toBe(1)
-    expect(result.stdout + result.stderr).toContain('no matched files')
+    expect(result.stderr).toContain('- app-api: no matched files')
   })
 
   it('passes when active app/shared critical coverage meets thresholds', () => {
@@ -91,9 +91,6 @@ describe('check-critical-coverage.cjs', () => {
   <packages>
     <package>
       <classes>
-        <class filename="shared/turn-builder.ts">
-          <lines>${lines}</lines>
-        </class>
         <class filename="src/app/shared/api/legacy.ts">
           <lines>${lines}</lines>
         </class>
@@ -121,9 +118,6 @@ describe('check-critical-coverage.cjs', () => {
   <packages>
     <package>
       <classes>
-        <class filename="shared/turn-builder.ts">
-          <lines>${coveredLines}${uncoveredLines}</lines>
-        </class>
         <class filename="src/app/shared/api/legacy.ts">
           <lines>${coveredLines}${uncoveredLines}</lines>
         </class>
@@ -146,9 +140,6 @@ describe('check-critical-coverage.cjs', () => {
   <packages>
     <package>
       <classes>
-        <class filename="shared/turn-builder.ts">
-          <lines>${lines}</lines>
-        </class>
         <class filename="src/app/shared/api/legacy.ts">
           <lines>${lines}</lines>
         </class>

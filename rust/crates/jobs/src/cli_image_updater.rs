@@ -27,8 +27,7 @@
 //! Prometheus metrics, a read-only admin status API (`GET /admin/cli-images`),
 //! and — when NATS is configured — a live admin WebSocket toast on
 //! `broadcast.admin.cli_image`. The worker can also prune superseded overlays
-//! (`with_prune`, default-off). Warm-pool drain-on-drift remains a tracked
-//! follow-up (`platform/pool.rs` is still dormant).
+//! (`with_prune`, default-off).
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
