@@ -286,6 +286,33 @@ async fn upgrade_replaces_a_planted_constraint_with_the_canonical_one(pool: PgPo
     }
 }
 
+/// A same-name constraint that admits `pending` but rejects `backlog` must not block
+/// the repair: 110 drops it before repairing.
+#[sqlx::test(migrations = false)]
+async fn upgrade_repairs_pending_under_a_planted_constraint_rejecting_backlog(pool: PgPool) {
+    migrate_to(&pool, 109).await;
+    let seed = seed(&pool).await;
+    insert_titled_task(&pool, &seed, "Legacy", "pending").await;
+    sqlx::query(
+        "ALTER TABLE orchestration_tasks ADD CONSTRAINT orchestration_tasks_status_check CHECK (status <> 'backlog')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    agentforge_db::run_migrations(&pool).await.expect("the migrations must complete");
+
+    let latest = sqlx::migrate!("./migrations").migrations.iter().map(|m| m.version).max().unwrap();
+    assert_eq!(applied_version(&pool).await, latest);
+    assert_eq!(task_status(&pool, "Legacy").await, "backlog");
+    let quoted: Vec<String> = TaskStatus::ALL.iter().map(|s| format!("'{}'::text", s.as_str())).collect();
+    assert_eq!(
+        constraint_def(&pool, "orchestration_tasks", "orchestration_tasks_status_check").await,
+        format!("CHECK ((status = ANY (ARRAY[{}])))", quoted.join(", "))
+    );
+    assert_all_constraints(&pool, true).await;
+}
+
 /// Upgrading from 109 with unknown values in `table` stops at `migration`: the message
 /// gives the table, column, row count and distinct count but no stored text, and
 /// the database stays at the previous version without this table's constraint.

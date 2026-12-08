@@ -2,9 +2,14 @@
 -- (rust/crates/core/src/types.rs) (#1409).
 --
 -- Exactly one table per migration (110 tasks, 111 participants, 112 job_queue):
--- sqlx runs each file in its own transaction, so this migration never waits for
--- a lock while holding another table's lock and cannot deadlock with live
--- writers that touch several of these tables during a rolling upgrade.
+-- sqlx runs each file in its own transaction, and this migration takes exactly
+-- one table lock itself, so it never waits for participants or job_queue while
+-- holding orchestration_tasks. One exception: the repair of an already-started
+-- legacy row (`started_at` not NULL) fires the existing first-start trigger
+-- (migration 106), which can insert into task_starts and read the task's
+-- organization row for the foreign key. If that collides with a live writer,
+-- PostgreSQL's deadlock detection aborts one side, and because the migration is
+-- atomic, an aborted migration changes nothing and is retried on restart.
 --
 -- The table is locked before the pre-flight count, so no writer can add an
 -- unknown or `pending` value between the count, the repair and the CHECK. Reads
@@ -16,14 +21,18 @@
 -- never printed. The CHANGELOG pre-flight query lists the values.
 --
 -- Repairs `pending` (the column default since migration 004) to `backlog` and
--- makes `backlog` the SQL default. The CHECK is dropped and re-added under the
--- lock, so its definition is exact even if a constraint with this name existed;
--- it is added NOT VALID and validated in 113. Timeouts are SET LOCAL (#1468).
+-- makes `backlog` the SQL default. Any constraint with this name is dropped
+-- right after the lock, before the pre-flight and the repair (a same-name
+-- constraint of another definition could otherwise reject the repair), and the
+-- CHECK is re-added at the end, so its definition is exact; it is added NOT
+-- VALID and validated in 113. Timeouts are SET LOCAL (#1468).
 
 SET LOCAL lock_timeout = '10s';
 SET LOCAL statement_timeout = '60s';
 
 LOCK TABLE orchestration_tasks IN ACCESS EXCLUSIVE MODE;
+
+ALTER TABLE orchestration_tasks DROP CONSTRAINT IF EXISTS orchestration_tasks_status_check;
 
 DO $$
 DECLARE
@@ -45,7 +54,6 @@ END $$;
 
 ALTER TABLE orchestration_tasks ALTER COLUMN status SET DEFAULT 'backlog';
 
-ALTER TABLE orchestration_tasks DROP CONSTRAINT IF EXISTS orchestration_tasks_status_check;
 ALTER TABLE orchestration_tasks
     ADD CONSTRAINT orchestration_tasks_status_check
     CHECK (status IN ('backlog', 'queued', 'working', 'blocked', 'completed', 'failed', 'canceled')) NOT VALID;
