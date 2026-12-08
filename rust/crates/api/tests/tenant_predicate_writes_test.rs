@@ -131,7 +131,7 @@ async fn assert_foreign_is_unknown(
 
 async fn seed_license(pool: &PgPool, t: Tenant, license_key: &str) -> Uuid {
     let id = Uuid::new_v4();
-    sqlx::query(
+    let seeded = sqlx::query(
         "INSERT INTO licenses (id, organization_id, license_key, plan_name, is_active)
          VALUES ($1, $2, $3, 'team', false)",
     )
@@ -139,8 +139,9 @@ async fn seed_license(pool: &PgPool, t: Tenant, license_key: &str) -> Uuid {
     .bind(t.org)
     .bind(license_key)
     .execute(pool)
-    .await
-    .expect("seed license");
+    .await;
+    // A database error's detail can quote the key, so never print it.
+    assert!(seeded.is_ok(), "seed license");
     id
 }
 
@@ -157,8 +158,11 @@ async fn license_key_lookups_are_constrained_by_organization(pool: PgPool) {
     let before = (row(&pool, "licenses", "id", a_id).await, row(&pool, "licenses", "id", b_id).await);
 
     // `POST /licenses/validate` reports a missing row as `unknown_key`.
-    let foreign_lookup = repo.find_by_key(&b.scope(), &a_key).await.expect("foreign lookup");
-    assert!(foreign_lookup.is_none(), "validate: a key from another organization must look unknown");
+    let foreign_lookup = repo.find_by_key(&b.scope(), &a_key).await;
+    assert!(
+        foreign_lookup.is_ok_and(|license| license.is_none()),
+        "validate: a key from another organization must look unknown"
+    );
 
     let foreign = repo.activate(&b.scope(), &a_key).await.map(|license| license.id);
     let missing = repo.activate(&b.scope(), &unknown_key).await.map(|license| license.id);
@@ -167,9 +171,13 @@ async fn license_key_lookups_are_constrained_by_organization(pool: PgPool) {
     assert!(row(&pool, "licenses", "id", a_id).await == before.0, "organization A's license changed");
     assert!(row(&pool, "licenses", "id", b_id).await == before.1, "organization B's license changed");
 
-    let own_lookup = repo.find_by_key(&a.scope(), &a_key).await.expect("own lookup");
-    assert!(own_lookup.is_some(), "validate: the organization's own key must be found");
-    assert!(repo.activate(&a.scope(), &a_key).await.expect("own activation").is_active);
+    let own_lookup = repo.find_by_key(&a.scope(), &a_key).await;
+    assert!(own_lookup.is_ok_and(|license| license.is_some()), "validate: the organization's own key must be found");
+    let own_activation = repo.activate(&a.scope(), &a_key).await;
+    assert!(
+        own_activation.is_ok_and(|license| license.is_active),
+        "activate: the organization's own key must activate"
+    );
 }
 
 // ---------------------------------------------------------------- memory ----

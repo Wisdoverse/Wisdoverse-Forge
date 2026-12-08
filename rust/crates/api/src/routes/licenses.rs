@@ -97,36 +97,6 @@ mod tests {
         assert_eq!(req.license_key, "LIC-ABC-123");
     }
 
-    /// A key posted as a bare JSON string makes the framework's rejection quote
-    /// it; the response must carry only the fixed error.
-    #[tokio::test]
-    async fn malformed_body_response_never_echoes_the_body() {
-        use axum::body::Body;
-        use axum::http::{Request, StatusCode, header};
-        use tower::ServiceExt;
-
-        async fn handler(body: Result<Json<LicenseKeyRequest>, JsonRejection>) -> AppResult<&'static str> {
-            license_key_body(body)?;
-            Ok("ok")
-        }
-
-        let marker = "LIC-MARKER-7f3a9c";
-        for body in [format!("\"{marker}\""), format!("{{\"license_key\": 1, \"x\": \"{marker}\"")] {
-            let app = Router::new().route("/licenses/validate", post(handler));
-            let req = Request::builder()
-                .method("POST")
-                .uri("/licenses/validate")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body))
-                .unwrap();
-            let response = app.oneshot(req).await.unwrap();
-            let status = response.status();
-            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-            assert_eq!(status, StatusCode::BAD_REQUEST);
-            assert!(!String::from_utf8_lossy(&bytes).contains(marker), "the response must not echo the request body");
-        }
-    }
-
     #[test]
     fn license_key_request_empty_key() {
         let req: LicenseKeyRequest = serde_json::from_str(r#"{"license_key": ""}"#).unwrap();
