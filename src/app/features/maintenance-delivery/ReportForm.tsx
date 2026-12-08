@@ -4,6 +4,7 @@ import { createVerification } from '@app/entities/maintenance'
 import { uiStyles } from '@app/shared/lib/uiStyles'
 import { Feedback, TextField } from './fields'
 import { useSubmission } from './useSubmission'
+import { evidenceLabel, StaleDraftNotice, useDraftBinding } from './useDraftBinding'
 
 export function ReportForm({ data, onSaved }: { data: MaintenanceDelivery; onSaved: () => void }) {
   const checkId = useId()
@@ -17,11 +18,13 @@ export function ReportForm({ data, onSaved }: { data: MaintenanceDelivery; onSav
     [comparison, setComparison] = useState('')
   const [checks, setChecks] = useState<ReportedCheck[]>([])
   const submission = useSubmission(onSaved)
+  const binding = useDraftBinding(evidenceLabel(data), submission.reset)
   function change(index: number, patch: Partial<ReportedCheck>) {
     setChecks((items) => items.map((item, i) => (i === index ? { ...item, ...patch } : item)))
   }
   function save(event: FormEvent) {
     event.preventDefault()
+    if (binding.stale) return
     const input = {
       expectedVersion: data.taskVersion,
       expectedRevision: data.currentRevision,
@@ -35,12 +38,16 @@ export function ReportForm({ data, onSaved }: { data: MaintenanceDelivery; onSav
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean),
-      noArtifactReason: missing.trim() || null,
+      // Hidden once a change artifact is recorded, so an earlier explanation is not saved.
+      noArtifactReason: data.trace.recordedPrHeadSha ? null : missing.trim() || null,
       cliVersion: cliVersion.trim() || null,
       comparisonKey: comparison.trim() || null,
     }
-    void submission.submit(input, (requestKey, signal) =>
-      createVerification(data.trace.taskId, { ...input, requestKey }, signal)
+    void submission.submit(
+      input,
+      (requestKey, sent, signal) =>
+        createVerification(data.trace.taskId, { ...sent, requestKey }, signal),
+      evidenceLabel(data)
     )
   }
   return (
@@ -51,7 +58,7 @@ export function ReportForm({ data, onSaved }: { data: MaintenanceDelivery; onSav
         evidence. These entries are your reported results; GitHub observations and human verdicts
         stay separate. Do not include credentials.
       </p>
-      <form onSubmit={save} className="mt-4 space-y-3">
+      <form onSubmit={save} onChange={binding.edit} className="mt-4 space-y-3">
         <fieldset disabled={submission.busy} className="space-y-3">
           <TextField label="Allowed scope" value={scope} onChange={setScope} />
           <TextField label="Acceptance criteria" value={criteria} onChange={setCriteria} />
@@ -131,7 +138,10 @@ export function ReportForm({ data, onSaved }: { data: MaintenanceDelivery; onSav
                 <button
                   type="button"
                   className={uiStyles.subtleButton}
-                  onClick={() => setChecks((items) => items.filter((_, i) => i !== index))}
+                  onClick={() => {
+                    binding.edit()
+                    setChecks((items) => items.filter((_, i) => i !== index))
+                  }}
                 >
                   Remove check {index + 1}
                 </button>
@@ -141,12 +151,13 @@ export function ReportForm({ data, onSaved }: { data: MaintenanceDelivery; onSav
               type="button"
               className={uiStyles.secondaryButton}
               disabled={checks.length >= 20}
-              onClick={() =>
+              onClick={() => {
+                binding.edit()
                 setChecks((items) => [
                   ...items,
                   { name: '', command: '', status: 'not_run', evidence: '' },
                 ])
-              }
+              }}
             >
               Add reported check
             </button>
@@ -173,7 +184,8 @@ export function ReportForm({ data, onSaved }: { data: MaintenanceDelivery; onSav
               </TextField>
             </div>
           </details>
-          <button className={uiStyles.primaryButton} type="submit">
+          <StaleDraftNotice binding={binding} />
+          <button className={uiStyles.primaryButton} type="submit" disabled={binding.stale}>
             {submission.busy ? 'Saving report…' : 'Save verification report'}
           </button>
         </fieldset>

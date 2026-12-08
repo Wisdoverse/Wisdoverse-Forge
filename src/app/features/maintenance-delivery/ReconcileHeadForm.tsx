@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { MaintenanceDelivery, ReconcileHeadResult } from '@shared/types/maintenance-delivery'
 import { reconcileMaintenanceHead } from '@app/entities/maintenance'
 import { uiStyles } from '@app/shared/lib/uiStyles'
@@ -39,12 +39,20 @@ export function reconciledNotice(result: ReconcileHeadResult, data: MaintenanceD
 export function ReconcileHeadForm({
   data,
   onReconciled,
+  onFocusLost,
 }: {
   data: MaintenanceDelivery
   onReconciled: (notice: string) => void
+  /** Where focus goes when the whole group disappears (another operator adopted the head). */
+  onFocusLost: () => void
 }) {
   const heads = adoptableHead(data)
-  const [confirming, setConfirming] = useState(false)
+  // A confirmation belongs to the revisions it showed; a background reload that moves them closes it.
+  const shown = heads ? `${heads.stored}:${heads.next}` : null
+  const [confirmed, setConfirmed] = useState<string | null>(null)
+  // Closed on the first mismatch, so it does not reopen if the pair changes back.
+  if (confirmed !== null && confirmed !== shown) setConfirmed(null)
+  const confirming = confirmed !== null && confirmed === shown
   const result = useRef<ReconcileHeadResult | null>(null)
   const submission = useSubmission(() => {
     if (result.current) onReconciled(reconciledNotice(result.current, data))
@@ -55,16 +63,44 @@ export function ReconcileHeadForm({
   useEffect(() => {
     if (confirming) confirmRef.current?.focus()
   }, [confirming])
+  // Focus inside a control or the whole group that an update removes goes to the action
+  // replacing it, or to Refresh evidence when the group itself is gone.
+  const openRef = useRef<HTMLButtonElement>(null)
+  const refocus = useRef(false)
+  const keepFocus = useCallback((element: HTMLElement | null) => {
+    if (!element) return
+    return () => {
+      if (element.contains(document.activeElement)) refocus.current = true
+    }
+  }, [])
+  const bindConfirm = useCallback(
+    (button: HTMLButtonElement | null) => {
+      confirmRef.current = button
+      return keepFocus(button)
+    },
+    [keepFocus]
+  )
+  useEffect(() => {
+    if (!refocus.current) return
+    refocus.current = false
+    if (openRef.current) openRef.current.focus()
+    else onFocusLost()
+  })
   if (!heads) return null
   function adopt() {
     if (!heads) return
     const input = { expectedStoredHead: heads.stored, expectedNewHead: heads.next }
-    void submission.submit(input, async (_key, signal) => {
-      result.current = await reconcileMaintenanceHead(data.trace.taskId, input, signal)
-    })
+    void submission.submit(
+      input,
+      async (_key, sent, signal) => {
+        result.current = await reconcileMaintenanceHead(data.trace.taskId, sent, signal)
+      },
+      `${heads.stored}:${heads.next}`
+    )
   }
   return (
     <div
+      ref={keepFocus}
       className={`${uiStyles.cardPadded} space-y-3`}
       data-testid="maintenance-reconcile-head"
       role="group"
@@ -82,7 +118,7 @@ export function ReconcileHeadForm({
       {confirming ? (
         <div className="flex flex-wrap gap-2">
           <button
-            ref={confirmRef}
+            ref={bindConfirm}
             type="button"
             className={uiStyles.primaryButton}
             disabled={submission.busy}
@@ -94,20 +130,26 @@ export function ReconcileHeadForm({
               : `Confirm: use revision ${short(heads.next)}`}
           </button>
           <button
+            ref={keepFocus}
             type="button"
             className={uiStyles.secondaryButton}
             disabled={submission.busy}
-            onClick={() => setConfirming(false)}
+            onClick={() => setConfirmed(null)}
           >
             Cancel
           </button>
         </div>
       ) : (
         <button
+          ref={openRef}
           type="button"
           className={uiStyles.secondaryButton}
           aria-describedby={consequenceId}
-          onClick={() => setConfirming(true)}
+          onClick={() => {
+            // Choosing a target is an explicit rebind: start a new request.
+            submission.reset()
+            setConfirmed(shown)
+          }}
         >
           Use the new revision
         </button>

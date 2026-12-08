@@ -156,12 +156,19 @@ impl SelfFixPrWorker {
             }
         }
         tx.commit().await?;
-        // Only after commit, so clients never see a PR that could roll back. A
-        // bridge failure is not announced: the task payload carries no field for it.
-        if writes_delivery && matches!(result, Ok(Some(_))) {
-            let announce = self.broadcast.task_changed(scope, task_id, "self_fix.pr_opened");
+        // Only after commit, so clients never see a PR or failure that could roll back.
+        // A recorded failure is announced as a plain task update so an open delivery
+        // panel reloads; the failure itself stays in the administrator-only delivery
+        // read. The neutral action name reaches every member who can see the task.
+        let action = match result {
+            Ok(Some(_)) => Some("self_fix.pr_opened"),
+            Err(_) => Some("self_fix.delivery_changed"),
+            Ok(None) => None,
+        };
+        if let Some(action) = action.filter(|_| writes_delivery) {
+            let announce = self.broadcast.task_changed(scope, task_id, action);
             if tokio::time::timeout(BROADCAST_TIMEOUT, announce).await.is_err() {
-                tracing::warn!(%task_id, "self-fix PR-opened task update timed out; clients refresh on reload");
+                tracing::warn!(%task_id, %action, "self-fix task update timed out; clients refresh on reload");
             }
         }
         Ok(writes_delivery)
@@ -320,7 +327,15 @@ mod tests {
         assert!(outcome.is_none());
         worker.finish_claim(&scope, task_id, &replay, &Ok(outcome)).await.unwrap();
         assert!(delivery.bridge(&scope, task_id).await.unwrap().is_none());
-        assert_eq!(recorder.seen().len(), 1, "only the PR save is announced; failures and replays are not");
+        assert_eq!(
+            recorder.seen(),
+            vec![
+                (task_id, "self_fix.delivery_changed".to_owned(), None),
+                (task_id, "self_fix.pr_opened".to_owned(), Some(42)),
+            ],
+            "the recorded failure and the PR save are announced once each; the foreign job and replay are not"
+        );
+        assert_eq!(recorder.failure_visible(), vec![true, false], "each announcement follows its commit");
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
@@ -387,16 +402,23 @@ mod tests {
         .await
         .unwrap();
         enqueue(&pool, &next).await;
+        // Its recorded failure is announced through the same stalled broadcast.
+        let started = std::time::Instant::now();
         assert!(worker.dequeue_and_process().await.unwrap(), "the next job is processed");
+        assert!(started.elapsed() < BROADCAST_TIMEOUT + std::time::Duration::from_secs(2));
         assert_eq!(delivery.bridge(&scope, next.task_id).await.unwrap().unwrap().status, "dead");
     }
 
-    /// Records each announcement with the PR number a separate connection sees
-    /// at that moment, which is set only if the save already committed.
+    /// Records each announcement with the PR number and whether a recorded bridge
+    /// failure exists, both as a separate connection sees them at that moment:
+    /// they are visible only if the write already committed.
     struct Recorder {
         pool: PgPool,
-        seen: std::sync::Mutex<Vec<(Uuid, String, Option<i32>)>>,
+        seen: std::sync::Mutex<Vec<Announced>>,
     }
+
+    /// Task, action, PR number and whether a recorded bridge failure was visible.
+    type Announced = (Uuid, String, Option<i32>, bool);
 
     impl Recorder {
         fn new(pool: &PgPool) -> Arc<Self> {
@@ -404,7 +426,12 @@ mod tests {
         }
 
         fn seen(&self) -> Vec<(Uuid, String, Option<i32>)> {
-            self.seen.lock().unwrap().clone()
+            self.seen.lock().unwrap().iter().map(|(id, action, pr, _)| (*id, action.clone(), *pr)).collect()
+        }
+
+        /// Per announcement: was the persisted bridge failure already visible?
+        fn failure_visible(&self) -> Vec<bool> {
+            self.seen.lock().unwrap().iter().map(|seen| seen.3).collect()
         }
     }
 
@@ -413,7 +440,12 @@ mod tests {
             async move {
                 let task =
                     OrchestrationTaskRepository::new(self.pool.clone()).find_by_id(scope, task_id).await.unwrap();
-                self.seen.lock().unwrap().push((task_id, action.to_owned(), task.pr_number));
+                let failure = MaintenanceDeliveryRepository::new(self.pool.clone())
+                    .bridge(scope, task_id)
+                    .await
+                    .unwrap()
+                    .is_some_and(|bridge| bridge.failure.is_some());
+                self.seen.lock().unwrap().push((task_id, action.to_owned(), task.pr_number, failure));
             }
             .boxed()
         }
@@ -422,7 +454,8 @@ mod tests {
     #[sqlx::test(migrations = "../db/migrations")]
     async fn expired_claim_and_failed_persistence_leave_the_job_available(pool: PgPool) {
         let (payload, scope) = seed_task(&pool).await;
-        let worker = SelfFixPrWorker::new(pool.clone(), Arc::new(build_service(&pool)), Recorder::new(&pool));
+        let recorder = Recorder::new(&pool);
+        let worker = SelfFixPrWorker::new(pool.clone(), Arc::new(build_service(&pool)), recorder.clone());
         let job_id = enqueue(&pool, &payload).await;
         let stale = queue::dequeue(&pool, SELF_FIX_PR_QUEUE, &worker.worker_id).await.unwrap().unwrap();
         sqlx::query("UPDATE job_queue SET locked_at = now() - interval '1 hour', attempts = 2 WHERE id = $1")
@@ -446,10 +479,52 @@ mod tests {
         let bridge = delivery.bridge(&scope, payload.task_id).await.unwrap().unwrap();
         assert_eq!(bridge.status, "running", "the earlier queue deletion must roll back");
         assert!(bridge.failure.is_none());
+        assert!(recorder.seen().is_empty(), "a stale claim or rolled-back failure must not be announced");
 
         assert!(worker.finish_claim(&scope, payload.task_id, &current, &Err(failure)).await.unwrap());
         let bridge = delivery.bridge(&scope, payload.task_id).await.unwrap().unwrap();
         assert_eq!((bridge.status.as_str(), bridge.attempts), ("dead", 3));
         assert!(bridge.failure.is_some());
+        assert_eq!(recorder.seen(), vec![(payload.task_id, "self_fix.delivery_changed".to_owned(), None)]);
+        assert_eq!(recorder.failure_visible(), vec![true], "the failure is announced only after it commits");
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn recorded_failure_announces_a_plain_task_update(pool: PgPool) {
+        let (payload, scope) = seed_task(&pool).await;
+        let task_id = payload.task_id;
+        let recorder = Recorder::new(&pool);
+        let worker = SelfFixPrWorker::new(pool.clone(), Arc::new(build_service(&pool)), recorder.clone());
+        let failure = SelfFixPolicy::permanent_open_pr_failure(&SelfFixPolicy::github_not_configured()).unwrap();
+        let repo = OrchestrationTaskRepository::new(pool.clone());
+        let before = repo.find_by_id(&scope, task_id).await.unwrap().row_version;
+
+        enqueue(&pool, &payload).await;
+        let claim = queue::dequeue(&pool, SELF_FIX_PR_QUEUE, &worker.worker_id).await.unwrap().unwrap();
+        assert!(worker.finish_claim(&scope, task_id, &claim, &Err(failure.clone())).await.unwrap());
+        assert_eq!(recorder.seen(), vec![(task_id, "self_fix.delivery_changed".to_owned(), None)]);
+        assert_eq!(recorder.failure_visible(), vec![true], "the failure is announced only after it commits");
+        // Browsers reload on a rowVersion change; the failure changes no other task field.
+        let task = repo.find_by_id(&scope, task_id).await.unwrap();
+        assert!(task.row_version > before, "the recorded failure must bump the task's row version");
+        let frame = crate::domain::orchestration::task_update_broadcast_payload(
+            "self_fix.delivery_changed",
+            &crate::services::orchestration::task_summary(task, None),
+        )
+        .to_string();
+        assert!(!frame.contains(&failure.message), "the task frame must not carry the failure message");
+        assert!(!frame.contains(&failure.code), "the task frame must not carry the failure code");
+
+        // A task that already has a PR, or is not a self-fix task, records and announces nothing.
+        for setup in [
+            "UPDATE orchestration_tasks SET pr_number = 5 WHERE id = $1",
+            "UPDATE orchestration_tasks SET pr_number = NULL, self_fix = false WHERE id = $1",
+        ] {
+            sqlx::query(setup).bind(task_id).execute(&pool).await.unwrap();
+            enqueue(&pool, &payload).await;
+            let claim = queue::dequeue(&pool, SELF_FIX_PR_QUEUE, &worker.worker_id).await.unwrap().unwrap();
+            assert!(!worker.finish_claim(&scope, task_id, &claim, &Err(failure.clone())).await.unwrap());
+        }
+        assert_eq!(recorder.seen().len(), 1, "only the recorded failure is announced");
     }
 }

@@ -1,5 +1,5 @@
 {
-  "note": "Absolute gzip budgets in bytes, checked by scripts/check-bundle-budget.mjs. F4 sets the entry budget to 200000. The total budget retains about 3% headroom over main 6f3c05e6 (777254 bytes). Raise a budget only in the PR that needs it, with the reason in the PR description.",
+  "note": "Absolute gzip budgets in bytes, checked by scripts/check-bundle-budget.mjs. F4 sets the entry budget to 200000. The total budget retains about 3% headroom over main 90a7dddb (about 799500 bytes in 42 files after route splitting). Raise a budget only in the PR that needs it, with the reason in the PR description.",
   "entryGzipBytes": 200000,
-  "totalJsGzipBytes": 800600
+  "totalJsGzipBytes": 823500
 }

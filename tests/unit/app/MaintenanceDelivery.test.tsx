@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MaintenanceDeliveryPanel } from '@app/features/maintenance-delivery'
 import { MaintenanceError } from '@app/entities/maintenance'
-import { useNavigationStore } from '@app/entities/navigation'
+import { useBoardStore, useNavigationStore } from '@app/entities/navigation'
+import { dispatchWsMessage } from '@app/hooks/useWsDispatch'
+import { WebSocketContext } from '@app/shared/model/websocket.context'
 import { maintenanceTaskId } from '../../support/fixtures/maintenance'
 import {
   maintenanceDelivery,
@@ -39,6 +41,7 @@ beforeEach(() => {
     isLoading: false,
   }
   useNavigationStore.setState({ selectedOrgId: 'org-1' })
+  useBoardStore.getState().reset()
   mocks.get.mockResolvedValue(maintenanceDelivery())
   mocks.report.mockResolvedValue(maintenanceDeliveryReport())
   mocks.decision.mockResolvedValue(maintenanceDeliveryDecision())
@@ -56,6 +59,603 @@ function fillReport() {
     target: { value: 'updated one module' },
   })
 }
+const otherTaskId = '22222222-2222-4222-8222-222222222222'
+const updatedAt = '2026-11-30T00:00:00Z'
+function taskSummary(id: string, rowVersion: number) {
+  return {
+    id,
+    groupId: 'g-other',
+    state: 'completed',
+    method: 'work',
+    params: { task: 'Maintenance task', message: 'Fix it' },
+    priority: 'normal',
+    progress: 100,
+    createdBy: 'another-user',
+    createdAt: updatedAt,
+    // A recorded PR preparation failure bumps only rowVersion, never updatedAt.
+    updatedAt,
+    rowVersion,
+    selfFix: true,
+    contextCounts: { appliedMemories: 0, appliedSkills: 0, total: 0 },
+    attempt: 1,
+  }
+}
+/** What the task page does on a cold deep link: the task is cached but not on the board. */
+function openTaskFromDeepLink() {
+  useBoardStore.getState().setSelectedGroupId('g-board')
+  useBoardStore.getState().upsertTask(taskSummary(maintenanceTaskId, 3) as never)
+  useBoardStore.getState().upsertTask(taskSummary(otherTaskId, 8) as never)
+}
+function announce(id: string, rowVersion: number) {
+  act(() => {
+    dispatchWsMessage({
+      type: 'orchestration:task_update',
+      payload: {
+        action: 'self_fix.delivery_changed',
+        eventId: `evt-${id}-${rowVersion}`,
+        task: taskSummary(id, rowVersion),
+      },
+    })
+  })
+}
+function failed(data = maintenanceDelivery()): MaintenanceDelivery {
+  return {
+    ...data,
+    taskVersion: 4,
+    recovery: {
+      ...data.recovery,
+      bridge: {
+        state: 'dead',
+        attempts: 1,
+        limit: 3,
+        nextAttemptAt: null,
+        failure: {
+          code: 'errors.self_fix.github_not_configured',
+          message: 'The Forge GitHub App is not configured.',
+        },
+      },
+    },
+  }
+}
+function realtimeView(readyVersion: number) {
+  return (
+    <WebSocketContext.Provider
+      value={{
+        status: 'connected',
+        delivery: { paused: false, recoveryVersion: 0, readyVersion },
+        send: vi.fn(),
+        subscribe: vi.fn(),
+      }}
+    >
+      <MaintenanceDeliveryPanel taskId={maintenanceTaskId} />
+    </WebSocketContext.Provider>
+  )
+}
+describe('maintenance evidence refreshed by realtime task updates', () => {
+  it('shows a newly recorded failure on a task update for this task and keeps typed drafts', async () => {
+    openTaskFromDeepLink()
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByTestId('verification-report')
+    fillReport()
+    fireEvent.change(screen.getByLabelText('Handoff blocker or reason'), {
+      target: { value: 'waiting on the GitHub App' },
+    })
+    mocks.get.mockResolvedValue(failed())
+
+    announce(otherTaskId, 9)
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+
+    announce(maintenanceTaskId, 4)
+    expect(screen.queryByText(/Loading recorded evidence/)).not.toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Last pull request preparation failure requiring action',
+      })
+    ).toBeInTheDocument()
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+    expect(screen.getByLabelText('Allowed scope')).toHaveValue('one module')
+    expect(screen.getByLabelText('Handoff blocker or reason')).toHaveValue(
+      'waiting on the GitHub App'
+    )
+
+    // Same revision and run: the new task version is adopted without a prompt.
+    expect(screen.queryByText(/The evidence changed while you were writing/)).toBeNull()
+    fireEvent.submit(screen.getByLabelText('Allowed scope').closest('form')!)
+    await waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(1))
+    expect(mocks.report.mock.calls[0][1]).toMatchObject({ expectedVersion: 4, scope: 'one module' })
+  })
+  it('keeps a draft on its revision and run until the administrator confirms the new ones', async () => {
+    openTaskFromDeepLink()
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByTestId('verification-report')
+    fillReport()
+    fireEvent.change(screen.getByLabelText('Verdict reason and quality findings'), {
+      target: { value: 'needs more review' },
+    })
+    const moved = { ...failed(), currentRevision: 'e'.repeat(40), latestRunId: null }
+    mocks.get.mockResolvedValue(moved)
+
+    announce(maintenanceTaskId, 4)
+    const notices = await screen.findAllByText(/The evidence changed while you were writing/)
+    expect(notices).toHaveLength(2)
+    expect(notices[0]).toHaveTextContent(`revision ${'e'.repeat(40)} · run none recorded`)
+    expect(screen.getByLabelText('Allowed scope')).toHaveValue('one module')
+    expect(screen.getByLabelText('Verdict reason and quality findings')).toHaveValue(
+      'needs more review'
+    )
+    expect(screen.getByRole('button', { name: 'Save human verdict', hidden: true })).toBeDisabled()
+    expect(
+      screen.getByText(
+        'Create a report for the current run and revision before recording this verdict.'
+      )
+    ).toBeInTheDocument()
+
+    const report = screen.getByLabelText('Allowed scope').closest('form')!
+    expect(
+      within(report).getByRole('button', { name: 'Save verification report', hidden: true })
+    ).toBeDisabled()
+    fireEvent.submit(report)
+    expect(mocks.report).not.toHaveBeenCalled()
+
+    fireEvent.click(
+      within(report).getByRole('button', {
+        name: 'Use the current evidence for this draft',
+        hidden: true,
+      })
+    )
+    fireEvent.submit(report)
+    await waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(1))
+    expect(mocks.report.mock.calls[0][1]).toMatchObject({
+      expectedVersion: 4,
+      expectedRevision: 'e'.repeat(40),
+      runId: null,
+    })
+  })
+  it('closes an open revision confirmation when a reload moves the revisions it showed', async () => {
+    openTaskFromDeepLink()
+    const data = maintenanceDelivery()
+    data.trace.producedState.headChanged = true
+    data.trace.producedState.snapshot!.headSha = 'd'.repeat(40)
+    mocks.get.mockResolvedValue(data)
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Use the new revision' }))
+    expect(
+      screen.getByRole('button', { name: /Confirm: use revision ddddddd/ })
+    ).toBeInTheDocument()
+
+    const moved = structuredClone(data)
+    moved.trace.producedState.snapshot!.headSha = 'f'.repeat(40)
+    mocks.get.mockResolvedValue(moved)
+    announce(maintenanceTaskId, 4)
+    await screen.findByText(/newer revision on GitHub fffffff/)
+    expect(screen.queryByRole('button', { name: /Confirm: use revision/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Use the new revision' })).toBeInTheDocument()
+
+    // Back to the pair it was opened for: the confirmation stays closed.
+    mocks.get.mockResolvedValue(data)
+    announce(maintenanceTaskId, 5)
+    await screen.findByText(/newer revision on GitHub ddddddd/)
+    expect(screen.queryByRole('button', { name: /Confirm: use revision/ })).toBeNull()
+    expect(mocks.reconcile).not.toHaveBeenCalled()
+  })
+  it('remounts the draft confirmation for each new target and keeps focus in the draft', async () => {
+    openTaskFromDeepLink()
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByTestId('verification-report')
+    fillReport()
+    const report = screen.getByLabelText('Allowed scope').closest('form')!
+    const confirm = () =>
+      within(report).getByRole('button', {
+        name: 'Use the current evidence for this draft',
+        hidden: true,
+      })
+    mocks.get.mockResolvedValue({ ...failed(), currentRevision: 'e'.repeat(40) })
+    announce(maintenanceTaskId, 4)
+    await within(report).findByText(new RegExp(`current evidence is revision ${'e'.repeat(40)}`))
+    const first = confirm()
+
+    mocks.get.mockResolvedValue({ ...failed(), currentRevision: 'f'.repeat(40) })
+    announce(maintenanceTaskId, 5)
+    await within(report).findByText(new RegExp(`current evidence is revision ${'f'.repeat(40)}`))
+    expect(first).not.toBeInTheDocument()
+
+    fireEvent.click(confirm())
+    expect(screen.getByLabelText('Allowed scope')).toHaveFocus()
+    fireEvent.submit(report)
+    await waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(1))
+    expect(mocks.report.mock.calls[0][1].expectedRevision).toBe('f'.repeat(40))
+  })
+  it('resends the same payload and key after an unconfirmed result and a version-only reload', async () => {
+    openTaskFromDeepLink()
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByTestId('verification-report')
+    fillReport()
+    const report = screen.getByLabelText('Allowed scope').closest('form')!
+    mocks.report.mockRejectedValueOnce(new MaintenanceError('unreachable'))
+    fireEvent.submit(report)
+    await screen.findByText(/The result is unconfirmed/)
+
+    mocks.get.mockResolvedValue(failed())
+    announce(maintenanceTaskId, 4)
+    await screen.findByText('The Forge GitHub App is not configured.')
+    mocks.report.mockRejectedValueOnce(new MaintenanceError('timeout'))
+    fireEvent.submit(report)
+    await waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(2))
+    const [first, second] = mocks.report.mock.calls.map((call) => call[1])
+    expect(first.expectedVersion).toBe(3)
+    expect(second).toEqual(first)
+
+    // An edit starts a fresh submission on the current evidence.
+    await screen.findByText(/The result is unconfirmed/)
+    fireEvent.change(screen.getByLabelText('Allowed scope'), { target: { value: 'two modules' } })
+    fireEvent.submit(report)
+    await waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(3))
+    const third = mocks.report.mock.calls[2][1]
+    expect(third.requestKey).not.toBe(first.requestKey)
+    expect(third).toMatchObject({ expectedVersion: 4, scope: 'two modules' })
+  })
+  it('starts a new handoff request after confirming a new run on the same revision', async () => {
+    openTaskFromDeepLink()
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByTestId('verification-report')
+    fireEvent.change(screen.getByLabelText('Handoff blocker or reason'), {
+      target: { value: 'waiting on the GitHub App' },
+    })
+    fireEvent.change(screen.getByLabelText('Next action for the person continuing'), {
+      target: { value: 'configure the app' },
+    })
+    const handoff = screen.getByLabelText('Handoff blocker or reason').closest('form')!
+    mocks.handoff.mockRejectedValueOnce(new MaintenanceError('unreachable'))
+    fireEvent.submit(handoff)
+    await within(handoff).findByText(/The result is unconfirmed/)
+
+    // Run B finished on the same revision; the handoff payload carries no run.
+    mocks.get.mockResolvedValue({
+      ...failed(),
+      latestRunId: '33333333-3333-4333-8333-333333333333',
+    })
+    announce(maintenanceTaskId, 4)
+    fireEvent.click(
+      await within(handoff).findByRole('button', {
+        name: 'Use the current evidence for this draft',
+        hidden: true,
+      })
+    )
+    fireEvent.submit(handoff)
+    await waitFor(() => expect(mocks.handoff).toHaveBeenCalledTimes(2))
+    const [first, second] = mocks.handoff.mock.calls.map((call) => call[1])
+    expect(second.requestKey).not.toBe(first.requestKey)
+    expect(second.expectedVersion).toBe(4)
+  })
+  it('binds a draft that only has an added check', async () => {
+    openTaskFromDeepLink()
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByTestId('verification-report')
+    const report = screen.getByLabelText('Allowed scope').closest('form')!
+    fireEvent.click(
+      within(report).getByRole('button', { name: 'Add reported check', hidden: true })
+    )
+    mocks.get.mockResolvedValue({
+      ...failed(),
+      latestRunId: '33333333-3333-4333-8333-333333333333',
+    })
+    announce(maintenanceTaskId, 4)
+    await within(report).findByText(/The evidence changed while you were writing/)
+    expect(
+      within(report).getByRole('button', { name: 'Save verification report', hidden: true })
+    ).toBeDisabled()
+  })
+  it('starts over on the current evidence after a stale-evidence refusal', async () => {
+    openTaskFromDeepLink()
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByTestId('verification-report')
+    fillReport()
+    const report = screen.getByLabelText('Allowed scope').closest('form')!
+    mocks.report.mockRejectedValueOnce(new MaintenanceError('conflict'))
+    fireEvent.submit(report)
+    await screen.findByText(/The task or revision changed/)
+    mocks.get.mockResolvedValue(failed())
+    announce(maintenanceTaskId, 4)
+    await screen.findByText('The Forge GitHub App is not configured.')
+    fireEvent.submit(report)
+    await waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(2))
+    const [first, second] = mocks.report.mock.calls.map((call) => call[1])
+    expect(first.expectedVersion).toBe(3)
+    expect(second.expectedVersion).toBe(4)
+    expect(second.requestKey).not.toBe(first.requestKey)
+  })
+  it('does not save a missing-artifact explanation hidden by a recorded change', async () => {
+    openTaskFromDeepLink()
+    const before = maintenanceDelivery()
+    before.trace.recordedPrHeadSha = null
+    mocks.get.mockResolvedValue(before)
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByLabelText('Why no change artifact is available')
+    fillReport()
+    fireEvent.change(screen.getByLabelText('Why no change artifact is available'), {
+      target: { value: 'the pull request was not created yet' },
+    })
+
+    mocks.get.mockResolvedValue(maintenanceDelivery())
+    announce(maintenanceTaskId, 4)
+    await waitFor(() =>
+      expect(screen.queryByLabelText('Why no change artifact is available')).toBeNull()
+    )
+    fireEvent.submit(screen.getByLabelText('Allowed scope').closest('form')!)
+    await waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(1))
+    expect(mocks.report.mock.calls[0][1].noArtifactReason).toBeNull()
+  })
+  it('reads once more when realtime delivery becomes ready after the first read', async () => {
+    const { rerender } = render(realtimeView(0))
+    await screen.findByTestId('verification-report')
+    mocks.get.mockResolvedValue(failed())
+    rerender(realtimeView(1))
+    await screen.findByText('The Forge GitHub App is not configured.')
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+    rerender(realtimeView(1))
+    // A reconnect confirms delivery again: one more read.
+    rerender(realtimeView(2))
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(3))
+  })
+  it('starts one read when a row change and a ready frame arrive in the same render', async () => {
+    openTaskFromDeepLink()
+    const { rerender } = render(realtimeView(0))
+    await screen.findByTestId('verification-report')
+    mocks.get.mockResolvedValue(failed())
+    act(() => {
+      useBoardStore.getState().upsertTask(taskSummary(maintenanceTaskId, 4) as never)
+      rerender(realtimeView(1))
+    })
+    await screen.findByText('The Forge GitHub App is not configured.')
+    await act(async () => {})
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+  })
+  it('does not queue another read for a row change covered by a manual refresh', async () => {
+    openTaskFromDeepLink()
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByTestId('verification-report')
+    act(() => {
+      useBoardStore.getState().upsertTask(taskSummary(maintenanceTaskId, 4) as never)
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh evidence' }))
+    })
+    await screen.findByTestId('verification-report')
+    await act(async () => {})
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+  })
+  it('does not read again for a ready that came before the read started', async () => {
+    const { rerender } = render(realtimeView(3))
+    await screen.findByTestId('verification-report')
+    rerender(realtimeView(3))
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+  })
+  it('starts no queued read after the panel unmounts', async () => {
+    openTaskFromDeepLink()
+    let finish!: (data: MaintenanceDelivery) => void
+    mocks.get.mockReturnValueOnce(
+      new Promise<MaintenanceDelivery>((done) => {
+        finish = done
+      })
+    )
+    const { unmount } = render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1))
+    announce(maintenanceTaskId, 4)
+    unmount()
+    await act(async () => finish(maintenanceDelivery()))
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+  })
+  it('ignores a write that completes after a read was refused', async () => {
+    openTaskFromDeepLink()
+    const data = maintenanceDelivery()
+    data.trace.producedState.headChanged = true
+    data.trace.producedState.snapshot!.headSha = 'd'.repeat(40)
+    mocks.get.mockResolvedValue(data)
+    let reconciled!: (value: unknown) => void
+    mocks.reconcile.mockReturnValueOnce(
+      new Promise((done) => {
+        reconciled = done
+      })
+    )
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Use the new revision' }))
+    fireEvent.click(screen.getByRole('button', { name: /Confirm: use revision/ }))
+    await waitFor(() => expect(mocks.reconcile).toHaveBeenCalledTimes(1))
+
+    let refuse!: (error: unknown) => void
+    mocks.get.mockReturnValueOnce(
+      new Promise((_, fail) => {
+        refuse = fail
+      })
+    )
+    announce(maintenanceTaskId, 4)
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      refuse(new MaintenanceError('forbidden'))
+      reconciled({
+        taskId: maintenanceTaskId,
+        previousHead: data.trace.recordedPrHeadSha,
+        currentHead: 'd'.repeat(40),
+        changed: true,
+        sensitive: true,
+        reviewStatus: 'sensitive_blocked',
+      })
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Administrator access is required.')
+    expect(screen.queryByText(/newer revision is now recorded/)).toBeNull()
+    expect(screen.queryByText('Current GitHub observation')).toBeNull()
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+  })
+  it('moves focus to the draft when an update removes the focused confirmation', async () => {
+    openTaskFromDeepLink()
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByTestId('verification-report')
+    fillReport()
+    const report = screen.getByLabelText('Allowed scope').closest('form')!
+    mocks.get.mockResolvedValue({ ...failed(), currentRevision: 'e'.repeat(40) })
+    announce(maintenanceTaskId, 4)
+    const button = await within(report).findByRole('button', {
+      name: 'Use the current evidence for this draft',
+      hidden: true,
+    })
+    act(() => button.focus())
+    expect(button).toHaveFocus()
+    mocks.get.mockResolvedValue({ ...failed(), currentRevision: 'f'.repeat(40) })
+    announce(maintenanceTaskId, 5)
+    await waitFor(() => expect(button).not.toBeInTheDocument())
+    expect(screen.getByLabelText('Allowed scope')).toHaveFocus()
+  })
+  it('moves focus to Refresh evidence when another operator adopts the head', async () => {
+    openTaskFromDeepLink()
+    const data = maintenanceDelivery()
+    data.trace.producedState.headChanged = true
+    data.trace.producedState.snapshot!.headSha = 'd'.repeat(40)
+    mocks.get.mockResolvedValue(data)
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Use the new revision' }))
+    const confirm = screen.getByRole('button', { name: /Confirm: use revision ddddddd/ })
+    await waitFor(() => expect(confirm).toHaveFocus())
+    mocks.get.mockResolvedValue(maintenanceDelivery())
+    announce(maintenanceTaskId, 4)
+    await waitFor(() => expect(screen.queryByTestId('maintenance-reconcile-head')).toBeNull())
+    expect(screen.getByRole('button', { name: 'Refresh evidence' })).toHaveFocus()
+  })
+  it('moves focus to Refresh evidence when the focused revision action disappears', async () => {
+    openTaskFromDeepLink()
+    const data = maintenanceDelivery()
+    data.trace.producedState.headChanged = true
+    data.trace.producedState.snapshot!.headSha = 'd'.repeat(40)
+    mocks.get.mockResolvedValue(data)
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    const open = await screen.findByRole('button', { name: 'Use the new revision' })
+    act(() => open.focus())
+    mocks.get.mockResolvedValue(maintenanceDelivery())
+    announce(maintenanceTaskId, 4)
+    await waitFor(() => expect(screen.queryByTestId('maintenance-reconcile-head')).toBeNull())
+    expect(screen.getByRole('button', { name: 'Refresh evidence' })).toHaveFocus()
+  })
+  it.each([
+    ['the revision action', () => screen.getByRole('button', { name: 'Use the new revision' })],
+    ['a draft field', () => screen.getByLabelText('Allowed scope')],
+  ])(
+    'moves focus to Refresh evidence when a refused read removes focused %s',
+    async (_c, target) => {
+      openTaskFromDeepLink()
+      const data = maintenanceDelivery()
+      data.trace.producedState.headChanged = true
+      data.trace.producedState.snapshot!.headSha = 'd'.repeat(40)
+      mocks.get.mockResolvedValue(data)
+      render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+      await screen.findByRole('button', { name: 'Use the new revision' })
+      const focused = target()
+      act(() => focused.focus())
+      expect(focused).toHaveFocus()
+      mocks.get.mockRejectedValueOnce(new MaintenanceError('forbidden'))
+      announce(maintenanceTaskId, 4)
+      await waitFor(() => expect(focused).not.toBeInTheDocument())
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Refresh evidence' })).toHaveFocus()
+      )
+    }
+  )
+  it('does not take focus from outside the panel when a read is refused', async () => {
+    openTaskFromDeepLink()
+    render(
+      <>
+        <input aria-label="Outside the panel" />
+        <MaintenanceDeliveryPanel taskId={maintenanceTaskId} />
+      </>
+    )
+    await screen.findByTestId('verification-report')
+    const outside = screen.getByLabelText('Outside the panel')
+    act(() => outside.focus())
+    mocks.get.mockRejectedValueOnce(new MaintenanceError('forbidden'))
+    announce(maintenanceTaskId, 4)
+    await waitFor(() => expect(screen.queryByTestId('verification-report')).toBeNull())
+    expect(outside).toHaveFocus()
+  })
+  it('moves focus to the revision action when an update closes the focused confirmation', async () => {
+    openTaskFromDeepLink()
+    const data = maintenanceDelivery()
+    data.trace.producedState.headChanged = true
+    data.trace.producedState.snapshot!.headSha = 'd'.repeat(40)
+    mocks.get.mockResolvedValue(data)
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Use the new revision' }))
+    const confirm = screen.getByRole('button', { name: /Confirm: use revision ddddddd/ })
+    await waitFor(() => expect(confirm).toHaveFocus())
+    const moved = structuredClone(data)
+    moved.trace.producedState.snapshot!.headSha = 'f'.repeat(40)
+    mocks.get.mockResolvedValue(moved)
+    announce(maintenanceTaskId, 4)
+    await screen.findByText(/newer revision on GitHub fffffff/)
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Use the new revision' })).toHaveFocus()
+    )
+  })
+  it('coalesces updates during a slow read into exactly one more read', async () => {
+    openTaskFromDeepLink()
+    let finish!: (data: MaintenanceDelivery) => void
+    mocks.get.mockReturnValueOnce(
+      new Promise<MaintenanceDelivery>((done) => {
+        finish = done
+      })
+    )
+    mocks.get.mockResolvedValue(failed())
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1))
+    const slow = mocks.get.mock.calls[0][1] as AbortSignal
+    for (const rowVersion of [4, 5, 6, 7, 8]) announce(maintenanceTaskId, rowVersion)
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+    expect(slow.aborted).toBe(false)
+
+    await act(async () => finish(maintenanceDelivery()))
+    expect(await screen.findByText('The Forge GitHub App is not configured.')).toBeInTheDocument()
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+  })
+  it('clears the evidence and the reconcile notice when a background read is refused', async () => {
+    openTaskFromDeepLink()
+    const data = maintenanceDelivery()
+    data.trace.producedState.headChanged = true
+    data.trace.producedState.snapshot!.headSha = 'd'.repeat(40)
+    mocks.get.mockResolvedValue(data)
+    mocks.reconcile.mockResolvedValue({
+      taskId: maintenanceTaskId,
+      previousHead: data.trace.recordedPrHeadSha,
+      currentHead: 'd'.repeat(40),
+      changed: true,
+      sensitive: true,
+      reviewStatus: 'sensitive_blocked',
+    })
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Use the new revision' }))
+    fireEvent.click(screen.getByRole('button', { name: /Confirm: use revision/ }))
+    const notice = await screen.findByText(/finishing in Forge is disabled/)
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2))
+    await screen.findByText('Current GitHub observation')
+
+    mocks.get.mockRejectedValueOnce(new MaintenanceError('forbidden'))
+    announce(maintenanceTaskId, 4)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Administrator access is required.')
+    expect(notice).not.toBeInTheDocument()
+    expect(screen.queryByText(/finishing in Forge is disabled/)).toBeNull()
+    expect(screen.queryByText('Current GitHub observation')).toBeNull()
+    expect(screen.queryByTestId('verification-report')).toBeNull()
+  })
+  it('keeps evidence on a transient reload failure and clears it when access is refused', async () => {
+    openTaskFromDeepLink()
+    render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
+    await screen.findByTestId('verification-report')
+
+    mocks.get.mockRejectedValueOnce(new MaintenanceError('unreachable'))
+    announce(maintenanceTaskId, 4)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/The result is unconfirmed/)
+    expect(screen.getByTestId('verification-report')).toBeInTheDocument()
+
+    mocks.get.mockRejectedValueOnce(new MaintenanceError('forbidden'))
+    announce(maintenanceTaskId, 5)
+    await waitFor(() => expect(screen.queryByTestId('verification-report')).toBeNull())
+    expect(screen.getByRole('alert')).toHaveTextContent('Administrator access is required.')
+  })
+})
 describe('maintenance evidence operator workflow', () => {
   it('requires live platform-admin state before loading records', () => {
     mocks.auth.user.isAdmin = false
