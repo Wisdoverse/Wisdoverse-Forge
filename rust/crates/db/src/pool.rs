@@ -195,6 +195,10 @@ const MIGRATION_SOURCES: &[(&str, &str)] = &[
     ("107_self_fix_pr_bridge_failure.sql", include_str!("../migrations/107_self_fix_pr_bridge_failure.sql")),
     ("108_waiting_dependency_lookup_index.sql", include_str!("../migrations/108_waiting_dependency_lookup_index.sql")),
     ("109_rotate_derived_license_keys.sql", include_str!("../migrations/109_rotate_derived_license_keys.sql")),
+    ("110_task_status_check.sql", include_str!("../migrations/110_task_status_check.sql")),
+    ("111_participant_status_check.sql", include_str!("../migrations/111_participant_status_check.sql")),
+    ("112_job_queue_status_check.sql", include_str!("../migrations/112_job_queue_status_check.sql")),
+    ("113_validate_status_checks.sql", include_str!("../migrations/113_validate_status_checks.sql")),
 ];
 
 /// Run pending SQLx migrations against the database.
