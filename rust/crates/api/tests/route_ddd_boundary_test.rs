@@ -1041,8 +1041,20 @@ const OTHER_STATUS_VOCABULARIES: &[(&str, &str, usize, &str)] = &[
 /// it is a `Hit` that an exception covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StatusGuardFinding {
-    Hit { path: String, line: usize, column: usize, text: String },
-    Unparseable { path: String },
+    Hit {
+        path: String,
+        line: usize,
+        column: usize,
+        text: String,
+    },
+    Unparseable {
+        path: String,
+    },
+    /// A first line that starts with `#!` but is not an inner attribute. rustc reads it as a
+    /// shebang and `syn` may read it differently, so the guard refuses it instead of guessing.
+    Shebang {
+        path: String,
+    },
 }
 
 fn is_status_word(value: &[u8]) -> bool {
@@ -1207,6 +1219,10 @@ fn status_literal_positions(tokens: proc_macro2::TokenStream, hits: &mut Vec<pro
 
 /// Checks one file: its literal tokens minus its own test-only code.
 fn scan_status_file(label: &str, source: &str) -> Vec<StatusGuardFinding> {
+    let content = source.strip_prefix('\u{feff}').unwrap_or(source);
+    if content.strip_prefix("#!").is_some_and(|rest| !rest.starts_with('[')) {
+        return vec![StatusGuardFinding::Shebang { path: label.to_string() }];
+    }
     let (Ok(file), Ok(tokens)) = (syn::parse_file(source), source.parse::<proc_macro2::TokenStream>()) else {
         return vec![StatusGuardFinding::Unparseable { path: label.to_string() }];
     };
@@ -1364,6 +1380,8 @@ mod declared_test;
         &[
             ("lib.rs", lib),
             ("marked.rs", "//! Test helpers.\n#![cfg(test)]\nconst X: &str = \"failed\";\n"),
+            ("marked_first_line.rs", "#![cfg(test)]\nconst X: &str = \"failed\";\n"),
+            ("cfg_attr_cfg_test.rs", "#![cfg_attr(all(), cfg(test))]\nconst X: &str = \"failed\";\n"),
             ("tests/unmarked.rs", unmarked),
             ("declared_test.rs", unmarked),
             ("not_test.rs", "#![cfg(not(test))]\nconst X: &str = \"failed\";\n"),
@@ -1372,6 +1390,7 @@ mod declared_test;
     );
     let expected = [
         ("cfg_attr.rs", 2, 17),
+        ("cfg_attr_cfg_test.rs", 2, 17),
         ("declared_test.rs", 1, 17),
         ("lib.rs", 5, 44),
         ("lib.rs", 6, 9),
@@ -1388,6 +1407,22 @@ mod declared_test;
         ("tests/unmarked.rs", 1, 17),
     ];
     assert_eq!(hit_positions(&findings), expected.map(|(path, line, column)| (path.to_string(), line, column)));
+}
+
+#[test]
+fn status_guard_refuses_shebang_lines() {
+    let shebang = |path: &str| StatusGuardFinding::Shebang { path: path.into() };
+    assert_eq!(
+        scan_fixture(
+            "shebang",
+            &[
+                ("nbsp.rs", "#!\u{a0}[cfg(test)]\nconst X: &str = \"queued\";\n"),
+                ("comment.rs", "#!/usr/bin/env x /*\nconst X: &str = \"queued\";\n// */\n"),
+                ("inner.rs", "#![cfg(test)]\nconst X: &str = \"queued\";\n"),
+            ]
+        ),
+        vec![shebang("comment.rs"), shebang("nbsp.rs")]
+    );
 }
 
 #[test]
