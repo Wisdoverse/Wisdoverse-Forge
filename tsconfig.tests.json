@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "allowJs": true,
+    "checkJs": false,
+    "paths": {
+      "@app/*": ["./src/app/*"],
+      "@shared/*": ["./shared/*"],
+      "@support/*": ["./tests/support/*"]
+    }
+  },
+  "include": ["src/vite-env.d.ts", "tests/**/*.ts", "tests/**/*.tsx"],
+  "exclude": ["node_modules", "dist"]
+}

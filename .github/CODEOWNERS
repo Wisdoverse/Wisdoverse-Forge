@@ -51,6 +51,7 @@ Dockerfile.*                @Wisdoverse/devops
 /package.json               @Wisdoverse/maintainers
 /tsconfig.json              @Wisdoverse/maintainers
 /tsconfig.eslint.json       @Wisdoverse/maintainers
+/tsconfig.tests.json        @Wisdoverse/maintainers
 /eslint.config.js           @Wisdoverse/maintainers
 /.prettierrc.*              @Wisdoverse/maintainers
 
