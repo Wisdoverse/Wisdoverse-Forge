@@ -1,12 +1,14 @@
 //! Migrations 110-113 make the database hold only known status words (#1409).
 //!
-//! - `orchestration_tasks.status` is one of `TaskStatus::ALL`, default `backlog`.
-//! - `participants.status` is one of `ParticipantStatus::ALL`.
-//! - `job_queue.status` is one of the words the job queue writes. No Rust type
-//!   names that list, so its test is behavioural only.
+//! - 110: `orchestration_tasks.status` is one of `TaskStatus::ALL`; legacy `pending`
+//!   rows become `backlog`, which is also the SQL default.
+//! - 111: `participants.status` is one of `ParticipantStatus::ALL`.
+//! - 112: `job_queue.status` is `pending`, `running` or `dead`, the words the job
+//!   queue writes. No Rust type names that list, so the test spells it out.
+//! - 113: validates the three CHECKs.
 //!
-//! Migration 110 repairs legacy `pending` tasks to `backlog` and refuses to run,
-//! changing nothing, while any other unknown status is stored.
+//! Each of 110-112 refuses to run, changing nothing, while its table stores an
+//! unknown status, and its error never prints the stored text.
 //!
 //! ```text
 //! cargo test -p agentforge-db --test status_vocabulary_contract
@@ -24,7 +26,14 @@ const SQLSTATE_CHECK_VIOLATION: &str = "23514";
 /// Every status `rust/crates/jobs/src/queue.rs` writes. A finished job is deleted, not stored.
 const JOB_STATUSES: [&str; 3] = ["pending", "running", "dead"];
 
-const MIGRATION_110: &str = include_str!("../migrations/110_status_vocabulary_checks.sql");
+/// A stored value that must never reach an error message: a marker and a newline.
+const PLANTED: &str = "PLANTED-7f3c\nsecond line";
+
+const CONSTRAINTS: [&str; 3] =
+    ["job_queue_status_check", "orchestration_tasks_status_check", "participants_status_check"];
+
+const MIGRATION_110: &str = include_str!("../migrations/110_task_status_check.sql");
+const MIGRATION_113: &str = include_str!("../migrations/113_validate_status_checks.sql");
 
 struct Seed {
     org: Uuid,
@@ -39,7 +48,12 @@ async fn seed(pool: &PgPool) -> Seed {
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO users (id, email) VALUES ($1, 'dev@example.com')").bind(user).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO users (id, email) VALUES ($1, $2)")
+        .bind(user)
+        .bind(format!("status-{user}@example.com"))
+        .execute(pool)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO workspaces (id, organization_id, name) VALUES ($1, $1, 'Example')")
         .bind(org)
         .execute(pool)
@@ -85,20 +99,28 @@ async fn insert(pool: &PgPool, seed: &Seed, table: &str, status: &str) -> Result
     Ok(())
 }
 
-/// The quoted words in the constraint definition, read back from the database.
-async fn check_words(pool: &PgPool, table: &str, constraint: &str) -> BTreeSet<String> {
-    let def: String = sqlx::query_scalar(
+async fn constraint_def(pool: &PgPool, table: &str, constraint: &str) -> String {
+    sqlx::query_scalar(
         "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = $1 AND conrelid = $2::regclass",
     )
     .bind(constraint)
     .bind(table)
     .fetch_one(pool)
     .await
-    .unwrap_or_else(|e| panic!("{constraint} must exist on {table}: {e}"));
-    // CHECK ((status = ANY (ARRAY['backlog'::text, ...]))): the quoted parts are the odd pieces.
-    def.split('\'').skip(1).step_by(2).map(str::to_string).collect()
+    .unwrap_or_else(|e| panic!("{constraint} must exist on {table}: {e}"))
 }
 
+/// The quoted words in the constraint definition, read back from the database.
+async fn check_words(pool: &PgPool, table: &str, constraint: &str) -> BTreeSet<String> {
+    // CHECK ((status = ANY (ARRAY['backlog'::text, ...]))): the quoted parts are the odd pieces.
+    constraint_def(pool, table, constraint).await.split('\'').skip(1).step_by(2).map(str::to_string).collect()
+}
+
+fn word_set(words: &[&str]) -> BTreeSet<String> {
+    words.iter().map(|w| w.to_string()).collect()
+}
+
+/// The three status constraints that exist, with their `convalidated` flag, by name.
 async fn status_constraints(pool: &PgPool) -> Vec<(String, bool)> {
     sqlx::query_as(
         "SELECT conname::text, convalidated FROM pg_constraint
@@ -108,6 +130,12 @@ async fn status_constraints(pool: &PgPool) -> Vec<(String, bool)> {
     .fetch_all(pool)
     .await
     .unwrap()
+}
+
+/// All three constraints exist, and each has `convalidated = validated`.
+async fn assert_all_constraints(pool: &PgPool, validated: bool) {
+    let expected: Vec<(String, bool)> = CONSTRAINTS.iter().map(|name| (name.to_string(), validated)).collect();
+    assert_eq!(status_constraints(pool).await, expected);
 }
 
 async fn task_status_default(pool: &PgPool) -> String {
@@ -139,6 +167,17 @@ async fn insert_titled_task(pool: &PgPool, seed: &Seed, title: &str, status: &st
         .unwrap();
 }
 
+async fn applied_version(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations").fetch_one(pool).await.unwrap()
+}
+
+/// Apply only the migrations up to and including `version`.
+async fn migrate_to(pool: &PgPool, version: i64) {
+    let mut migrator = sqlx::migrate!("./migrations");
+    migrator.migrations.to_mut().retain(|migration| migration.version <= version);
+    migrator.run(pool).await.unwrap();
+}
+
 /// Every word is accepted, and each of `rejected` fails with a check violation of `constraint`.
 async fn assert_vocabulary(pool: &PgPool, table: &str, constraint: &str, words: &[&str], rejected: &[&str]) {
     let seed = seed(pool).await;
@@ -158,8 +197,7 @@ async fn assert_vocabulary(pool: &PgPool, table: &str, constraint: &str, words: 
 #[sqlx::test(migrations = "./migrations")]
 async fn task_status_check_is_the_task_status_vocabulary(pool: PgPool) {
     let words = TaskStatus::ALL.map(TaskStatus::as_str);
-    let expected: BTreeSet<String> = words.iter().map(|w| w.to_string()).collect();
-    assert_eq!(check_words(&pool, "orchestration_tasks", "orchestration_tasks_status_check").await, expected);
+    assert_eq!(check_words(&pool, "orchestration_tasks", "orchestration_tasks_status_check").await, word_set(&words));
     assert_vocabulary(
         &pool,
         "orchestration_tasks",
@@ -173,28 +211,21 @@ async fn task_status_check_is_the_task_status_vocabulary(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn participant_status_check_is_the_participant_status_vocabulary(pool: PgPool) {
     let words = ParticipantStatus::ALL.map(ParticipantStatus::as_str);
-    let expected: BTreeSet<String> = words.iter().map(|w| w.to_string()).collect();
-    assert_eq!(check_words(&pool, "participants", "participants_status_check").await, expected);
+    assert_eq!(check_words(&pool, "participants", "participants_status_check").await, word_set(&words));
     assert_vocabulary(&pool, "participants", "participants_status_check", &words, &["pending", "idle", "shipped"])
         .await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn job_queue_status_check_admits_only_the_job_statuses(pool: PgPool) {
+async fn job_queue_status_check_is_the_job_statuses(pool: PgPool) {
+    assert_eq!(check_words(&pool, "job_queue", "job_queue_status_check").await, word_set(&JOB_STATUSES));
     assert_vocabulary(&pool, "job_queue", "job_queue_status_check", &JOB_STATUSES, &["completed", "failed", "shipped"])
         .await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn status_constraints_are_validated_and_task_default_is_backlog(pool: PgPool) {
-    assert_eq!(
-        status_constraints(&pool).await,
-        vec![
-            ("job_queue_status_check".to_string(), true),
-            ("orchestration_tasks_status_check".to_string(), true),
-            ("participants_status_check".to_string(), true),
-        ]
-    );
+    assert_all_constraints(&pool, true).await;
     let seed = seed(&pool).await;
     sqlx::query("INSERT INTO orchestration_tasks (organization_id, title, created_by) VALUES ($1, 'No status', $2)")
         .bind(seed.org)
@@ -205,66 +236,96 @@ async fn status_constraints_are_validated_and_task_default_is_backlog(pool: PgPo
     assert_eq!(task_status(&pool, "No status").await, "backlog");
 }
 
-async fn migrate_to_109(pool: &PgPool) {
-    let mut previous = sqlx::migrate!("./migrations");
-    previous.migrations.to_mut().retain(|migration| migration.version <= 109);
-    previous.run(pool).await.unwrap();
-}
-
 #[sqlx::test(migrations = false)]
-async fn upgrade_repairs_pending_tasks(pool: PgPool) {
-    migrate_to_109(&pool).await;
+async fn upgrade_repairs_pending_tasks_and_validates_in_113(pool: PgPool) {
+    migrate_to(&pool, 109).await;
     let seed = seed(&pool).await;
     insert_titled_task(&pool, &seed, "Legacy one", "pending").await;
     insert_titled_task(&pool, &seed, "Legacy two", "pending").await;
     insert_titled_task(&pool, &seed, "Running work", "working").await;
 
-    agentforge_db::run_migrations(&pool).await.unwrap();
-
+    migrate_to(&pool, 112).await;
     assert_eq!(task_status(&pool, "Legacy one").await, "backlog");
     assert_eq!(task_status(&pool, "Legacy two").await, "backlog");
     assert_eq!(task_status(&pool, "Running work").await, "working", "a known status is untouched");
     assert!(task_status_default(&pool).await.starts_with("'backlog'"));
-    assert!(status_constraints(&pool).await.iter().all(|(_, validated)| *validated));
+    assert_all_constraints(&pool, false).await;
+
+    agentforge_db::run_migrations(&pool).await.unwrap();
+    assert_all_constraints(&pool, true).await;
 }
 
-/// Upgrading from 109 with two unknown values in `table` fails, names the count and
-/// the values, and leaves the database at 109.
-async fn assert_upgrade_refuses(pool: &PgPool, table: &str, unknown: [&str; 2]) {
-    migrate_to_109(pool).await;
+/// A constraint planted under one of the canonical names, admitting anything, is replaced.
+#[sqlx::test(migrations = false)]
+async fn upgrade_replaces_a_planted_constraint_with_the_canonical_one(pool: PgPool) {
+    migrate_to(&pool, 109).await;
+    for (table, constraint) in [
+        ("orchestration_tasks", "orchestration_tasks_status_check"),
+        ("participants", "participants_status_check"),
+        ("job_queue", "job_queue_status_check"),
+    ] {
+        sqlx::raw_sql(&format!("ALTER TABLE {table} ADD CONSTRAINT {constraint} CHECK (true)"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    agentforge_db::run_migrations(&pool).await.unwrap();
+
+    assert_all_constraints(&pool, true).await;
+    let cases = [
+        ("orchestration_tasks", "orchestration_tasks_status_check", TaskStatus::ALL.map(TaskStatus::as_str).to_vec()),
+        ("participants", "participants_status_check", ParticipantStatus::ALL.map(ParticipantStatus::as_str).to_vec()),
+        ("job_queue", "job_queue_status_check", JOB_STATUSES.to_vec()),
+    ];
+    for (table, constraint, words) in cases {
+        let quoted: Vec<String> = words.iter().map(|w| format!("'{w}'::text")).collect();
+        let canonical = format!("CHECK ((status = ANY (ARRAY[{}])))", quoted.join(", "));
+        assert_eq!(constraint_def(&pool, table, constraint).await, canonical);
+        assert_vocabulary(&pool, table, constraint, &words, &["shipped"]).await;
+    }
+}
+
+/// Upgrading from 109 with unknown values in `table` stops at `migration`: the message
+/// gives the table, column, row count and distinct count but no stored text, and
+/// the database stays at the previous version without this table's constraint.
+async fn assert_upgrade_refuses(pool: &PgPool, table: &str, migration: i64, unknown: &str) {
+    migrate_to(pool, 109).await;
     let seed = seed(pool).await;
     insert_titled_task(pool, &seed, "Legacy", "pending").await;
-    for value in unknown {
+    for value in [unknown, unknown, PLANTED] {
         insert(pool, &seed, table, value).await.unwrap();
     }
 
     let err = agentforge_db::run_migrations(pool).await.expect_err("an unknown status must stop the upgrade");
     let message = format!("{err:?}");
-    assert!(message.contains(&format!("2 {table} row(s)")), "the message must give the count: {message}");
-    for value in unknown {
-        assert!(message.contains(&format!("'{value}'")), "the message must name {value:?}: {message}");
-    }
+    assert!(
+        message.contains(&format!("{migration}: {table}.status has 3 row(s) with 2 distinct value(s)")),
+        "the message must give table, column and counts: {message}"
+    );
+    assert!(!message.contains("PLANTED"), "stored text must not reach the message: {message}");
+    assert!(!message.contains(&format!("'{unknown}'")), "stored text must not reach the message: {message}");
 
-    let applied: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations").fetch_one(pool).await.unwrap();
-    assert_eq!(applied, 109, "migration 110 must not be recorded");
-    assert_eq!(task_status(pool, "Legacy").await, "pending", "nothing is repaired");
-    assert!(task_status_default(pool).await.starts_with("'pending'"), "the default is unchanged");
-    assert!(status_constraints(pool).await.is_empty(), "no constraint is added");
+    assert_eq!(applied_version(pool).await, migration - 1, "migration {migration} must not be recorded");
+    let names: Vec<String> = status_constraints(pool).await.into_iter().map(|(name, _)| name).collect();
+    assert!(!names.iter().any(|name| name.starts_with(table)), "no {table} constraint is added: {names:?}");
 }
 
 #[sqlx::test(migrations = false)]
 async fn upgrade_refuses_unknown_task_status(pool: PgPool) {
-    assert_upgrade_refuses(&pool, "orchestration_tasks", ["running", "done"]).await;
+    assert_upgrade_refuses(&pool, "orchestration_tasks", 110, "running").await;
+    assert_eq!(task_status(&pool, "Legacy").await, "pending", "nothing is repaired");
+    assert!(task_status_default(&pool).await.starts_with("'pending'"), "the default is unchanged");
 }
 
 #[sqlx::test(migrations = false)]
 async fn upgrade_refuses_unknown_participant_status(pool: PgPool) {
-    assert_upgrade_refuses(&pool, "participants", ["idle", "online"]).await;
+    assert_upgrade_refuses(&pool, "participants", 111, "idle").await;
 }
 
 #[sqlx::test(migrations = false)]
 async fn upgrade_refuses_unknown_job_status(pool: PgPool) {
-    assert_upgrade_refuses(&pool, "job_queue", ["completed", "failed"]).await;
+    assert_upgrade_refuses(&pool, "job_queue", 112, "completed").await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -278,11 +339,17 @@ async fn rerun_of_110_repairs_pending_and_restores_the_task_check(pool: PgPool) 
 
     sqlx::raw_sql(MIGRATION_110).execute(&pool).await.expect("110 must re-run");
     assert_eq!(task_status(&pool, "Legacy").await, "backlog");
-    let words = TaskStatus::ALL.map(TaskStatus::as_str).map(str::to_string);
-    assert_eq!(check_words(&pool, "orchestration_tasks", "orchestration_tasks_status_check").await, words.into());
+    let words = TaskStatus::ALL.map(TaskStatus::as_str);
+    assert_eq!(check_words(&pool, "orchestration_tasks", "orchestration_tasks_status_check").await, word_set(&words));
+    assert_eq!(status_constraints(&pool).await[1], ("orchestration_tasks_status_check".to_string(), false));
+    sqlx::raw_sql(MIGRATION_113).execute(&pool).await.expect("113 must re-run");
+    assert_all_constraints(&pool, true).await;
 
-    sqlx::raw_sql(MIGRATION_110).execute(&pool).await.expect("110 must be idempotent");
-    assert_eq!(status_constraints(&pool).await.len(), 3);
+    // Re-running on a clean database re-adds the CHECK NOT VALID; 113 validates it again.
+    sqlx::raw_sql(MIGRATION_110).execute(&pool).await.expect("110 must be re-runnable");
+    assert_eq!(status_constraints(&pool).await[1], ("orchestration_tasks_status_check".to_string(), false));
+    sqlx::raw_sql(MIGRATION_113).execute(&pool).await.expect("113 must re-run");
+    assert_all_constraints(&pool, true).await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -293,12 +360,13 @@ async fn rerun_of_110_with_an_unknown_status_fails_and_changes_nothing(pool: PgP
         .await
         .unwrap();
     insert_titled_task(&pool, &seed, "Legacy", "pending").await;
-    insert_titled_task(&pool, &seed, "Made up", "shipped").await;
+    insert_titled_task(&pool, &seed, "Made up", PLANTED).await;
 
     let err = sqlx::raw_sql(MIGRATION_110).execute(&pool).await.expect_err("an unknown status must stop 110");
-    assert!(format!("{err:?}").contains("'shipped'"), "{err:?}");
+    let message = format!("{err:?}");
+    assert!(message.contains("orchestration_tasks.status has 1 row(s) with 1 distinct value(s)"), "{message}");
+    assert!(!message.contains("PLANTED"), "stored text must not reach the message: {message}");
     assert_eq!(task_status(&pool, "Legacy").await, "pending", "nothing is repaired");
-    assert_eq!(task_status(&pool, "Made up").await, "shipped");
     let names: Vec<String> = status_constraints(&pool).await.into_iter().map(|(name, _)| name).collect();
     assert_eq!(names, ["job_queue_status_check", "participants_status_check"], "the task check is not restored");
 }
