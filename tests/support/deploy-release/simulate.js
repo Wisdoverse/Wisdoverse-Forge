@@ -566,40 +566,79 @@ async function crashThenRecover(world, opts) {
   return recover(ctxFor(world, {}))
 }
 
-// Crash the run that `seed` describes, then interrupt `recover` after each of its journal writes
-// and check that one more `recover` ends at `rev`.
-async function recoverSweep(label, seed, rev) {
-  const crashed = async () => {
-    const world = createWorld()
-    await deploy(ctxFor(world, seed)).catch((err) => {
+// Agents are compared by identity (NEW_AGENTS), so the array is copied, not its entries.
+const cloneWorld = (world) => ({
+  ...structuredClone({ ...world, agents: [] }),
+  agents: [...world.agents],
+})
+// World and journal as one comparable string.
+const worldSnapshot = (world) =>
+  JSON.stringify({ ...world, dockerVolumes: [...world.dockerVolumes].sort() })
+
+// Throws anything but the injected Crash; returns whether the crash happened.
+const crashes = (run) =>
+  run.then(
+    () => false,
+    (err) => {
       if (!(err instanceof Crash)) {
         throw err
       }
-    })
-    return world
+      return true
+    }
+  )
+
+// #1472: one first fault (`firstFault`, fake-executor options for deploy), then `recover`
+// interrupted after each of ITS journal writes and before/after each of its operations, then
+// `recover` again (must end at the release the journal committed to), then a third `recover`
+// that must exit 0 and change nothing. The fake is deterministic, so a crashed or interrupted
+// world identical to one already swept (same expected release) is run once: for example a crash
+// before op k leaves the same world as a crash after the journal write that announced op k.
+async function recoverSweep(label, firstFault, results, seen) {
+  const crashed = createWorld()
+  if (!(await crashes(deploy(ctxFor(crashed, firstFault))))) {
+    results.push({ name: `${label}: first fault`, errors: ['the crash was not injected'] })
+    return
   }
-  const probeWorld = await crashed()
-  const probeCtx = ctxFor(probeWorld, {})
-  await recover(probeCtx)
-  for (let w = 0; w < probeCtx.exec.writes(); w += 1) {
-    const world = await crashed()
-    await recover(ctxFor(world, { crashWrite: w })).catch((err) => {
-      if (!(err instanceof Crash)) {
-        throw err
-      }
-    })
+  const rev = committedPhase(crashed) ? 'next' : 'prev'
+  const firstKey = `first ${rev} ${worldSnapshot(crashed)}`
+  if (seen.has(firstKey)) {
+    return
+  }
+  seen.add(firstKey)
+  const probe = ctxFor(cloneWorld(crashed), {})
+  await recover(probe)
+  const interruptions = []
+  for (let w = 0; w < probe.exec.writes(); w += 1) {
+    interruptions.push([`after its journal write ${w}`, { crashWrite: w }])
+  }
+  for (let k = 0; k < probe.exec.calls(); k += 1) {
+    for (const when of ['before', 'after']) {
+      interruptions.push([`${when} its op ${k}`, { crash: { at: k, when } }])
+    }
+  }
+  for (const [where, opts] of interruptions) {
+    const world = cloneWorld(crashed)
+    const errors = (await crashes(recover(ctxFor(world, opts))))
+      ? []
+      : ['recover was not interrupted']
+    const key = `interrupted ${rev} ${worldSnapshot(world)}`
+    if (errors.length === 0 && seen.has(key)) {
+      continue
+    }
+    seen.add(key)
     const code = await recover(ctxFor(world, {}))
-    const errors = outcomeErrors(world, rev)
+    errors.push(...outcomeErrors(world, rev))
     if (code !== EXIT.OK) {
       errors.push(`exit ${code}, expected 0`)
     }
-    sweepResults.push({
-      name: `${label}: recover interrupted after its write ${w}, then recover`,
-      errors,
-    })
+    const settled = worldSnapshot(world)
+    const again = await recover(ctxFor(world, {}))
+    if (again !== EXIT.OK || worldSnapshot(world) !== settled) {
+      errors.push(`a third recover exited ${again} or changed the world or journal`)
+    }
+    results.push({ name: `${label}; recover interrupted ${where}; recover; recover`, errors })
   }
 }
-let sweepResults = []
 
 const committedPhase = (world) =>
   ['verified', 'done'].includes(JSON.parse(world.stateJson).attempt?.phase)
@@ -610,7 +649,6 @@ const SEEN_OPS = new Set()
 export const VOLUME_OPS_ALLOWED = ['archive_volume', 'restore_volume']
 
 export async function faultMatrix() {
-  sweepResults = []
   SEEN_OPS.clear()
   const probe = createWorld()
   const probeCtx = ctxFor(probe, {})
@@ -733,14 +771,24 @@ export async function faultMatrix() {
         rev
       )
     }
-    await recoverSweep(
-      `${regime} (snapshot incomplete)`,
-      { crash: { at: 12, when: 'before' } },
-      'prev'
-    )
   }
-  // Round 4: interrupted recovery of a COMPLETE snapshot (full rollback) and of a COMMITTED attempt.
-  await recoverSweep('complete snapshot', { crash: { at: 27, when: 'before' } }, 'prev')
+  // #1472: every single crash of the deploy, then one interrupted recover (replaces the hand-picked
+  // seeds of round 3 and 4: incomplete snapshot, complete snapshot, committed attempt).
+  const sweepResults = []
+  const seen = new Set()
+  for (let k = 0; k < total; k += 1) {
+    for (const when of ['before', 'after']) {
+      await recoverSweep(`crash ${when} op ${k}`, { crash: { at: k, when } }, sweepResults, seen)
+    }
+  }
+  for (let w = 0; w < totalWrites; w += 1) {
+    await recoverSweep(`crash after journal write ${w}`, { crashWrite: w }, sweepResults, seen)
+  }
+  const distinct = [...seen].filter((key) => key.startsWith('first ')).length
+  sweepResults.push({
+    name: `recovery sweep: ${2 * total + totalWrites} first faults, ${distinct} distinct crashed worlds, ${sweepResults.length} distinct interrupted recoveries`,
+    errors: [],
+  })
   const phases = []
   const phaseProbe = createWorld()
   const phaseCtx = ctxFor(phaseProbe, {})
@@ -751,7 +799,6 @@ export async function faultMatrix() {
   }
   await deploy(phaseCtx)
   const commitWrite = phases.indexOf('verified')
-  await recoverSweep('committed attempt', { crashWrite: commitWrite }, 'next')
 
   // Round 4, C1: the commit write fails. Rename done but not durable, re-read failing, or both:
   // the outcome is unknown, nothing is stopped; recover decides from the journal on disk.

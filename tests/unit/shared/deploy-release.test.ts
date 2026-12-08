@@ -1052,11 +1052,15 @@ describe('JetStream contract', () => {
 })
 
 describe('state machine end to end (fake executor)', () => {
+  // #1472: includes one interrupted recover for every first fault (about 1,000 runs, ~10 s).
   it('every injected failure and crash (op or journal write) ends consistent, nothing lost', async () => {
     const results = await faultMatrix()
     expect(results.length).toBeGreaterThan(200)
+    expect(results.filter((r) => r.name.includes('; recover interrupted')).length).toBeGreaterThan(
+      500
+    )
     expect(results.filter((r) => r.errors.length > 0)).toEqual([])
-  })
+  }, 120_000)
 
   it('rehearsal D: snapshot unavailable during rollback -> recovery_required, deploy refuses, recover after repair', async () => {
     const world = createWorld()
