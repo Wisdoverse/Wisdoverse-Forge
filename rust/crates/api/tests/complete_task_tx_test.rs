@@ -22,7 +22,7 @@
 use agentforge_api::repositories::orchestration::{OrchestrationTaskRepository, ParticipantRepository};
 use agentforge_api::services::orchestration::OrchestrationService;
 use agentforge_api::test_support::tenant_scope_for_ids;
-use agentforge_core::TenantScope;
+use agentforge_core::{ErrorKind, TenantScope};
 use agentforge_jobs::DependencyReconcileWorker;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -282,6 +282,9 @@ async fn assert_dependency_release(pool: &PgPool, concurrent: bool) {
     assert_eq!(task_status(pool, canceled_id).await, "canceled");
 }
 
+/// Verification-blocked work is the one state both cancel and completion may
+/// leave. Each side reads the other's committed row version, so only the
+/// status guard can refuse the second write.
 #[sqlx::test(migrations = "../db/migrations")]
 async fn completion_and_cancel_are_mutually_terminal(pool: PgPool) {
     let (org_id, user_id, agent_id) = seed_org_with_agent(&pool).await;
@@ -290,8 +293,8 @@ async fn completion_and_cancel_are_mutually_terminal(pool: PgPool) {
     for id in [canceled_id, completed_id] {
         sqlx::query(
             r#"INSERT INTO orchestration_tasks
-                   (id, organization_id, title, status, created_by, assigned_agent_id, started_at)
-               VALUES ($1, $2, 'terminal race', 'working', $3, $4, NOW())"#,
+                   (id, organization_id, title, status, blocked_reason, created_by, assigned_agent_id, started_at)
+               VALUES ($1, $2, 'terminal race', 'blocked', 'waiting_verification', $3, $4, NOW())"#,
         )
         .bind(id)
         .bind(org_id)
@@ -299,24 +302,27 @@ async fn completion_and_cancel_are_mutually_terminal(pool: PgPool) {
         .bind(agent_id)
         .execute(&pool)
         .await
-        .expect("seed working task");
+        .expect("seed verification-blocked task");
     }
     let scope = scope_for(org_id, user_id);
     let repo = OrchestrationTaskRepository::new(pool.clone());
 
-    repo.cancel(&scope, canceled_id).await.expect("cancel working task");
-    let mut tx = pool.begin().await.expect("begin stale completion");
+    let canceled = repo.cancel(&scope, canceled_id).await.expect("cancel verification-blocked task");
+    let mut tx = pool.begin().await.expect("begin late completion");
     let completion = OrchestrationTaskRepository::set_result_in_tx(
         &mut tx,
         &scope,
         canceled_id,
-        0,
+        canceled.row_version,
         "completed",
-        serde_json::json!({ "stale": true }),
+        serde_json::json!({ "late": true }),
     )
     .await;
-    tx.rollback().await.expect("rollback stale completion");
-    assert!(completion.is_err(), "completion must not overwrite a committed cancel");
+    tx.rollback().await.expect("rollback late completion");
+    assert!(
+        matches!(completion.map_err(|err| err.kind), Err(ErrorKind::Conflict(_))),
+        "completion must not overwrite a committed cancel"
+    );
 
     let mut tx = pool.begin().await.expect("begin completion");
     OrchestrationTaskRepository::set_result_in_tx(
@@ -328,12 +334,58 @@ async fn completion_and_cancel_are_mutually_terminal(pool: PgPool) {
         serde_json::json!({ "ok": true }),
     )
     .await
-    .expect("complete working task");
+    .expect("complete verification-blocked task");
     tx.commit().await.expect("commit completion");
-    assert!(repo.cancel(&scope, completed_id).await.is_err(), "cancel must not overwrite completion");
+    let cancel = repo.cancel(&scope, completed_id).await;
+    assert!(
+        matches!(cancel.map_err(|err| err.kind), Err(ErrorKind::Conflict(_))),
+        "cancel must not overwrite completion"
+    );
 
     assert_eq!(task_status(&pool, canceled_id).await, "canceled");
     assert_eq!(task_status(&pool, completed_id).await, "completed");
+}
+
+/// The cancel write admits only statuses the move table lets reach canceled.
+/// Each case uses the row's current version, so only the status guard can refuse.
+#[sqlx::test(migrations = "../db/migrations")]
+async fn cancel_refuses_working_and_failed_tasks_without_changing_them(pool: PgPool) {
+    let (org_id, user_id, agent_id) = seed_org_with_agent(&pool).await;
+    let scope = scope_for(org_id, user_id);
+    let repo = OrchestrationTaskRepository::new(pool.clone());
+    for (status, last_assignment_id) in [("working", Some(Uuid::now_v7())), ("working", None), ("failed", None)] {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO orchestration_tasks
+                   (id, organization_id, title, status, created_by, assigned_agent_id, last_assignment_id, started_at)
+               VALUES ($1, $2, 'not cancelable', $3, $4, $5, $6, NOW())"#,
+        )
+        .bind(id)
+        .bind(org_id)
+        .bind(status)
+        .bind(user_id)
+        .bind(agent_id)
+        .bind(last_assignment_id)
+        .execute(&pool)
+        .await
+        .expect("seed task");
+        let before = repo.find_by_id(&scope, id).await.expect("read task");
+
+        let mut tx = pool.begin().await.expect("begin cancel");
+        let result = OrchestrationTaskRepository::cancel_in_tx(&mut tx, &scope, id, before.row_version).await;
+        tx.commit().await.expect("commit refused cancel");
+
+        assert!(
+            matches!(result.map_err(|err| err.kind), Err(ErrorKind::Conflict(_))),
+            "{status} with delivery {last_assignment_id:?} must be a cancel conflict"
+        );
+        let after = repo.find_by_id(&scope, id).await.expect("reread task");
+        assert_eq!(
+            (after.status.as_str(), after.row_version, after.canceled_at),
+            (status, before.row_version, None),
+            "a refused cancel changes nothing"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

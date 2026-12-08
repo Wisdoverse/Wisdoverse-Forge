@@ -121,8 +121,7 @@ pub(crate) const CANCEL_TASK_SQL: &str = r#"UPDATE orchestration_tasks
                WHERE id = $1
                  AND organization_id = $2
                  AND row_version = $3
-                 AND status NOT IN ('completed', 'failed')
-                 AND (status <> 'working' OR last_assignment_id IS NULL)
+                 AND status IN ('backlog', 'queued', 'blocked', 'canceled')
                RETURNING *"#;
 
 pub(crate) const INVALIDATE_ACTIVE_WORK_FOR_QUARANTINE_SQL: &str = r#"

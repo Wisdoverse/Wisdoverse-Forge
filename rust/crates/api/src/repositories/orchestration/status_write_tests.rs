@@ -14,6 +14,17 @@ fn admitted_statuses(sql: &str) -> &str {
 }
 
 #[test]
+fn cancel_sql_admits_exactly_the_table_moves() {
+    for status in TaskStatus::ALL {
+        assert_eq!(
+            admitted_statuses(CANCEL_TASK_SQL).contains(&format!("'{status}'")),
+            status.can_move_to(TaskStatus::Canceled),
+            "cancel from {status}"
+        );
+    }
+}
+
+#[test]
 fn assign_sql_admits_exactly_the_table_moves() {
     for status in TaskStatus::ALL {
         assert_eq!(
