@@ -2,6 +2,8 @@ use regex::Regex;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
 
 // ── DDD-4: the structural guards match a CLASS of boundary leak, not an
 // enumerated allowlist of known type names. These unit checks pin that
@@ -889,18 +891,19 @@ fn from_impl_input_type(line: &str) -> Option<&str> {
 
 // ── #1322: task and participant statuses use the shared types ────────────────
 // `agentforge_core::{TaskStatus, ParticipantStatus}` own the status vocabularies.
-// In production Rust under `src/`, a string literal whose whole content is a
-// task or participant status word is rejected wherever it appears: comparison,
-// `matches!`, `.contains(&...)`, function argument, map key or constant. SQL text
-// writes statuses in single quotes (`status = 'queued'`), so it never matches.
+// The guard parses every file of the crate's module tree with `syn` and visits
+// every string literal in production code, including literals inside macro
+// invocations and attribute arguments. A literal whose value is exactly a task
+// or participant status word is a violation. SQL text and messages are longer
+// strings, so they never match. Byte strings are checked the same way.
 
 const TASK_STATUS_LITERALS: [&str; 7] = ["backlog", "queued", "working", "blocked", "completed", "failed", "canceled"];
 const PARTICIPANT_STATUS_LITERALS: [&str; 3] = ["available", "busy", "offline"];
 
 /// Sites where the same word belongs to another vocabulary. Each entry exempts
-/// exactly one line: path relative to `src/`, the exact trimmed line, and which
-/// occurrence of that line text in the file (1-based). A stale or duplicate
-/// entry fails the check.
+/// exactly one source line: path relative to `src/`, the exact trimmed line,
+/// and which occurrence of that line text in the file (1-based). A stale or
+/// duplicate entry fails the check.
 const OTHER_STATUS_VOCABULARIES: &[(&str, &str, usize, &str)] = &[
     (
         "services/llm_provider.rs",
@@ -1031,102 +1034,402 @@ const OTHER_STATUS_VOCABULARIES: &[(&str, &str, usize, &str)] = &[
     ("domain/self_fix.rs", r#"_ => "failed","#, 1, "self-fix merge metric outcome"),
 ];
 
-static STATUS_LITERAL: LazyLock<Regex> = LazyLock::new(|| {
-    let words = TASK_STATUS_LITERALS.iter().chain(&PARTICIPANT_STATUS_LITERALS).copied().collect::<Vec<_>>().join("|");
-    Regex::new(&format!(r#""(?:{words})""#)).expect("status-literal regex")
-});
-
-/// Production lines (1-based number, line) that contain a status-word string literal.
-fn status_literal_lines(source: &str) -> Vec<(usize, &str)> {
-    production_lines(source)
-        .into_iter()
-        .filter(|(_, line)| !line.trim_start().starts_with("//") && STATUS_LITERAL.is_match(line))
-        .collect()
+/// One source line that holds at least one status-word literal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StatusLiteralSite {
+    path: String,
+    line: usize,
+    text: String,
 }
 
-/// Splits one file's status-literal lines into violations and the indexes of
-/// the exceptions they used. An exception covers one occurrence of one line.
-fn unexempted_status_literals<'a>(
-    rel: &str,
-    source: &'a str,
+#[derive(Debug, Default)]
+struct StatusLiteralScan {
+    sites: Vec<StatusLiteralSite>,
+    /// Files or constructs the guard cannot check; each one fails the test.
+    unsupported: Vec<String>,
+}
+
+fn is_status_word(value: &[u8]) -> bool {
+    TASK_STATUS_LITERALS.iter().chain(&PARTICIPANT_STATUS_LITERALS).any(|word| word.as_bytes() == value)
+}
+
+/// Whether a `#[cfg(...)]` predicate holds only in test builds. `feature = "test-support"`
+/// counts as test-only because production builds do not enable it. Any other
+/// predicate is treated as production code and scanned, which is the safe side.
+fn cfg_implies_test(meta: &syn::Meta) -> bool {
+    match meta {
+        syn::Meta::Path(path) => path.is_ident("test"),
+        syn::Meta::NameValue(pair) => {
+            pair.path.is_ident("feature")
+                && matches!(&pair.value, syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(value), .. }) if value.value() == "test-support")
+        }
+        syn::Meta::List(list) => {
+            let Ok(args) =
+                list.parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+            else {
+                return false;
+            };
+            if list.path.is_ident("all") {
+                args.iter().any(cfg_implies_test)
+            } else if list.path.is_ident("any") {
+                !args.is_empty() && args.iter().all(cfg_implies_test)
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn is_test_only(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg") && attr.parse_args::<syn::Meta>().is_ok_and(|meta| cfg_implies_test(&meta))
+    })
+}
+
+fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
+    match item {
+        syn::Item::Const(item) => &item.attrs,
+        syn::Item::Enum(item) => &item.attrs,
+        syn::Item::ExternCrate(item) => &item.attrs,
+        syn::Item::Fn(item) => &item.attrs,
+        syn::Item::ForeignMod(item) => &item.attrs,
+        syn::Item::Impl(item) => &item.attrs,
+        syn::Item::Macro(item) => &item.attrs,
+        syn::Item::Mod(item) => &item.attrs,
+        syn::Item::Static(item) => &item.attrs,
+        syn::Item::Struct(item) => &item.attrs,
+        syn::Item::Trait(item) => &item.attrs,
+        syn::Item::TraitAlias(item) => &item.attrs,
+        syn::Item::Type(item) => &item.attrs,
+        syn::Item::Union(item) => &item.attrs,
+        syn::Item::Use(item) => &item.attrs,
+        _ => &[],
+    }
+}
+
+/// An external `mod name;` declaration found in a file.
+struct ModDecl {
+    /// Inline module names between the file and the declaration, then the declared name.
+    segments: Vec<String>,
+    test_only: bool,
+}
+
+struct StatusLiteralVisitor<'a> {
+    label: &'a str,
+    lines: Vec<usize>,
+    inline_mods: Vec<String>,
+    decls: Vec<ModDecl>,
+    unsupported: Vec<String>,
+}
+
+impl StatusLiteralVisitor<'_> {
+    fn record(&mut self, value: &[u8], span: proc_macro2::Span) {
+        if is_status_word(value) {
+            self.lines.push(span.start().line);
+        }
+    }
+
+    /// Macro bodies and attribute arguments are token streams that `syn` does not parse; walk their literals.
+    fn record_tokens(&mut self, tokens: &proc_macro2::TokenStream) {
+        for tree in tokens.clone() {
+            match tree {
+                proc_macro2::TokenTree::Group(group) => self.record_tokens(&group.stream()),
+                proc_macro2::TokenTree::Literal(literal) => {
+                    let span = literal.span();
+                    match syn::Lit::new(literal) {
+                        syn::Lit::Str(value) => self.record(value.value().as_bytes(), span),
+                        syn::Lit::ByteStr(value) => self.record(&value.value(), span),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for StatusLiteralVisitor<'_> {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        let test_only = is_test_only(item_attrs(item));
+        if let syn::Item::Mod(module) = item {
+            if module.content.is_none() {
+                if module.attrs.iter().any(|attr| attr.path().is_ident("path")) {
+                    self.unsupported
+                        .push(format!("{}: `mod {}` uses #[path]; extend the guard", self.label, module.ident));
+                }
+                let mut segments = self.inline_mods.clone();
+                segments.push(module.ident.to_string());
+                self.decls.push(ModDecl { segments, test_only });
+                return;
+            }
+            if !test_only {
+                self.inline_mods.push(module.ident.to_string());
+                visit::visit_item(self, item);
+                self.inline_mods.pop();
+            }
+            return;
+        }
+        if !test_only {
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
+        let attrs = match item {
+            syn::ImplItem::Const(item) => &item.attrs,
+            syn::ImplItem::Fn(item) => &item.attrs,
+            syn::ImplItem::Type(item) => &item.attrs,
+            syn::ImplItem::Macro(item) => &item.attrs,
+            _ => return visit::visit_impl_item(self, item),
+        };
+        if !is_test_only(attrs) {
+            visit::visit_impl_item(self, item);
+        }
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast syn::TraitItem) {
+        let attrs = match item {
+            syn::TraitItem::Const(item) => &item.attrs,
+            syn::TraitItem::Fn(item) => &item.attrs,
+            syn::TraitItem::Type(item) => &item.attrs,
+            syn::TraitItem::Macro(item) => &item.attrs,
+            _ => return visit::visit_trait_item(self, item),
+        };
+        if !is_test_only(attrs) {
+            visit::visit_trait_item(self, item);
+        }
+    }
+
+    fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
+        let attrs: &[syn::Attribute] = match stmt {
+            syn::Stmt::Local(local) => &local.attrs,
+            syn::Stmt::Macro(mac) => &mac.attrs,
+            syn::Stmt::Expr(syn::Expr::If(expr), _) => &expr.attrs,
+            syn::Stmt::Expr(syn::Expr::Match(expr), _) => &expr.attrs,
+            syn::Stmt::Expr(syn::Expr::Block(expr), _) => &expr.attrs,
+            syn::Stmt::Expr(syn::Expr::Call(expr), _) => &expr.attrs,
+            syn::Stmt::Expr(syn::Expr::MethodCall(expr), _) => &expr.attrs,
+            syn::Stmt::Expr(syn::Expr::Macro(expr), _) => &expr.attrs,
+            _ => &[],
+        };
+        if !is_test_only(attrs) {
+            visit::visit_stmt(self, stmt);
+        }
+    }
+
+    /// A test-only `cfg` that reaches this point sits on a construct the guard does not skip.
+    fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
+        if is_test_only(std::slice::from_ref(attr)) {
+            let line = attr.span().start().line;
+            self.unsupported.push(format!("{}:{line}: test-only cfg on a construct the guard cannot skip", self.label));
+        }
+        visit::visit_attribute(self, attr);
+    }
+
+    fn visit_meta_list(&mut self, list: &'ast syn::MetaList) {
+        self.record_tokens(&list.tokens);
+        visit::visit_meta_list(self, list);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.record_tokens(&mac.tokens);
+        visit::visit_macro(self, mac);
+    }
+
+    fn visit_lit_str(&mut self, lit: &'ast syn::LitStr) {
+        self.record(lit.value().as_bytes(), lit.span());
+    }
+
+    fn visit_lit_byte_str(&mut self, lit: &'ast syn::LitByteStr) {
+        self.record(&lit.value(), lit.span());
+    }
+}
+
+/// Parses one file. Returns its external module declarations; records its status-literal lines.
+fn scan_status_literals(label: &str, source: &str, scan: &mut StatusLiteralScan) -> Vec<ModDecl> {
+    let file = match syn::parse_file(source) {
+        Ok(file) => file,
+        Err(error) => {
+            scan.unsupported.push(format!("{label}: does not parse ({error}); the guard cannot check it"));
+            return Vec::new();
+        }
+    };
+    let mut visitor = StatusLiteralVisitor {
+        label,
+        lines: Vec::new(),
+        inline_mods: Vec::new(),
+        decls: Vec::new(),
+        unsupported: Vec::new(),
+    };
+    visitor.visit_file(&file);
+    visitor.lines.sort_unstable();
+    visitor.lines.dedup();
+    let source_lines: Vec<&str> = source.lines().collect();
+    for line in visitor.lines {
+        let text = source_lines.get(line - 1).map_or("", |text| text.trim()).to_string();
+        scan.sites.push(StatusLiteralSite { path: label.to_string(), line, text });
+    }
+    scan.unsupported.extend(visitor.unsupported);
+    visitor.decls
+}
+
+/// Walks the module tree from `lib.rs`. Files declared under a test-only `cfg`
+/// are skipped with everything below them; any other file that the tree does
+/// not reach fails the check.
+fn scan_crate_status_literals(src: &Path) -> StatusLiteralScan {
+    let mut scan = StatusLiteralScan::default();
+    let rel =
+        |path: &Path| path.strip_prefix(src).unwrap_or(path).to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+    let mut reached = std::collections::BTreeSet::new();
+    let mut test_roots: Vec<PathBuf> = Vec::new();
+    let mut pending = vec![src.join("lib.rs")];
+    while let Some(file) = pending.pop() {
+        let source = fs::read_to_string(&file).expect("read api source");
+        reached.insert(file.clone());
+        let decls = scan_status_literals(&rel(&file), &source, &mut scan);
+        let is_mod_root = file.file_name().is_some_and(|name| name == "lib.rs" || name == "mod.rs");
+        let base = if is_mod_root { file.parent().expect("parent").to_path_buf() } else { file.with_extension("") };
+        for decl in decls {
+            let stem = decl.segments.iter().fold(base.clone(), |dir, segment| dir.join(segment));
+            if decl.test_only {
+                test_roots.push(stem);
+                continue;
+            }
+            let (flat, nested) = (stem.with_extension("rs"), stem.join("mod.rs"));
+            match (flat.is_file(), nested.is_file()) {
+                (true, false) => pending.push(flat),
+                (false, true) => pending.push(nested),
+                _ => scan.unsupported.push(format!("{}: cannot resolve module file for `{}`", rel(&file), rel(&stem))),
+            }
+        }
+    }
+    let mut all = Vec::new();
+    collect_all_rust_files(src, &mut all);
+    for file in all {
+        let under_test_root = test_roots.iter().any(|root| file == root.with_extension("rs") || file.starts_with(root));
+        if !reached.contains(&file) && !under_test_root {
+            scan.unsupported.push(format!("{}: not reachable from lib.rs; the guard cannot classify it", rel(&file)));
+        }
+    }
+    scan.sites.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    scan
+}
+
+fn collect_all_rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("read api source dir") {
+        let path = entry.expect("read api source entry").path();
+        if path.is_dir() {
+            collect_all_rust_files(&path, files);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            files.push(path);
+        }
+    }
+}
+
+/// Sites that no exception covers, and how many sites each exception covered.
+fn unexempted_status_sites(
+    sites: &[StatusLiteralSite],
     exceptions: &[(&str, &str, usize, &str)],
-) -> (Vec<(usize, &'a str)>, Vec<usize>) {
-    let mut seen = std::collections::HashMap::<&str, usize>::new();
-    let (mut violations, mut used) = (Vec::new(), Vec::new());
-    for (line_no, line) in status_literal_lines(source) {
-        let text = line.trim();
-        let occurrence = seen.entry(text).and_modify(|count| *count += 1).or_insert(1);
-        match exceptions.iter().position(|(path, line, nth, _)| *path == rel && *line == text && nth == occurrence) {
-            Some(index) => used.push(index),
-            None => violations.push((line_no, text)),
+) -> (Vec<StatusLiteralSite>, Vec<usize>) {
+    let mut seen = std::collections::HashMap::<(&str, &str), usize>::new();
+    let mut used = vec![0usize; exceptions.len()];
+    let mut violations = Vec::new();
+    for site in sites {
+        let occurrence =
+            *seen.entry((site.path.as_str(), site.text.as_str())).and_modify(|count| *count += 1).or_insert(1);
+        match exceptions
+            .iter()
+            .position(|(path, text, nth, _)| *path == site.path && *text == site.text && *nth == occurrence)
+        {
+            Some(index) => used[index] += 1,
+            None => violations.push(site.clone()),
         }
     }
     (violations, used)
 }
 
-/// `#[cfg(test)] mod tests;` and `mod *_tests;` files hold unit tests only.
-fn is_test_module_file(path: &Path) -> bool {
-    path.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| stem == "tests" || stem.ends_with("_tests"))
+fn fixture_lines(source: &str) -> (Vec<usize>, Vec<String>) {
+    let mut scan = StatusLiteralScan::default();
+    scan_status_literals("fixture.rs", source, &mut scan);
+    (scan.sites.iter().map(|site| site.line).collect(), scan.unsupported)
 }
 
 #[test]
-fn status_literal_rule_rejects_every_position_but_not_sql_or_enums() {
-    let fixture = r##"
-fn rejected_comparison(status: &str) -> bool { status == "working" }
-fn rejected_split_matches(status: &str) -> bool {
+fn status_literal_scan_finds_literals_in_every_production_position() {
+    let fixture = r###"
+#[cfg(test)]
+mod tests {
+    const OPEN: &str = "{ { {";
+    fn helper() -> &'static str { "working" }
+}
+fn after_test_module(status: &str) -> bool { status == "working" }
+fn split_matches(status: &str) -> bool {
     matches!(
         status,
         "completed"
     )
 }
-fn rejected_contains(statuses: &[&str]) -> bool { statuses.contains(&"queued") }
-fn rejected_argument(repo: &Repo) { repo.set_status("failed") }
-const REJECTED_CONSTANT: &str = "busy";
-fn rejected_key(map: &mut Map) { map.insert("backlog".into(), 1); }
-const ALLOWED_SQL: &str = "UPDATE orchestration_tasks SET status = 'canceled' WHERE status = 'queued'";
-const ALLOWED_RAW_SQL: &str = r#"
+fn in_format(id: u32) -> String { format!("{}-{}", id, "failed") }
+fn in_tracing() { tracing::info!(state = "blocked", "moved"); }
+fn in_contains(statuses: &[&str]) -> bool { statuses.contains(&"queued") }
+const CONSTANT: &str = "busy";
+fn raw() -> &'static str { r#"offline"# }
+fn bytes() -> &'static [u8] { b"backlog" }
+const SQL: &str = "UPDATE orchestration_tasks SET status = 'canceled' WHERE status = 'queued'";
+const RAW_SQL: &str = r#"
     UPDATE participants SET status = 'offline' WHERE status = 'available'
 "#;
-fn allowed_enum(status: TaskStatus) -> bool { matches!(status, TaskStatus::Working | TaskStatus::Queued) }
-fn allowed_longer_word() -> &'static str { "workingset" }
+fn longer_word() -> &'static str { "workingset" }
+fn enum_match(status: TaskStatus) -> bool { matches!(status, TaskStatus::Working | TaskStatus::Queued) }
 // A comment may say "working".
 #[cfg(test)]
-mod tests {
-    fn allowed_in_tests(status: &str) -> bool { status == "busy" }
+fn test_only_fn() -> &'static str { "canceled" }
+#[cfg(any(test, feature = "test-support"))]
+const TEST_SUPPORT: &str = "available";
+#[cfg(not(test))]
+const PRODUCTION_ONLY: &str = "available";
+fn test_only_statements(flag: bool) {
+    #[cfg(test)]
+    if flag { let _ = "queued"; }
+    #[cfg(test)]
+    unreachable!("working");
+    #[cfg(test)]
+    let _skipped = "busy";
 }
-"##;
-    let lines: Vec<usize> = status_literal_lines(fixture).into_iter().map(|(line, _)| line).collect();
-    assert_eq!(lines, vec![2, 6, 9, 10, 11, 12]);
+"###;
+    let (lines, unsupported) = fixture_lines(fixture);
+    assert!(unsupported.is_empty(), "{unsupported:?}");
+    assert_eq!(lines, vec![7, 11, 14, 15, 16, 17, 18, 19, 32]);
+}
+
+#[test]
+fn status_literal_scan_fails_loudly_on_what_it_cannot_check() {
+    let (_, unsupported) = fixture_lines("fn broken( { \"working\"");
+    assert_eq!(unsupported.len(), 1, "an unparseable file must fail: {unsupported:?}");
+    let (_, unsupported) = fixture_lines("struct S { #[cfg(test)] field: u8 }");
+    assert_eq!(unsupported.len(), 1, "a test-only cfg the guard cannot skip must fail: {unsupported:?}");
 }
 
 #[test]
 fn status_literal_exception_covers_exactly_one_line() {
-    let source = "fn a() { f(\"failed\") }\nfn b() { f(\"failed\") }\n";
-    let exceptions = [("x.rs", "fn a() { f(\"failed\") }", 1, "test"), ("x.rs", "fn b() { f(\"failed\") }", 2, "test")];
-    let (violations, used) = unexempted_status_literals("x.rs", source, &exceptions);
-    // The first entry covers line 1. The second names occurrence 2, which does not exist: line 2 stays a violation.
-    assert_eq!(violations, vec![(2, "fn b() { f(\"failed\") }")]);
-    assert_eq!(used, vec![0]);
+    let site = |line| StatusLiteralSite { path: "x.rs".into(), line, text: "f(\"failed\")".into() };
+    let sites = [site(1), site(2)];
+    let (violations, used) = unexempted_status_sites(&sites, &[("x.rs", "f(\"failed\")", 1, "test")]);
+    assert_eq!(violations, vec![site(2)]);
+    assert_eq!(used, vec![1]);
 }
 
 #[test]
 fn production_code_has_no_status_word_literals() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut violations = Vec::new();
-    let mut used = vec![0usize; OTHER_STATUS_VOCABULARIES.len()];
+    let scan = scan_crate_status_literals(&src);
+    assert!(scan.unsupported.is_empty(), "the status-literal guard cannot check:\n{}", scan.unsupported.join("\n"));
+    // An empty scan proves nothing: the exceptions must be found.
+    assert!(scan.sites.len() >= OTHER_STATUS_VOCABULARIES.len(), "the scan found too few literals");
 
-    for file in rust_files_recursive(&src) {
-        if is_test_module_file(&file) {
-            continue;
-        }
-        let rel = file.strip_prefix(&src).unwrap_or(&file).to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
-        let source = fs::read_to_string(&file).expect("read api source");
-        let (file_violations, file_used) = unexempted_status_literals(&rel, &source, OTHER_STATUS_VOCABULARIES);
-        violations.extend(file_violations.into_iter().map(|(line_no, text)| format!("src/{rel}:{line_no}: {text}")));
-        for index in file_used {
-            used[index] += 1;
-        }
-    }
+    let (sites, used) = unexempted_status_sites(&scan.sites, OTHER_STATUS_VOCABULARIES);
+    let mut violations: Vec<String> =
+        sites.iter().map(|site| format!("src/{}:{}: {}", site.path, site.line, site.text)).collect();
     for (index, (path, line, nth, _)) in OTHER_STATUS_VOCABULARIES.iter().enumerate() {
         if used[index] != 1 {
             violations.push(format!(
@@ -1135,21 +1438,12 @@ fn production_code_has_no_status_word_literals() {
             ));
         }
     }
-    for (index, entry) in OTHER_STATUS_VOCABULARIES.iter().enumerate() {
-        if OTHER_STATUS_VOCABULARIES[..index]
-            .iter()
-            .any(|earlier| (earlier.0, earlier.1, earlier.2) == (entry.0, entry.1, entry.2))
-        {
-            violations
-                .push(format!("OTHER_STATUS_VOCABULARIES entry {index} duplicates an earlier entry: src/{}", entry.0));
-        }
-    }
 
     assert!(
         violations.is_empty(),
         "{} status-word string literal(s) or exception problem(s) in production code.\n\
-         Rejected: a string literal whose whole content is one of {TASK_STATUS_LITERALS:?} or \
-         {PARTICIPANT_STATUS_LITERALS:?}, in any position (comparison, matches!, .contains, argument, map key, constant).\n\
+         Rejected: a string or byte-string literal whose value is exactly one of {TASK_STATUS_LITERALS:?} or \
+         {PARTICIPANT_STATUS_LITERALS:?}, anywhere in parsed production code, including macro and attribute arguments.\n\
          Use `TaskStatus::X` / `ParticipantStatus::X` (`.as_str()` for SQL binds and wire keys); read stored rows with \
          `stored_task_status` / `stored_participant_status` in src/domain/orchestration.rs.\n\
          A word from another vocabulary goes in OTHER_STATUS_VOCABULARIES with its exact line and occurrence.\n{}",
