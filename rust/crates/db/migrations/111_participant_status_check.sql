@@ -2,10 +2,12 @@
 -- (rust/crates/core/src/types.rs) (#1409).
 --
 -- Exactly one table per migration (110 tasks, 111 participants, 112 job_queue):
--- sqlx runs each file in its own transaction, and this migration takes exactly
--- one table lock and writes no rows (so no trigger fires), so it never waits
--- for a lock while holding another table's lock and cannot deadlock with live
--- writers that touch several of these tables during a rolling upgrade.
+-- sqlx runs each file in its own transaction, and this migration locks exactly
+-- one application table and writes no application rows (the DDL updates system
+-- catalogs and the migration runner records its ledger row), so no trigger
+-- fires and it never waits for another application table's lock while holding
+-- this one; it cannot deadlock with live writers that touch several of these
+-- tables during a rolling upgrade.
 --
 -- The table is locked before the pre-flight count, so no writer can add an
 -- unknown value between the count and the CHECK. Reads and writes on

@@ -7,9 +7,12 @@
 -- holding orchestration_tasks. One exception: the repair of an already-started
 -- legacy row (`started_at` not NULL) fires the existing first-start trigger
 -- (migration 106), which can insert into task_starts and read the task's
--- organization row for the foreign key. If that collides with a live writer,
--- PostgreSQL's deadlock detection aborts one side, and because the migration is
--- atomic, an aborted migration changes nothing and is retried on restart.
+-- organization row for the foreign key (the insert is ON CONFLICT DO NOTHING,
+-- so it records a first start only if none is recorded yet). Ordinary lock
+-- contention there simply waits, bounded by the 10 s lock timeout; only an
+-- actual deadlock is broken by PostgreSQL's deadlock detection aborting one
+-- side. Either way the migration is atomic: if it fails it changes nothing and
+-- is retried on restart.
 --
 -- The table is locked before the pre-flight count, so no writer can add an
 -- unknown or `pending` value between the count, the repair and the CHECK. Reads
