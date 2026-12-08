@@ -153,6 +153,12 @@ const initialState = {
 }
 
 let historyRequest = 0
+interface PendingClear {
+  promise: Promise<void>
+  ownsView: boolean
+  deleted: boolean
+}
+const pendingClears = new Map<string, PendingClear>()
 const TURN_REFRESH_DELAY_MS = 300
 let turnRefreshTimer: ReturnType<typeof setTimeout> | undefined
 let turnsInvalidated = false
@@ -176,6 +182,10 @@ export function invalidateChatTurns(agentId = useChatStore.getState().agentId) {
 function beginHistoryRequest(agentId: string, kind: 'events' | 'messages') {
   clearTurnRefresh()
   const request = ++historyRequest
+  const previous = useChatStore.getState()
+  if (previous.agentId !== agentId || previous.historyKind !== kind) {
+    releaseClearView(previous.agentId)
+  }
   useChatStore.setState((state) => ({
     ...(state.agentId === agentId ? {} : initialState),
     agentId,
@@ -187,7 +197,12 @@ function beginHistoryRequest(agentId: string, kind: 'events' | 'messages') {
   return () => request === historyRequest && useChatStore.getState().agentId === agentId
 }
 
-export const useChatStore = create<ChatState>((set) => ({
+function releaseClearView(agentId: string | null) {
+  const clear = agentId ? pendingClears.get(agentId) : undefined
+  if (clear) clear.ownsView = false
+}
+
+export const useChatStore = create<ChatState>((set, get) => ({
   ...initialState,
 
   fetchEvents: async (agentId: string) => {
@@ -211,18 +226,38 @@ export const useChatStore = create<ChatState>((set) => ({
 
   reset: () => {
     clearTurnRefresh()
+    releaseClearView(get().agentId)
     historyRequest++
     set(initialState)
   },
 
   loadMessages: async (agentId: string) => {
     const isCurrent = beginHistoryRequest(agentId, 'messages')
+    const pending = pendingClears.get(agentId)
+    if (pending) await pending.promise
+    if (!isCurrent()) return
+    const started = get()
     try {
       const api = getAgentApi()
       const result = await api.fetchMessages(agentId, { limit: 50 })
       if (!isCurrent()) return
+      const clear = pendingClears.get(agentId)
+      if (clear) await clear.promise
+      if (!isCurrent()) return
       if (result.ok && result.messages) {
-        set({ messages: result.messages, messagesLoading: false })
+        const current = get()
+        // A server snapshot cannot identify an optimistic prompt. Keep the
+        // local transcript if a send or stream overlapped this read.
+        const hasLiveMessages =
+          pending?.deleted &&
+          (started.streaming ||
+            current.streaming ||
+            current.messages !== started.messages ||
+            started.messages.length > 0)
+        set({
+          messages: hasLiveMessages ? current.messages : result.messages,
+          messagesLoading: false,
+        })
       } else {
         set({
           messagesLoading: false,
@@ -230,6 +265,9 @@ export const useChatStore = create<ChatState>((set) => ({
         })
       }
     } catch (err) {
+      if (!isCurrent()) return
+      const clear = pendingClears.get(agentId)
+      if (clear) await clear.promise
       if (!isCurrent()) return
       console.error('loadMessages failed:', err)
       set({
@@ -320,23 +358,62 @@ export const useChatStore = create<ChatState>((set) => ({
         : s.messages,
     })),
 
-  clearMessages: async (agentId: string) => {
-    try {
-      const api = getAgentApi()
-      const result = await api.deleteMessages(agentId)
-      if (result.ok) {
-        set({ messages: [] })
-      } else {
-        set({ error: chatErrorMessage('clear', extractApiError(result, 'Failed to clear chat')) })
-      }
-    } catch (err) {
-      console.error('clearMessages failed:', err)
-      set({ error: chatErrorMessage('clear', err) })
+  clearMessages: (agentId: string) => {
+    const existing = pendingClears.get(agentId)
+    if (existing) return existing.promise
+
+    const started = get()
+    const generation = historyRequest
+    const oldIds = new Set(started.messages.map(({ id }) => id))
+    const clear: PendingClear = {
+      ownsView: started.agentId === agentId && started.historyKind === 'messages',
+      deleted: false,
+      promise: Promise.resolve()
+        .then(async () => {
+          try {
+            const result = await getAgentApi().deleteMessages(agentId)
+            clear.deleted = result.ok
+            if (!clear.ownsView) return
+            if (!result.ok) {
+              set({
+                error: chatErrorMessage('clear', extractApiError(result, 'Failed to clear chat')),
+              })
+              return
+            }
+
+            const current = get()
+            const readWaitedForClear = generation !== historyRequest
+            if (!readWaitedForClear) historyRequest++
+            set({
+              messages: current.messages.filter(
+                ({ id }) =>
+                  !oldIds.has(id) ||
+                  id === started.streamingMessageId ||
+                  id === current.streamingMessageId
+              ),
+              messagesLoading: readWaitedForClear && current.messagesLoading,
+              error: current.error === started.error ? null : current.error,
+            })
+          } catch (err) {
+            if (!clear.ownsView) return
+            console.error('clearMessages failed:', err)
+            set({ error: chatErrorMessage('clear', err) })
+          }
+        })
+        .finally(() => pendingClears.delete(agentId)),
     }
+    pendingClears.set(agentId, clear)
+    return clear.promise
   },
 
-  resetMessages: () =>
-    set({ messages: [], streaming: false, streamingMessageId: null, messagesLoading: false }),
+  resetMessages: () => {
+    const current = get()
+    if (current.historyKind === 'messages') {
+      releaseClearView(current.agentId)
+      historyRequest++
+    }
+    set({ messages: [], streaming: false, streamingMessageId: null, messagesLoading: false })
+  },
 }))
 
 export function useChatTranscript(agentId: string) {

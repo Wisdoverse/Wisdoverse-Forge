@@ -25,10 +25,95 @@ afterEach(() => {
   tempRoots = []
 })
 
+function acceptsCopy(name: string, files: Record<string, string>) {
+  it(name, () => {
+    const cwd = fixture(files)
+    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
+  })
+}
+
+type ExpectedFinding = Partial<Record<'type' | 'location' | 'message' | 'sample', unknown>>
+
+type FlaggedCopyCase = { files: Record<string, string> } & (
+  { exact: ExpectedFinding[] } | { contains: ExpectedFinding[] }
+)
+
+function flagsCopy(name: string, { files, ...expected }: FlaggedCopyCase) {
+  it(name, () => {
+    const cwd = fixture(files)
+    const result = checkBeginnerUxCopy({ cwd })
+    expect(result.ok).toBe(false)
+    const exact = 'exact' in expected
+    const findings = (exact ? expected.exact : expected.contains).map((finding) =>
+      expect.objectContaining(finding)
+    )
+    expect(result.findings).toEqual(exact ? findings : expect.arrayContaining(findings))
+  })
+}
+
 describe('check-beginner-ux-copy.mjs', () => {
-  it('accepts an empty state when it gives a clear next action', () => {
+  it('preserves file traversal and the order of diagnostics within each file', () => {
+    const usage = 'src/app/features/billing/UsageMeter.tsx'
     const cwd = fixture({
-      'src/app/features/tasks/TaskEmptyState.tsx': `
+      'src/app/a.tsx': '<p>Unknown</p>\n<section role="alert">Error</section>',
+      'src/app/z.tsx': '<section role="alert">Failure</section>',
+      [usage]: "const label = 'audit record, Activity events'",
+    })
+    const { findings } = checkBeginnerUxCopy({ cwd })
+    const rootFiles = fs
+      .readdirSync(path.join(cwd, 'src/app'))
+      .filter((name) => name.endsWith('.tsx'))
+    expect(
+      findings
+        .map(({ location }) => location)
+        .filter((location) => /^src\/app\/[az]\.tsx/.test(location))
+    ).toEqual(
+      rootFiles.flatMap((name) =>
+        name === 'a.tsx' ? ['src/app/a.tsx:2', 'src/app/a.tsx:1'] : ['src/app/z.tsx:1']
+      )
+    )
+    expect(
+      findings.filter(({ location }) => location === `${usage}:1`).map(({ type }) => type)
+    ).toEqual(['billing-usage-audit-copy', 'billing-usage-event-copy'])
+  })
+
+  it('distinguishes nested path suffixes from exact paths and basename near misses', () => {
+    const usage = 'src/app/features/billing/UsageMeter.tsx'
+    const locale = 'src/app/shared/i18n/locales/en.ts'
+    const nestedUsage = `src/app/example/${usage}`
+    const cwd = fixture({
+      [nestedUsage]: "const label = 'audit record'",
+      'src/app/example/UsageMeter.tsx': "const label = 'audit record'",
+      [locale]: "required: 'Required'",
+      [`src/app/example/${locale}`]: "required: 'Required'",
+    })
+    const { findings } = checkBeginnerUxCopy({ cwd })
+    expect(
+      findings
+        .filter(({ type }) => type === 'billing-usage-audit-copy')
+        .map(({ location }) => location)
+    ).toEqual([`${nestedUsage}:1`])
+    expect(
+      findings.filter(({ type }) => type === 'required-field-copy').map(({ location }) => location)
+    ).toEqual([`${locale}:1`])
+  })
+
+  it('excludes parser lines and reads the guidance on nearby lines', () => {
+    const cwd = fixture({
+      'src/app/features/billing/UsageMeter.tsx': "console.log('audit record, Activity events')",
+      'src/app/features/manage-team/ui/EditableTeamRow.tsx':
+        '<p>Team link preview: {team.slug}.\nForge creates this automatically.</p>',
+    })
+    expect(checkBeginnerUxCopy({ cwd }).findings).toEqual([
+      expect.objectContaining({
+        type: 'generated-link-preview-source-copy',
+        location: 'src/app/features/manage-team/ui/EditableTeamRow.tsx:1',
+      }),
+    ])
+  })
+
+  acceptsCopy('accepts an empty state when it gives a clear next action', {
+    'src/app/features/tasks/TaskEmptyState.tsx': `
 export function TaskEmptyState() {
   return (
     <section>
@@ -38,53 +123,42 @@ export function TaskEmptyState() {
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags empty states that leave beginners without a next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags empty states that leave beginners without a next step', {
+    files: {
       'src/app/features/tasks/TaskEmptyState.tsx': `
 export function TaskEmptyState() {
   return <h2>No tasks yet</h2>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'empty-state-next-action',
         location: 'src/app/features/tasks/TaskEmptyState.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags raw transport errors in likely user-visible copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags raw transport errors in likely user-visible copy', {
+    files: {
       'src/app/features/chat/ChatError.tsx': `
 export function ChatError() {
   return <p>Failed to fetch</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'raw-error-copy',
         location: 'src/app/features/chat/ChatError.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags generic error copy that gives beginners no recovery step', () => {
-    const cwd = fixture({
+  flagsCopy('flags generic error copy that gives beginners no recovery step', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   common: {
@@ -92,21 +166,17 @@ export const en = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'raw-error-copy',
         location: 'src/app/shared/i18n/locales/en.ts:4',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags alert regions that do not announce updates to screen readers', () => {
-    const cwd = fixture({
+  flagsCopy('flags alert regions that do not announce updates to screen readers', {
+    files: {
       'src/app/features/tasks/TaskError.tsx': `
 export function TaskError({ message }: { message: string }) {
   return (
@@ -122,28 +192,21 @@ export function TaskError({ message }: { message: string }) {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'alert-live-announcement',
-          location: 'src/app/features/tasks/TaskError.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'alert-live-announcement',
-          location: 'src/app/features/tasks/TaskError.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'alert-live-announcement',
+        location: 'src/app/features/tasks/TaskError.tsx:5',
+      },
+      {
+        type: 'alert-live-announcement',
+        location: 'src/app/features/tasks/TaskError.tsx:6',
+      },
+    ],
   })
 
-  it('accepts alert regions that announce updates to screen readers', () => {
-    const cwd = fixture({
-      'src/app/features/tasks/TaskError.tsx': `
+  acceptsCopy('accepts alert regions that announce updates to screen readers', {
+    'src/app/features/tasks/TaskError.tsx': `
 export function TaskError({ message }: { message: string }) {
   return (
     <div>
@@ -158,13 +221,10 @@ export function TaskError({ message }: { message: string }) {
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags shared required-field copy that gives beginners no next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags shared required-field copy that gives beginners no next step', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   common: {
@@ -185,36 +245,29 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'required-field-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'required-field-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'required-field-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'required-field-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:7',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'required-field-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:4',
+      },
+      {
+        type: 'required-field-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:7',
+      },
+      {
+        type: 'required-field-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:4',
+      },
+      {
+        type: 'required-field-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:7',
+      },
+    ],
   })
 
-  it('accepts shared required-field copy that tells beginners what to do', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts shared required-field copy that tells beginners what to do', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   common: {
     required: 'Fill this in',
@@ -224,13 +277,10 @@ export const en = {
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags system-style permission copy in user-visible text', () => {
-    const cwd = fixture({
+  flagsCopy('flags system-style permission copy in user-visible text', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   agent: {
@@ -238,61 +288,49 @@ export const en = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'raw-error-copy',
         location: 'src/app/shared/i18n/locales/en.ts:4',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags saved-item review copy that stops at unavailable preview wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved-item review copy that stops at unavailable preview wording', {
+    files: {
       'src/app/features/context/ApprovalQueueView.tsx': `
 export function ApprovalQueueView() {
   return <p>This cannot be saved because the original task preview is unavailable.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'review-decision-copy',
         location: 'src/app/features/context/ApprovalQueueView.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags raw legacy API fallback errors that can reach users', () => {
-    const cwd = fixture({
+  flagsCopy('flags raw legacy API fallback errors that can reach users', {
+    files: {
       'src/app/shared/api/legacy/AgentAPI.ts': `
 export async function saveThing() {
   return { ok: false, error: 'Network error' }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'raw-error-copy',
         location: 'src/app/shared/api/legacy/AgentAPI.ts:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags shared API fallbacks that are failure-first or use vague refresh recovery', () => {
-    const cwd = fixture({
+  flagsCopy('flags shared API fallbacks that are failure-first or use vague refresh recovery', {
+    files: {
       'src/app/shared/api/legacy/AgentAPI.ts': `
 const LEGACY_API_REQUEST_ERROR =
   'Forge could not finish this request. Wait a moment, then try again.'
@@ -308,49 +346,39 @@ export function oldRecoveryFirstFallback(
   return fallback
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'api-fallback-error-copy',
-          location: 'src/app/shared/api/legacy/AgentAPI.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'api-fallback-error-copy',
-          location: 'src/app/shared/api/agent-api-types.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'api-fallback-error-copy',
-          location: 'src/app/shared/api/agent-api-types.ts:7',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'api-fallback-error-copy',
+        location: 'src/app/shared/api/legacy/AgentAPI.ts:3',
+      },
+      {
+        type: 'api-fallback-error-copy',
+        location: 'src/app/shared/api/agent-api-types.ts:3',
+      },
+      {
+        type: 'api-fallback-error-copy',
+        location: 'src/app/shared/api/agent-api-types.ts:7',
+      },
+    ],
   })
 
-  it('accepts shared API fallbacks that start with recovery', () => {
-    const cwd = fixture({
-      'src/app/shared/api/legacy/AgentAPI.ts': `
+  acceptsCopy('accepts shared API fallbacks that start with recovery', {
+    'src/app/shared/api/legacy/AgentAPI.ts': `
 const LEGACY_API_REQUEST_ERROR =
   'Wait a moment, then try again. Forge could not finish this request.'
 `,
-      'src/app/shared/api/agent-api-types.ts': `
+    'src/app/shared/api/agent-api-types.ts': `
 export function extractApiError(
   fallback = 'Open this page again, then try again. Forge did not return a clear error. If it still fails, ask an owner or admin to check the service connection.'
 ) {
   return fallback
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags work setup load failures that do not tell beginners how to recover', () => {
-    const cwd = fixture({
+  flagsCopy('flags work setup load failures that do not tell beginners how to recover', {
+    files: {
       'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   settings: {
@@ -360,22 +388,17 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'work-setup-load-next-action',
         location: 'src/app/shared/i18n/locales/zh.ts:5',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts work setup load failures when they include a recovery step', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/zh.ts': `
+  acceptsCopy('accepts work setup load failures when they include a recovery step', {
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   settings: {
     runtime: {
@@ -385,13 +408,10 @@ export const zh = {
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags Chinese UI copy that keeps English owner or admin role words', () => {
-    const cwd = fixture({
+  flagsCopy('flags Chinese UI copy that keeps English owner or admin role words', {
+    files: {
       'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   settings: {
@@ -402,23 +422,17 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'zh-english-role-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'zh-english-role-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:6',
+      },
+    ],
   })
 
-  it('flags Chinese UI copy that keeps generic English agent words', () => {
-    const cwd = fixture({
+  flagsCopy('flags Chinese UI copy that keeps generic English agent words', {
+    files: {
       'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   nav: {
@@ -429,23 +443,17 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'zh-english-agent-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:7',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'zh-english-agent-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:7',
+      },
+    ],
   })
 
-  it('flags work setup load failures that include recovery but start with the failure', () => {
-    const cwd = fixture({
+  flagsCopy('flags work setup load failures that include recovery but start with the failure', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   settings: {
@@ -456,59 +464,45 @@ export const en = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'work-setup-load-next-action',
-          location: 'src/app/shared/i18n/locales/en.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-setup-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'work-setup-load-next-action',
+        location: 'src/app/shared/i18n/locales/en.ts:5',
+      },
+      {
+        type: 'settings-runtime-setup-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:6',
+      },
+    ],
   })
 
-  it('flags AI service setup summaries that reuse the Check button label as grammar', () => {
-    const cwd = fixture({
+  flagsCopy('flags AI service setup summaries that reuse the Check button label as grammar', {
+    files: {
       'src/app/features/settings/ProvidersSection.tsx': `
 export function providerReadinessSummary() {
   return '1 AI service still needs Check. none need Check.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'provider-check-copy',
         location: 'src/app/features/settings/ProvidersSection.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts AI service setup summaries that describe the connection check', () => {
-    const cwd = fixture({
-      'src/app/features/settings/ProvidersSection.tsx': `
+  acceptsCopy('accepts AI service setup summaries that describe the connection check', {
+    'src/app/features/settings/ProvidersSection.tsx': `
 export function providerReadinessSummary() {
   return '1 AI service needs a connection check. no connection checks are needed.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags AI service zero-ready summaries that do not give a setup action', () => {
-    const cwd = fixture({
+  flagsCopy('flags AI service zero-ready summaries that do not give a setup action', {
+    files: {
       'src/app/features/settings/ProvidersSection.tsx': `
 export function providerReadinessSummary() {
   return 'No AI services are ready to use yet'
@@ -519,73 +513,56 @@ export function CreateAgentModal() {
   return <p>No AI service ready yet</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'provider-zero-ready-copy',
-          location: 'src/app/features/settings/ProvidersSection.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'provider-zero-ready-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'provider-zero-ready-copy',
+        location: 'src/app/features/settings/ProvidersSection.tsx:3',
+      },
+      {
+        type: 'provider-zero-ready-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:3',
+      },
+    ],
   })
 
-  it('accepts AI service zero-ready summaries that tell users what to do next', () => {
-    const cwd = fixture({
-      'src/app/features/settings/ProvidersSection.tsx': `
+  acceptsCopy('accepts AI service zero-ready summaries that tell users what to do next', {
+    'src/app/features/settings/ProvidersSection.tsx': `
 export function providerReadinessSummary() {
   return 'Enable or add an AI service before agents can use one'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags AI service setup copy that points beginners at a missing default-service control', () => {
-    const cwd = fixture({
-      'src/app/features/settings/ProvidersSection.tsx': `
+  flagsCopy(
+    'flags AI service setup copy that points beginners at a missing default-service control',
+    {
+      files: {
+        'src/app/features/settings/ProvidersSection.tsx': `
 function ProviderReadinessPanel() {
   return ['Default: choose a ready AI service', 'Default AI service', 'Choose a default']
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'provider-default-copy',
           location: 'src/app/features/settings/ProvidersSection.tsx:3',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('accepts AI service setup copy that tells users where the service is selected', () => {
-    const cwd = fixture({
-      'src/app/features/settings/ProvidersSection.tsx': `
+  acceptsCopy('accepts AI service setup copy that tells users where the service is selected', {
+    'src/app/features/settings/ProvidersSection.tsx': `
 function ProviderReadinessPanel() {
   return ['Chat agents: choose a ready service when creating an agent', 'Chat agent choice', 'Choose in New agent']
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags AI service connection check errors that start with the failure', () => {
-    const cwd = fixture({
+  flagsCopy('flags AI service connection check errors that start with the failure', {
+    files: {
       'src/app/features/settings/providerTestErrorMessage.ts': `
 function providerTestErrorMessage() {
   return 'OpenAI Production connection check needs attention. Forge could not check this AI service right now. Try again in a few minutes.'
@@ -600,36 +577,29 @@ function unknownMessage() {
   return 'AI service connection check needs attention. Review the AI service settings, then check again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'provider-test-error-copy',
-          location: 'src/app/features/settings/providerTestErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'provider-test-error-copy',
-          location: 'src/app/features/settings/providerTestErrorMessage.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'provider-test-error-copy',
-          location: 'src/app/features/settings/providerTestErrorMessage.ts:9',
-        }),
-        expect.objectContaining({
-          type: 'provider-test-error-copy',
-          location: 'src/app/features/settings/providerTestErrorMessage.ts:12',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'provider-test-error-copy',
+        location: 'src/app/features/settings/providerTestErrorMessage.ts:3',
+      },
+      {
+        type: 'provider-test-error-copy',
+        location: 'src/app/features/settings/providerTestErrorMessage.ts:6',
+      },
+      {
+        type: 'provider-test-error-copy',
+        location: 'src/app/features/settings/providerTestErrorMessage.ts:9',
+      },
+      {
+        type: 'provider-test-error-copy',
+        location: 'src/app/features/settings/providerTestErrorMessage.ts:12',
+      },
+    ],
   })
 
-  it('accepts AI service connection check errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/settings/providerTestErrorMessage.ts': `
+  acceptsCopy('accepts AI service connection check errors that start with the next step', {
+    'src/app/features/settings/providerTestErrorMessage.ts': `
 function providerTestErrorMessage() {
   return 'Try checking OpenAI Production again in a few minutes. If it still cannot be checked, ask an owner or admin to check AI service settings.'
 }
@@ -643,14 +613,13 @@ function unknownMessage() {
   return 'Check the saved AI service settings, then choose Check connection for this AI service again.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags AI service settings errors that start with the failure instead of the next step', () => {
-    const cwd = fixture({
-      'src/app/features/settings/providerSettingsErrorMessage.ts': `
+  flagsCopy(
+    'flags AI service settings errors that start with the failure instead of the next step',
+    {
+      files: {
+        'src/app/features/settings/providerSettingsErrorMessage.ts': `
 function saveMessage() {
   return 'AI service could not be saved. Paste the service access key from the selected AI service, then save again.'
 }
@@ -676,52 +645,46 @@ function genericRateLimitMessage() {
   return 'Wait a minute, then try again. Forge is receiving too many AI service requests right now.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'provider-settings-error-copy',
           location: 'src/app/features/settings/providerSettingsErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'provider-settings-error-copy',
           location: 'src/app/features/settings/providerSettingsErrorMessage.ts:6',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'provider-settings-error-copy',
           location: 'src/app/features/settings/providerSettingsErrorMessage.ts:9',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'provider-settings-error-copy',
           location: 'src/app/features/settings/providerSettingsErrorMessage.ts:12',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'provider-settings-error-copy',
           location: 'src/app/features/settings/providerSettingsErrorMessage.ts:15',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'provider-settings-error-copy',
           location: 'src/app/features/settings/providerSettingsErrorMessage.ts:18',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'provider-settings-error-copy',
           location: 'src/app/features/settings/providerSettingsErrorMessage.ts:21',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'provider-settings-error-copy',
           location: 'src/app/features/settings/providerSettingsErrorMessage.ts:24',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('accepts AI service settings errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/settings/providerSettingsErrorMessage.ts': `
+  acceptsCopy('accepts AI service settings errors that start with the next step', {
+    'src/app/features/settings/providerSettingsErrorMessage.ts': `
 function providerSettingsErrorMessage(action) {
   if (action === 'save') return 'Paste the service access key from the selected AI service, then save again.'
   if (action === 'remove') return 'Open Settings and AI services again, then remove this AI service again.'
@@ -729,13 +692,10 @@ function providerSettingsErrorMessage(action) {
   return 'Wait a minute, then open Settings and AI services again. Forge is receiving too many AI service requests right now.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags AI service address copy that exposes endpoint setup mechanics', () => {
-    const cwd = fixture({
+  flagsCopy('flags AI service address copy that exposes endpoint setup mechanics', {
+    files: {
       'src/app/features/settings/ProvidersSection.tsx': `
 function serviceAddressHelp() {
   return 'Leave blank to use the China address. If your team uses the global address, paste this: https://api.example.com/v1'
@@ -744,28 +704,21 @@ function baseUrlPlaceholder() {
   return 'https://api.example.com'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'provider-address-copy',
-          location: 'src/app/features/settings/ProvidersSection.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'provider-address-copy',
-          location: 'src/app/features/settings/ProvidersSection.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'provider-address-copy',
+        location: 'src/app/features/settings/ProvidersSection.tsx:3',
+      },
+      {
+        type: 'provider-address-copy',
+        location: 'src/app/features/settings/ProvidersSection.tsx:6',
+      },
+    ],
   })
 
-  it('accepts AI service address copy that starts from the safe default', () => {
-    const cwd = fixture({
-      'src/app/features/settings/ProvidersSection.tsx': `
+  acceptsCopy('accepts AI service address copy that starts from the safe default', {
+    'src/app/features/settings/ProvidersSection.tsx': `
 function serviceAddressHelp(selectedProvider) {
   return 'Leave blank to use the default regional address. Fill it only when your service guide or owner gives you a global address.'
 }
@@ -773,13 +726,10 @@ function serviceAddressPlaceholder(needsBaseUrl) {
   return needsBaseUrl ? 'Paste the service address from your guide' : 'Usually leave this blank'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags AI service setup copy that uses terse check and region jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags AI service setup copy that uses terse check and region jargon', {
+    files: {
       'src/app/features/settings/ProvidersSection.tsx': `
 const PROVIDER_SETUP_STEPS = [
   { label: 'Paste service access key', value: 'Open that account, copy its access key, and paste it here.' },
@@ -845,80 +795,73 @@ function settingsValidationMessage() {
   return 'Choose the AI service, confirm the model, add the service access key if needed, then save again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'provider-setup-copy',
-          location: 'src/app/features/settings/ProvidersSection.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'provider-setup-copy',
-          location: 'src/app/features/settings/ProvidersSection.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'provider-setup-copy',
-          location: 'src/app/features/settings/ProvidersSection.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'provider-setup-copy',
-          location: 'src/app/features/settings/ProvidersSection.tsx:10',
-        }),
-        expect.objectContaining({
-          type: 'provider-setup-copy',
-          location: 'src/app/features/settings/ProvidersSection.tsx:13',
-        }),
-        expect.objectContaining({
-          type: 'provider-setup-copy',
-          location: 'src/app/features/settings/ProvidersSection.tsx:16',
-        }),
-        expect.objectContaining({
-          type: 'provider-setup-copy',
-          location: 'src/app/features/settings/ProvidersSection.tsx:22',
-        }),
-        expect.objectContaining({
-          type: 'provider-setup-copy',
-          location: 'src/app/features/settings/ProvidersSection.tsx:28',
-        }),
-        expect.objectContaining({
-          type: 'provider-setup-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'provider-setup-copy',
-          location: 'src/app/features/agents/AgentControlPanel.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'provider-setup-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'provider-setup-copy',
-          location: 'src/app/features/chat/ChatView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'provider-setup-copy',
-          location: 'src/app/features/settings/providerTestErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'provider-setup-copy',
-          location: 'src/app/features/settings/providerSettingsErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'provider-setup-copy',
-          location: 'src/app/entities/settings/model/settings.store.ts:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'provider-setup-copy',
+        location: 'src/app/features/settings/ProvidersSection.tsx:3',
+      },
+      {
+        type: 'provider-setup-copy',
+        location: 'src/app/features/settings/ProvidersSection.tsx:4',
+      },
+      {
+        type: 'provider-setup-copy',
+        location: 'src/app/features/settings/ProvidersSection.tsx:7',
+      },
+      {
+        type: 'provider-setup-copy',
+        location: 'src/app/features/settings/ProvidersSection.tsx:10',
+      },
+      {
+        type: 'provider-setup-copy',
+        location: 'src/app/features/settings/ProvidersSection.tsx:13',
+      },
+      {
+        type: 'provider-setup-copy',
+        location: 'src/app/features/settings/ProvidersSection.tsx:16',
+      },
+      {
+        type: 'provider-setup-copy',
+        location: 'src/app/features/settings/ProvidersSection.tsx:22',
+      },
+      {
+        type: 'provider-setup-copy',
+        location: 'src/app/features/settings/ProvidersSection.tsx:28',
+      },
+      {
+        type: 'provider-setup-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:3',
+      },
+      {
+        type: 'provider-setup-copy',
+        location: 'src/app/features/agents/AgentControlPanel.tsx:3',
+      },
+      {
+        type: 'provider-setup-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
+      },
+      {
+        type: 'provider-setup-copy',
+        location: 'src/app/features/chat/ChatView.tsx:3',
+      },
+      {
+        type: 'provider-setup-copy',
+        location: 'src/app/features/settings/providerTestErrorMessage.ts:3',
+      },
+      {
+        type: 'provider-setup-copy',
+        location: 'src/app/features/settings/providerSettingsErrorMessage.ts:3',
+      },
+      {
+        type: 'provider-setup-copy',
+        location: 'src/app/entities/settings/model/settings.store.ts:3',
+      },
+    ],
   })
 
-  it('accepts AI service setup copy that names the next beginner action', () => {
-    const cwd = fixture({
-      'src/app/features/settings/ProvidersSection.tsx': `
+  acceptsCopy('accepts AI service setup copy that names the next beginner action', {
+    'src/app/features/settings/ProvidersSection.tsx': `
 const PROVIDER_SETUP_STEPS = [
   { label: 'Paste the service access key', value: 'Open that account, copy the service access key, and paste it here.' },
   { label: 'Save, then make it ready', value: 'After saving, choose Check connection. You are done when it shows Ready.' },
@@ -939,48 +882,45 @@ function ModelQuickPicks() {
   return 'Suggested service choice: gpt-4o-mini'
 }
 `,
-      'src/app/features/agents/CreateAgentModal.tsx': `
+    'src/app/features/agents/CreateAgentModal.tsx': `
 function CreateAgentModal() {
   return 'Open AI service settings, add a service, paste the key from that service, save it, then choose Check connection. Come back when it shows Ready.'
 }
 `,
-      'src/app/features/agents/AgentControlPanel.tsx': `
+    'src/app/features/agents/AgentControlPanel.tsx': `
 function AgentControlPanel() {
   return 'Open AI service settings, choose Check connection for this service, then return to Agents and choose this agent again when it shows Ready.'
 }
 `,
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+    'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function AgentDetailView() {
   return 'Open AI service settings, choose Check connection for this service, then return to Agents and choose this agent again before sending chat work.'
 }
 `,
-      'src/app/features/chat/ChatView.tsx': `
+    'src/app/features/chat/ChatView.tsx': `
 function ChatView() {
   return 'Open AI service settings, choose Check connection for this service, then return to Agents and choose this agent again before sending a message.'
 }
 `,
-      'src/app/features/settings/providerTestErrorMessage.ts': `
+    'src/app/features/settings/providerTestErrorMessage.ts': `
 function providerTestErrorMessage() {
   return 'Check the service access key, saved service choice, and service address, then save and choose Check connection again.'
 }
 `,
-      'src/app/features/settings/providerSettingsErrorMessage.ts': `
+    'src/app/features/settings/providerSettingsErrorMessage.ts': `
 function providerSettingsErrorMessage() {
   return 'Keep the suggested service choice or choose the choice name from your service guide, then save again.'
 }
 `,
-      'src/app/entities/settings/model/settings.store.ts': `
+    'src/app/entities/settings/model/settings.store.ts': `
 function settingsValidationMessage() {
   return 'Choose the AI service, keep the suggested service choice, add the service access key if needed, then save again.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags New agent AI service setup copy that uses key jargon or an unclear check loop', () => {
-    const cwd = fixture({
+  flagsCopy('flags New agent AI service setup copy that uses key jargon or an unclear check loop', {
+    files: {
       'src/app/features/agents/CreateAgentModal.tsx': `
 function CreateAgentModal() {
   return (
@@ -993,131 +933,99 @@ function CreateAgentModal() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'create-agent-ai-service-setup-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'create-agent-ai-service-setup-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'create-agent-ai-service-setup-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'create-agent-ai-service-setup-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:8',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'create-agent-ai-service-setup-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:5',
+      },
+      {
+        type: 'create-agent-ai-service-setup-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:6',
+      },
+      {
+        type: 'create-agent-ai-service-setup-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:7',
+      },
+      {
+        type: 'create-agent-ai-service-setup-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:8',
+      },
+    ],
   })
 
-  it('flags user management empty states that do not point to inviting people', () => {
-    const cwd = fixture({
+  flagsCopy('flags user management empty states that do not point to inviting people', {
+    files: {
       'src/app/features/admin/UserManagement.tsx': `
 function userEmptyState() {
   return { title: 'No one is listed yet' }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'admin-users-empty-copy',
-          location: 'src/app/features/admin/UserManagement.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'admin-users-empty-copy',
+        location: 'src/app/features/admin/UserManagement.tsx:3',
+      },
+    ],
   })
 
-  it('accepts user management empty states that tell users to invite people', () => {
-    const cwd = fixture({
-      'src/app/features/admin/UserManagement.tsx': `
+  acceptsCopy('accepts user management empty states that tell users to invite people', {
+    'src/app/features/admin/UserManagement.tsx': `
 function userEmptyState() {
   return { title: 'Invite people to list them here' }
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags admin role copy that exposes system configuration jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags admin role copy that exposes system configuration jargon', {
+    files: {
       'src/app/features/admin/UserManagement.tsx': `
 const ROLE_DETAILS = {
   admin: { description: 'Can manage users, settings, and system configuration.' },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'admin-user-role-copy',
-          location: 'src/app/features/admin/UserManagement.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'admin-user-role-copy',
+        location: 'src/app/features/admin/UserManagement.tsx:3',
+      },
+    ],
   })
 
-  it('flags admin user access labels that expose backend role names', () => {
-    const cwd = fixture({
+  flagsCopy('flags admin user access labels that expose backend role names', {
+    files: {
       'src/app/features/admin/UserManagement.tsx': `
 const ROLE_DETAILS = {
   admin: { label: 'Admin', description: 'Can manage people, team settings, and safety controls.' },
   member: { label: 'Member', description: 'Can run day-to-day work without changing admin settings.' },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'admin-user-role-copy',
-          location: 'src/app/features/admin/UserManagement.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'admin-user-role-copy',
-          location: 'src/app/features/admin/UserManagement.tsx:4',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'admin-user-role-copy',
+        location: 'src/app/features/admin/UserManagement.tsx:3',
+      },
+      {
+        type: 'admin-user-role-copy',
+        location: 'src/app/features/admin/UserManagement.tsx:4',
+      },
+    ],
   })
 
-  it('accepts admin role copy that names people and safety controls', () => {
-    const cwd = fixture({
-      'src/app/features/admin/UserManagement.tsx': `
+  acceptsCopy('accepts admin role copy that names people and safety controls', {
+    'src/app/features/admin/UserManagement.tsx': `
 const ROLE_DETAILS = {
   admin: { label: 'Can manage app', description: 'Can manage people, team settings, and safety controls.' },
   member: { label: 'Can use app', description: 'Can do day-to-day work without changing people or app settings.' },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags team space empty states that do not point to creating or syncing first', () => {
-    const cwd = fixture({
+  flagsCopy('flags team space empty states that do not point to creating or syncing first', {
+    files: {
       'src/app/features/admin/OrganizationsPanel.tsx': `
 function OrganizationsEmptyState() {
   return <p>No team spaces are visible yet</p>
@@ -1131,113 +1039,87 @@ function OrganizationsGuide() {
   return 'Create one before adding teams, projects, people, or agent work queues.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'admin-orgs-empty-copy',
-          location: 'src/app/features/admin/OrganizationsPanel.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'admin-orgs-empty-copy',
-          location: 'src/app/features/admin/OrganizationsPanel.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'admin-orgs-empty-copy',
-          location: 'src/app/features/admin/OrganizationsPanel.tsx:11',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'admin-orgs-empty-copy',
+        location: 'src/app/features/admin/OrganizationsPanel.tsx:3',
+      },
+      {
+        type: 'admin-orgs-empty-copy',
+        location: 'src/app/features/admin/OrganizationsPanel.tsx:7',
+      },
+      {
+        type: 'admin-orgs-empty-copy',
+        location: 'src/app/features/admin/OrganizationsPanel.tsx:11',
+      },
+    ],
   })
 
-  it('accepts team space empty states that tell users to create or sync first', () => {
-    const cwd = fixture({
-      'src/app/features/admin/OrganizationsPanel.tsx': `
+  acceptsCopy('accepts team space empty states that tell users to create or sync first', {
+    'src/app/features/admin/OrganizationsPanel.tsx': `
 function OrganizationsEmptyState() {
   return <p>Create or sync a team space first</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags admin agent activity copy that does not explain when activity appears', () => {
-    const cwd = fixture({
+  flagsCopy('flags admin agent activity copy that does not explain when activity appears', {
+    files: {
       'src/app/features/admin/AgentsPanel.tsx': `
 function formatLastActivity(epochMs) {
   if (!epochMs) return 'No activity yet'
   return 'Activity time needs review'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'admin-agent-activity-copy',
         location: 'src/app/features/admin/AgentsPanel.tsx:3',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'admin-agent-activity-copy',
         location: 'src/app/features/admin/AgentsPanel.tsx:4',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts admin agent activity copy that says work must start first', () => {
-    const cwd = fixture({
-      'src/app/features/admin/AgentsPanel.tsx': `
+  acceptsCopy('accepts admin agent activity copy that says work must start first', {
+    'src/app/features/admin/AgentsPanel.tsx': `
 function formatLastActivity(epochMs) {
   if (!epochMs) return 'Activity appears after work starts'
   return 'Check activity time'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags admin agent status fallback copy that does not name the status field', () => {
-    const cwd = fixture({
+  flagsCopy('flags admin agent status fallback copy that does not name the status field', {
+    files: {
       'src/app/features/admin/AgentsPanel.tsx': `
 function agentStatusLabel(status) {
   return status.trim() ? 'Needs review' : 'Refresh agents to confirm status'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'admin-agent-status-fallback-copy',
         location: 'src/app/features/admin/AgentsPanel.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts admin agent status fallback copy that tells users what to check', () => {
-    const cwd = fixture({
-      'src/app/features/admin/AgentsPanel.tsx': `
+  acceptsCopy('accepts admin agent status fallback copy that tells users what to check', {
+    'src/app/features/admin/AgentsPanel.tsx': `
 function agentStatusLabel(status) {
   return status.trim() ? 'Check agent status' : 'Refresh agents to confirm status'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags admin agent empty titles that do not tell users what to do next', () => {
-    const cwd = fixture({
+  flagsCopy('flags admin agent empty titles that do not tell users what to do next', {
+    files: {
       'src/app/features/admin/AgentsPanel.tsx': `
 function AgentsEmptyState() {
   return <p>No agents to show</p>
@@ -1246,39 +1128,29 @@ function CreatedAgentHint() {
   return <p>If you just created one, refresh Admin and check again.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'admin-agent-empty-copy',
-          location: 'src/app/features/admin/AgentsPanel.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'admin-agent-empty-copy',
-          location: 'src/app/features/admin/AgentsPanel.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'admin-agent-empty-copy',
+        location: 'src/app/features/admin/AgentsPanel.tsx:3',
+      },
+      {
+        type: 'admin-agent-empty-copy',
+        location: 'src/app/features/admin/AgentsPanel.tsx:6',
+      },
+    ],
   })
 
-  it('accepts admin agent empty titles that name the next setup action', () => {
-    const cwd = fixture({
-      'src/app/features/admin/AgentsPanel.tsx': `
+  acceptsCopy('accepts admin agent empty titles that name the next setup action', {
+    'src/app/features/admin/AgentsPanel.tsx': `
 function AgentsEmptyState() {
   return <p>Create or connect an agent first</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags admin agent empty guidance that uses review for ordinary checking', () => {
-    const cwd = fixture({
+  flagsCopy('flags admin agent empty guidance that uses review for ordinary checking', {
+    files: {
       'src/app/features/admin/AgentsPanel.tsx': `
 function agentsSummary() {
   return 'Create the first agent from Agents, then return here to review it across team spaces.'
@@ -1287,28 +1159,21 @@ function AgentsEmptyState() {
   return <p>Confirm it becomes Ready, then return here to review it across team spaces.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'admin-agent-review-action-copy',
-          location: 'src/app/features/admin/AgentsPanel.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'admin-agent-review-action-copy',
-          location: 'src/app/features/admin/AgentsPanel.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'admin-agent-review-action-copy',
+        location: 'src/app/features/admin/AgentsPanel.tsx:3',
+      },
+      {
+        type: 'admin-agent-review-action-copy',
+        location: 'src/app/features/admin/AgentsPanel.tsx:6',
+      },
+    ],
   })
 
-  it('accepts admin agent empty guidance that uses check for ordinary status checks', () => {
-    const cwd = fixture({
-      'src/app/features/admin/AgentsPanel.tsx': `
+  acceptsCopy('accepts admin agent empty guidance that uses check for ordinary status checks', {
+    'src/app/features/admin/AgentsPanel.tsx': `
 function agentsSummary() {
   return 'Create the first agent from Agents, then return here to check it across team spaces.'
 }
@@ -1316,13 +1181,10 @@ function AgentsEmptyState() {
   return <p>Confirm it becomes Ready, then return here to check it across team spaces.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags admin load error titles that do not tell users what to refresh or check', () => {
-    const cwd = fixture({
+  flagsCopy('flags admin load error titles that do not tell users what to refresh or check', {
+    files: {
       'src/app/features/admin/adminErrorCopy.ts': `
 export function adminPanelLoadErrorMessage(error, label) {
   return 'Refresh Admin to reload the agents.'
@@ -1332,28 +1194,21 @@ export function cliImageStatusErrorMessage(error) {
   return 'The agent tool update status could not load.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'admin-load-error-copy',
-          location: 'src/app/features/admin/adminErrorCopy.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'admin-load-error-copy',
-          location: 'src/app/features/admin/adminErrorCopy.ts:7',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'admin-load-error-copy',
+        location: 'src/app/features/admin/adminErrorCopy.ts:3',
+      },
+      {
+        type: 'admin-load-error-copy',
+        location: 'src/app/features/admin/adminErrorCopy.ts:7',
+      },
+    ],
   })
 
-  it('accepts admin load error titles that tell users the next action', () => {
-    const cwd = fixture({
-      'src/app/features/admin/adminErrorCopy.ts': `
+  acceptsCopy('accepts admin load error titles that tell users the next action', {
+    'src/app/features/admin/adminErrorCopy.ts': `
 export function adminPanelLoadErrorMessage(error, label) {
   return 'Open Admin again, then choose Agents.'
 }
@@ -1362,13 +1217,10 @@ export function cliImageStatusErrorMessage(error) {
   return 'Choose Check now to load tool update status.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags admin store error copy that explains failure before the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags admin store error copy that explains failure before the next step', {
+    files: {
       'src/app/entities/admin/model/admin.store.ts': `
 export function adminHttpErrorMessage(label) {
   return \`Ask an owner or admin to give you Admin access, then reload Admin. You do not have access to the admin \${label}.\`
@@ -1392,44 +1244,37 @@ function adminUserActionErrorMessage(action) {
     : 'You do not have access to remove user accounts. Ask an owner or admin to give you Admin access, then try again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'admin-store-error-copy',
-          location: 'src/app/entities/admin/model/admin.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'admin-store-error-copy',
-          location: 'src/app/entities/admin/model/admin.store.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'admin-store-error-copy',
-          location: 'src/app/entities/admin/model/admin.store.ts:11',
-        }),
-        expect.objectContaining({
-          type: 'admin-store-error-copy',
-          location: 'src/app/entities/admin/model/admin.store.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'admin-store-error-copy',
-          location: 'src/app/entities/admin/model/admin.store.ts:20',
-        }),
-        expect.objectContaining({
-          type: 'admin-store-error-copy',
-          location: 'src/app/entities/admin/model/admin.store.ts:21',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'admin-store-error-copy',
+        location: 'src/app/entities/admin/model/admin.store.ts:3',
+      },
+      {
+        type: 'admin-store-error-copy',
+        location: 'src/app/entities/admin/model/admin.store.ts:7',
+      },
+      {
+        type: 'admin-store-error-copy',
+        location: 'src/app/entities/admin/model/admin.store.ts:11',
+      },
+      {
+        type: 'admin-store-error-copy',
+        location: 'src/app/entities/admin/model/admin.store.ts:15',
+      },
+      {
+        type: 'admin-store-error-copy',
+        location: 'src/app/entities/admin/model/admin.store.ts:20',
+      },
+      {
+        type: 'admin-store-error-copy',
+        location: 'src/app/entities/admin/model/admin.store.ts:21',
+      },
+    ],
   })
 
-  it('accepts admin store error copy that starts with the recovery step', () => {
-    const cwd = fixture({
-      'src/app/entities/admin/model/admin.store.ts': `
+  acceptsCopy('accepts admin store error copy that starts with the recovery step', {
+    'src/app/entities/admin/model/admin.store.ts': `
 export function adminHttpErrorMessage(label) {
   return \`Ask an owner or admin to give you Admin access, then open Admin and choose User access. You do not have access to the admin \${label}.\`
 }
@@ -1452,13 +1297,10 @@ function adminUserActionErrorMessage(action) {
     : 'Ask an owner or admin to give you Admin access, then try again. You do not have access to remove user accounts.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags Settings load error titles that do not tell users where to reopen Settings', () => {
-    const cwd = fixture({
+  flagsCopy('flags Settings load error titles that do not tell users where to reopen Settings', {
+    files: {
       'src/app/features/settings/providerSettingsErrorMessage.ts': `
 function baseMessage(action) {
   return 'AI service settings could not be loaded.'
@@ -1479,62 +1321,52 @@ function baseMessage(action) {
   return 'Outside tool access keys could not be loaded.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'settings-load-error-copy',
-          location: 'src/app/features/settings/providerSettingsErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'settings-load-error-copy',
-          location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'settings-load-error-copy',
-          location: 'src/app/features/settings/sshKeysErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'settings-load-error-copy',
-          location: 'src/app/features/settings/platformKeyErrorMessage.ts:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'settings-load-error-copy',
+        location: 'src/app/features/settings/providerSettingsErrorMessage.ts:3',
+      },
+      {
+        type: 'settings-load-error-copy',
+        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:3',
+      },
+      {
+        type: 'settings-load-error-copy',
+        location: 'src/app/features/settings/sshKeysErrorMessage.ts:3',
+      },
+      {
+        type: 'settings-load-error-copy',
+        location: 'src/app/features/settings/platformKeyErrorMessage.ts:3',
+      },
+    ],
   })
 
-  it('accepts Settings load error titles that tell users where to reopen Settings', () => {
-    const cwd = fixture({
-      'src/app/features/settings/providerSettingsErrorMessage.ts': `
+  acceptsCopy('accepts Settings load error titles that tell users where to reopen Settings', {
+    'src/app/features/settings/providerSettingsErrorMessage.ts': `
 function baseMessage(action) {
   return 'Open Settings and AI services again.'
 }
 `,
-      'src/app/features/settings/gitCredentialsErrorMessage.ts': `
+    'src/app/features/settings/gitCredentialsErrorMessage.ts': `
 function baseMessage(action) {
   return 'Open Settings and Code access again.'
 }
 `,
-      'src/app/features/settings/sshKeysErrorMessage.ts': `
+    'src/app/features/settings/sshKeysErrorMessage.ts': `
 function baseMessage(action) {
   return 'Open Settings and SSH code access again.'
 }
 `,
-      'src/app/features/settings/platformKeyErrorMessage.ts': `
+    'src/app/features/settings/platformKeyErrorMessage.ts': `
 function baseMessage(action) {
   return 'Open Settings and Outside tool access keys again.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags code access errors that start with the failure instead of the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags code access errors that start with the failure instead of the next step', {
+    files: {
       'src/app/features/settings/gitCredentialsErrorMessage.ts': `
 function saveMessage() {
   return 'Code access could not be saved. Paste a new code access key from GitHub or GitLab, then save again.'
@@ -1558,48 +1390,41 @@ function genericRateLimitMessage() {
   return 'Wait a minute, then try again. Forge is receiving too many code access requests right now.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'code-access-error-copy',
-          location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'code-access-error-copy',
-          location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'code-access-error-copy',
-          location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:9',
-        }),
-        expect.objectContaining({
-          type: 'code-access-error-copy',
-          location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:12',
-        }),
-        expect.objectContaining({
-          type: 'code-access-error-copy',
-          location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'code-access-error-copy',
-          location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:18',
-        }),
-        expect.objectContaining({
-          type: 'code-access-error-copy',
-          location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:21',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'code-access-error-copy',
+        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:3',
+      },
+      {
+        type: 'code-access-error-copy',
+        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:6',
+      },
+      {
+        type: 'code-access-error-copy',
+        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:9',
+      },
+      {
+        type: 'code-access-error-copy',
+        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:12',
+      },
+      {
+        type: 'code-access-error-copy',
+        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:15',
+      },
+      {
+        type: 'code-access-error-copy',
+        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:18',
+      },
+      {
+        type: 'code-access-error-copy',
+        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:21',
+      },
+    ],
   })
 
-  it('accepts code access errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/settings/gitCredentialsErrorMessage.ts': `
+  acceptsCopy('accepts code access errors that start with the next step', {
+    'src/app/features/settings/gitCredentialsErrorMessage.ts': `
 function gitCredentialsErrorMessage(action) {
   if (action === 'save') return 'Paste a new code access key from GitHub or GitLab, then save again.'
   if (action === 'remove') return 'Open Settings and Code access again, then remove code access again.'
@@ -1607,13 +1432,10 @@ function gitCredentialsErrorMessage(action) {
   return 'Wait a minute, then open Settings and Code access again. Forge is receiving too many code access requests right now.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags SSH code access errors that start with the failure instead of the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags SSH code access errors that start with the failure instead of the next step', {
+    files: {
       'src/app/features/settings/sshKeysErrorMessage.ts': `
 function saveMessage() {
   return 'SSH code access could not be saved. Add a name for this access, then save again.'
@@ -1637,48 +1459,41 @@ function genericRateLimitMessage() {
   return 'Wait a minute, then try again. Forge is receiving too many SSH code access requests right now.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'ssh-code-access-error-copy',
-          location: 'src/app/features/settings/sshKeysErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-error-copy',
-          location: 'src/app/features/settings/sshKeysErrorMessage.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-error-copy',
-          location: 'src/app/features/settings/sshKeysErrorMessage.ts:9',
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-error-copy',
-          location: 'src/app/features/settings/sshKeysErrorMessage.ts:12',
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-error-copy',
-          location: 'src/app/features/settings/sshKeysErrorMessage.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-error-copy',
-          location: 'src/app/features/settings/sshKeysErrorMessage.ts:18',
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-error-copy',
-          location: 'src/app/features/settings/sshKeysErrorMessage.ts:21',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'ssh-code-access-error-copy',
+        location: 'src/app/features/settings/sshKeysErrorMessage.ts:3',
+      },
+      {
+        type: 'ssh-code-access-error-copy',
+        location: 'src/app/features/settings/sshKeysErrorMessage.ts:6',
+      },
+      {
+        type: 'ssh-code-access-error-copy',
+        location: 'src/app/features/settings/sshKeysErrorMessage.ts:9',
+      },
+      {
+        type: 'ssh-code-access-error-copy',
+        location: 'src/app/features/settings/sshKeysErrorMessage.ts:12',
+      },
+      {
+        type: 'ssh-code-access-error-copy',
+        location: 'src/app/features/settings/sshKeysErrorMessage.ts:15',
+      },
+      {
+        type: 'ssh-code-access-error-copy',
+        location: 'src/app/features/settings/sshKeysErrorMessage.ts:18',
+      },
+      {
+        type: 'ssh-code-access-error-copy',
+        location: 'src/app/features/settings/sshKeysErrorMessage.ts:21',
+      },
+    ],
   })
 
-  it('accepts SSH code access errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/settings/sshKeysErrorMessage.ts': `
+  acceptsCopy('accepts SSH code access errors that start with the next step', {
+    'src/app/features/settings/sshKeysErrorMessage.ts': `
 function sshKeysErrorMessage(action) {
   if (action === 'save') return 'Add a name for this access, then save again.'
   if (action === 'remove') return 'Open Settings and SSH code access again, then remove this SSH code access again.'
@@ -1686,14 +1501,13 @@ function sshKeysErrorMessage(action) {
   return 'Wait a minute, then open Settings and SSH code access again. Forge is receiving too many SSH code access requests right now.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags outside tool access key errors that start with the failure instead of the next step', () => {
-    const cwd = fixture({
-      'src/app/features/settings/platformKeyErrorMessage.ts': `
+  flagsCopy(
+    'flags outside tool access key errors that start with the failure instead of the next step',
+    {
+      files: {
+        'src/app/features/settings/platformKeyErrorMessage.ts': `
 function createMessage() {
   return 'Outside tool access key could not be created. Enter the tool or job name, then try again.'
 }
@@ -1719,52 +1533,46 @@ function genericRateLimitMessage() {
   return 'Wait a minute, then try again. Forge is receiving too many outside tool access requests right now.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'platform-key-error-copy',
           location: 'src/app/features/settings/platformKeyErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'platform-key-error-copy',
           location: 'src/app/features/settings/platformKeyErrorMessage.ts:6',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'platform-key-error-copy',
           location: 'src/app/features/settings/platformKeyErrorMessage.ts:9',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'platform-key-error-copy',
           location: 'src/app/features/settings/platformKeyErrorMessage.ts:12',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'platform-key-error-copy',
           location: 'src/app/features/settings/platformKeyErrorMessage.ts:15',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'platform-key-error-copy',
           location: 'src/app/features/settings/platformKeyErrorMessage.ts:18',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'platform-key-error-copy',
           location: 'src/app/features/settings/platformKeyErrorMessage.ts:21',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'platform-key-error-copy',
           location: 'src/app/features/settings/platformKeyErrorMessage.ts:24',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('accepts outside tool access key errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/settings/platformKeyErrorMessage.ts': `
+  acceptsCopy('accepts outside tool access key errors that start with the next step', {
+    'src/app/features/settings/platformKeyErrorMessage.ts': `
 function platformKeyErrorMessage(action) {
   if (action === 'create') return 'Enter the tool or job name, then try again.'
   if (action === 'remove') return 'Open Settings and Outside tool access keys again, then remove this outside tool access key again.'
@@ -1772,13 +1580,10 @@ function platformKeyErrorMessage(action) {
   return 'Wait a minute, then open Settings and Outside tool access keys again. Forge is receiving too many outside tool access requests right now.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags account settings errors that start with the failure instead of the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags account settings errors that start with the failure instead of the next step', {
+    files: {
       'src/app/features/settings/accountErrorMessages.ts': `
 function expiredMessage() {
   return 'Your sign-in expired. Sign in again, then change your password again.'
@@ -1808,56 +1613,49 @@ function teamSpaceRefreshMessage() {
   return 'Refresh team space settings, check the current name, then try again. This team space changed while you were editing.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'account-settings-error-copy',
-          location: 'src/app/features/settings/accountErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'account-settings-error-copy',
-          location: 'src/app/features/settings/accountErrorMessages.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'account-settings-error-copy',
-          location: 'src/app/features/settings/accountErrorMessages.ts:9',
-        }),
-        expect.objectContaining({
-          type: 'account-settings-error-copy',
-          location: 'src/app/features/settings/accountErrorMessages.ts:12',
-        }),
-        expect.objectContaining({
-          type: 'account-settings-error-copy',
-          location: 'src/app/features/settings/accountErrorMessages.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'account-settings-error-copy',
-          location: 'src/app/features/settings/accountErrorMessages.ts:18',
-        }),
-        expect.objectContaining({
-          type: 'account-settings-error-copy',
-          location: 'src/app/features/settings/accountErrorMessages.ts:21',
-        }),
-        expect.objectContaining({
-          type: 'account-settings-error-copy',
-          location: 'src/app/features/settings/accountErrorMessages.ts:24',
-        }),
-        expect.objectContaining({
-          type: 'account-settings-error-copy',
-          location: 'src/app/features/settings/accountErrorMessages.ts:27',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'account-settings-error-copy',
+        location: 'src/app/features/settings/accountErrorMessages.ts:3',
+      },
+      {
+        type: 'account-settings-error-copy',
+        location: 'src/app/features/settings/accountErrorMessages.ts:6',
+      },
+      {
+        type: 'account-settings-error-copy',
+        location: 'src/app/features/settings/accountErrorMessages.ts:9',
+      },
+      {
+        type: 'account-settings-error-copy',
+        location: 'src/app/features/settings/accountErrorMessages.ts:12',
+      },
+      {
+        type: 'account-settings-error-copy',
+        location: 'src/app/features/settings/accountErrorMessages.ts:15',
+      },
+      {
+        type: 'account-settings-error-copy',
+        location: 'src/app/features/settings/accountErrorMessages.ts:18',
+      },
+      {
+        type: 'account-settings-error-copy',
+        location: 'src/app/features/settings/accountErrorMessages.ts:21',
+      },
+      {
+        type: 'account-settings-error-copy',
+        location: 'src/app/features/settings/accountErrorMessages.ts:24',
+      },
+      {
+        type: 'account-settings-error-copy',
+        location: 'src/app/features/settings/accountErrorMessages.ts:27',
+      },
+    ],
   })
 
-  it('accepts account settings errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/settings/accountErrorMessages.ts': `
+  acceptsCopy('accepts account settings errors that start with the next step', {
+    'src/app/features/settings/accountErrorMessages.ts': `
 function accountErrorMessage(action) {
   if (action === 'expired') return 'Sign in again, then change your password again. Your sign-in expired.'
   if (action === 'permission') return 'Ask an owner or admin to update your role. You do not have permission to rename this team space.'
@@ -1868,13 +1666,10 @@ function accountErrorMessage(action) {
   return 'Open Account settings again, check the current team space name, then try again. This team space changed while you were editing.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags common English error translations that start with the failure', () => {
-    const cwd = fixture({
+  flagsCopy('flags common English error translations that start with the failure', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   errors: {
@@ -1886,39 +1681,33 @@ export const en = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'common-error-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'common-error-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'common-error-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'common-error-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'common-error-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:8',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'common-error-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:4',
+      },
+      {
+        type: 'common-error-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:5',
+      },
+      {
+        type: 'common-error-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:6',
+      },
+      {
+        type: 'common-error-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:7',
+      },
+      {
+        type: 'common-error-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:8',
+      },
+    ],
   })
 
-  it('flags common Chinese error translations that start with the failure', () => {
-    const cwd = fixture({
+  flagsCopy('flags common Chinese error translations that start with the failure', {
+    files: {
       'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   errors: {
@@ -1930,40 +1719,33 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'common-error-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'common-error-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'common-error-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'common-error-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'common-error-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:8',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'common-error-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:4',
+      },
+      {
+        type: 'common-error-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:5',
+      },
+      {
+        type: 'common-error-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:6',
+      },
+      {
+        type: 'common-error-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:7',
+      },
+      {
+        type: 'common-error-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:8',
+      },
+    ],
   })
 
-  it('accepts common error translations that start with recovery actions', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts common error translations that start with recovery actions', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   errors: {
     generic: 'Try again after a moment. If it repeats, ask an owner to check app health.',
@@ -1974,7 +1756,7 @@ export const en = {
   },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   errors: {
     generic: '请稍等一下再重试；如果反复发生，请让管理员检查应用健康状态。',
@@ -1985,13 +1767,10 @@ export const zh = {
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags common error translations that tell beginners to refresh the page', () => {
-    const cwd = fixture({
+  flagsCopy('flags common error translations that tell beginners to refresh the page', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   errors: {
@@ -2008,35 +1787,29 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'common-error-refresh-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'common-error-refresh-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'common-error-refresh-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'common-error-refresh-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:5',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'common-error-refresh-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:4',
+      },
+      {
+        type: 'common-error-refresh-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:5',
+      },
+      {
+        type: 'common-error-refresh-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:4',
+      },
+      {
+        type: 'common-error-refresh-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:5',
+      },
+    ],
   })
 
-  it('flags common error translations that end with vague system checks', () => {
-    const cwd = fixture({
+  flagsCopy('flags common error translations that end with vague system checks', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   errors: {
@@ -2051,27 +1824,21 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'common-error-system-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'common-error-system-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:4',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'common-error-system-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:4',
+      },
+      {
+        type: 'common-error-system-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:4',
+      },
+    ],
   })
 
-  it('flags localized user access copy that exposes role jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags localized user access copy that exposes role jargon', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   admin: {
@@ -2095,47 +1862,40 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'locale-access-role-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'locale-access-role-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'locale-access-role-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'locale-access-role-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:8',
-        }),
-        expect.objectContaining({
-          type: 'locale-access-role-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:9',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'locale-access-role-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:5',
+      },
+      {
+        type: 'locale-access-role-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:4',
+      },
+      {
+        type: 'locale-access-role-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:6',
+      },
+      {
+        type: 'locale-access-role-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:8',
+      },
+      {
+        type: 'locale-access-role-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:9',
+      },
+    ],
   })
 
-  it('accepts localized user access copy that names access level and recovery', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts localized user access copy that names access level and recovery', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   admin: {
     users: { role: 'Access level', roles: { operator: 'Member' } },
   },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   errors: {
     forbidden: '你当前无法执行这个操作。请让所有者或管理员检查你的团队空间访问权限。',
@@ -2145,13 +1905,10 @@ export const zh = {
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags vague localized error and status labels', () => {
-    const cwd = fixture({
+  flagsCopy('flags vague localized error and status labels', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   common: {
@@ -2186,32 +1943,28 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'locale-vague-error-label-copy',
-          sample: expect.stringContaining('Needs attention'),
-        }),
-        expect.objectContaining({
-          type: 'locale-vague-error-label-copy',
-          sample: expect.stringContaining('有内容需要处理'),
-        }),
-        expect.objectContaining({
-          type: 'locale-vague-error-label-copy',
-          sample: expect.stringContaining('需要处理'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'locale-vague-error-label-copy',
+        sample: expect.stringContaining('Needs attention'),
+      },
+      {
+        type: 'locale-vague-error-label-copy',
+        sample: expect.stringContaining('有内容需要处理'),
+      },
+      {
+        type: 'locale-vague-error-label-copy',
+        sample: expect.stringContaining('需要处理'),
+      },
+    ],
   })
 
-  it('flags workspace settings errors that start with the failure instead of the next step', () => {
-    const cwd = fixture({
-      'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts': `
+  flagsCopy(
+    'flags workspace settings errors that start with the failure instead of the next step',
+    {
+      files: {
+        'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts': `
 function createMessage() {
   return 'The project was not created. Enter a project name, then try again.'
 }
@@ -2249,68 +2002,62 @@ function teamGenericNameMessage() {
   return 'Check the team name, then try again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'workspace-settings-error-copy',
           location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'workspace-settings-error-copy',
           location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:6',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'workspace-settings-error-copy',
           location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:9',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'workspace-settings-error-copy',
           location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:12',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'workspace-settings-error-copy',
           location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:15',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'workspace-settings-error-copy',
           location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:18',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'workspace-settings-error-copy',
           location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:21',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'workspace-settings-error-copy',
           location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:24',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'workspace-settings-error-copy',
           location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:27',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'workspace-settings-error-copy',
           location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:30',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'workspace-settings-error-copy',
           location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:33',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'workspace-settings-error-copy',
           location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:36',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('accepts workspace settings errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts': `
+  acceptsCopy('accepts workspace settings errors that start with the next step', {
+    'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts': `
 function workspaceSettingsErrorMessage(action) {
   if (action === 'auth') return 'Sign in again, then open Settings and Teams and Projects again, then choose Teams.'
   if (action === 'permission') return 'Ask an owner or admin to update your team space access, then open Settings and Teams and Projects again, then choose Projects.'
@@ -2320,13 +2067,10 @@ function workspaceSettingsErrorMessage(action) {
   return 'Enter a project name, then create this project again.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags load error titles that do not tell users which view to retry or refresh', () => {
-    const cwd = fixture({
+  flagsCopy('flags load error titles that do not tell users which view to retry or refresh', {
+    files: {
       'src/app/features/chat/model/chat.errors.ts': `
 function baseMessage(action) {
   return 'Conversation history could not be loaded.'
@@ -2382,125 +2126,115 @@ function ResourceProfilesError() {
   return <p>Agent sizes could not be loaded.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'load-error-title-copy',
-          location: 'src/app/features/chat/model/chat.errors.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'load-error-title-copy',
-          location: 'src/app/features/billing/model/billing.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'load-error-title-copy',
-          location: 'src/app/shared/model/agents.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'load-error-title-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'load-error-title-copy',
-          location: 'src/app/features/agents/model/pluginErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'load-error-title-copy',
-          location: 'src/app/features/agents/AgentPluginsTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'load-error-title-copy',
-          location: 'src/app/features/agents/model/taskErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'load-error-title-copy',
-          location: 'src/app/features/settings/runtimeErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'load-error-title-copy',
-          location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'load-error-title-copy',
-          location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'load-error-title-copy',
-          location: 'src/app/features/settings/ResourcesSection.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'load-error-title-copy',
+        location: 'src/app/features/chat/model/chat.errors.ts:3',
+      },
+      {
+        type: 'load-error-title-copy',
+        location: 'src/app/features/billing/model/billing.store.ts:3',
+      },
+      {
+        type: 'load-error-title-copy',
+        location: 'src/app/shared/model/agents.store.ts:3',
+      },
+      {
+        type: 'load-error-title-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:3',
+      },
+      {
+        type: 'load-error-title-copy',
+        location: 'src/app/features/agents/model/pluginErrorMessage.ts:3',
+      },
+      {
+        type: 'load-error-title-copy',
+        location: 'src/app/features/agents/AgentPluginsTab.tsx:3',
+      },
+      {
+        type: 'load-error-title-copy',
+        location: 'src/app/features/agents/model/taskErrorMessage.ts:3',
+      },
+      {
+        type: 'load-error-title-copy',
+        location: 'src/app/features/settings/runtimeErrorMessages.ts:3',
+      },
+      {
+        type: 'load-error-title-copy',
+        location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:3',
+      },
+      {
+        type: 'load-error-title-copy',
+        location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:3',
+      },
+      {
+        type: 'load-error-title-copy',
+        location: 'src/app/features/settings/ResourcesSection.tsx:3',
+      },
+    ],
   })
 
-  it('accepts load error titles that tell users which view to retry or refresh', () => {
-    const cwd = fixture({
-      'src/app/features/chat/model/chat.errors.ts': `
+  acceptsCopy('accepts load error titles that tell users which view to retry or refresh', {
+    'src/app/features/chat/model/chat.errors.ts': `
 function baseMessage(action) {
   return 'Retry conversation to load conversation history.'
 }
 `,
-      'src/app/features/billing/model/billing.store.ts': `
+    'src/app/features/billing/model/billing.store.ts': `
 function billingErrorMessage(area) {
   return 'Choose Check billing again to load invoices.'
 }
 `,
-      'src/app/shared/model/agents.store.ts': `
+    'src/app/shared/model/agents.store.ts': `
 function loadAgentsError(error) {
   return 'Open Agents again to load agents.'
 }
 `,
-      'src/app/entities/agent/model/agents.store.ts': `
+    'src/app/entities/agent/model/agents.store.ts': `
 function agentServerMessage(error) {
   return 'Open Agents again to load agents.'
 }
 `,
-      'src/app/features/agents/model/pluginErrorMessage.ts': `
+    'src/app/features/agents/model/pluginErrorMessage.ts': `
 function prefix(action) {
   return 'Go back to Agents, choose this agent again, then open Tools.'
 }
 `,
-      'src/app/features/agents/AgentPluginsTab.tsx': `
+    'src/app/features/agents/AgentPluginsTab.tsx': `
 function ErrorTitle() {
   return <p>Go back to Agents, choose this agent again, then open Tools.</p>
 }
 `,
-      'src/app/features/agents/model/taskErrorMessage.ts': `
+    'src/app/features/agents/model/taskErrorMessage.ts': `
 function agentTasksErrorMessage(error) {
   return "Open Work again from this agent."
 }
 `,
-      'src/app/features/settings/runtimeErrorMessages.ts': `
+    'src/app/features/settings/runtimeErrorMessages.ts': `
 function runtimeSettingsErrorMessage(error) {
   return 'Refresh Settings to load Agent Work Setup.'
 }
 `,
-      'src/app/features/manage-members/model/resourceMemberErrorMessages.ts': `
+    'src/app/features/manage-members/model/resourceMemberErrorMessages.ts': `
 function resourceMemberErrorMessage(error) {
   return 'Open Members for this team again.'
 }
 `,
-      'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts': `
+    'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts': `
 function baseMessage(resource, action) {
   return 'Refresh Settings to load workspace teams.'
 }
 `,
-      'src/app/features/settings/ResourcesSection.tsx': `
+    'src/app/features/settings/ResourcesSection.tsx': `
 function ResourceProfilesError() {
   return <p>Load agent sizes again.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent work-list recovery copy that only tells users to refresh', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent work-list recovery copy that only tells users to refresh', {
+    files: {
       'src/app/features/agents/AgentTasksTab.tsx': `
 export function AgentTasksTab() {
   return <p>Refresh this agent's work list.</p>
@@ -2515,32 +2249,25 @@ function agentRateLimitMessage(error) {
   return 'Wait a minute, then refresh this agent to load its work list.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-task-load-copy',
-          location: 'src/app/features/agents/AgentTasksTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-task-load-copy',
-          location: 'src/app/features/agents/model/taskErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-task-load-copy',
-          location: 'src/app/features/agents/model/taskErrorMessage.ts:7',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-task-load-copy',
+        location: 'src/app/features/agents/AgentTasksTab.tsx:3',
+      },
+      {
+        type: 'agent-task-load-copy',
+        location: 'src/app/features/agents/model/taskErrorMessage.ts:3',
+      },
+      {
+        type: 'agent-task-load-copy',
+        location: 'src/app/features/agents/model/taskErrorMessage.ts:7',
+      },
+    ],
   })
 
-  it('accepts agent work-list recovery copy that names the Work tab', () => {
-    const cwd = fixture({
-      'src/app/features/agents/model/taskErrorMessage.ts': `
+  acceptsCopy('accepts agent work-list recovery copy that names the Work tab', {
+    'src/app/features/agents/model/taskErrorMessage.ts': `
 function agentTasksErrorMessage(error) {
   return 'Open Agents, choose this agent again, then open Work to load the work list.'
 }
@@ -2549,72 +2276,55 @@ function agentRateLimitMessage(error) {
   return 'Wait a minute, then open Work again from this agent.'
 }
 `,
-      'src/app/features/agents/AgentTasksTab.tsx': `
+    'src/app/features/agents/AgentTasksTab.tsx': `
 export function AgentTasksTab() {
   return <p>Open Work again from this agent.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent work empty states that explain work appears without an entry point', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent work empty states that explain work appears without an entry point', {
+    files: {
       'src/app/features/agents/AgentTasksTab.tsx': `
 export function AgentTasksEmptyState() {
   return <p>Send a small task to this agent, or choose where tasks wait so this agent can receive them. Work will appear here.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-task-empty-copy',
-          location: 'src/app/features/agents/AgentTasksTab.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-task-empty-copy',
+        location: 'src/app/features/agents/AgentTasksTab.tsx:3',
+      },
+    ],
   })
 
-  it('accepts agent work empty states that point beginners to the task list', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentTasksTab.tsx': `
+  acceptsCopy('accepts agent work empty states that point beginners to the task list', {
+    'src/app/features/agents/AgentTasksTab.tsx': `
 export function AgentTasksEmptyState() {
   return <><p>Open the task list, choose New task, and pick this agent. Work will appear here after it is waiting or running.</p><a href="/tasks">Open task list</a></>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task waiting-place copy that hides the task queue name', () => {
-    const cwd = fixture({
+  flagsCopy('flags task waiting-place copy that hides the task queue name', {
+    files: {
       'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 export function AgentDetailView() {
   return <p>Choose this agent, or choose where tasks wait so this agent can receive them.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'task-waiting-place-copy',
         location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags agent tool errors that start with the failure instead of the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent tool errors that start with the failure instead of the next step', {
+    files: {
       'src/app/features/agents/model/pluginErrorMessage.ts': `
 function prefix() {
   return 'Tool change was not saved. The switch was returned to its previous setting.'
@@ -2626,32 +2336,25 @@ function listMessage() {
   return "Forge could not read this agent's tool list. Refresh the page."
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-plugin-error-copy',
-          location: 'src/app/features/agents/model/pluginErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-plugin-error-copy',
-          location: 'src/app/features/agents/model/pluginErrorMessage.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'agent-plugin-error-copy',
-          location: 'src/app/features/agents/model/pluginErrorMessage.ts:9',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-plugin-error-copy',
+        location: 'src/app/features/agents/model/pluginErrorMessage.ts:3',
+      },
+      {
+        type: 'agent-plugin-error-copy',
+        location: 'src/app/features/agents/model/pluginErrorMessage.ts:6',
+      },
+      {
+        type: 'agent-plugin-error-copy',
+        location: 'src/app/features/agents/model/pluginErrorMessage.ts:9',
+      },
+    ],
   })
 
-  it('accepts agent tool errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/agents/model/pluginErrorMessage.ts': `
+  acceptsCopy('accepts agent tool errors that start with the next step', {
+    'src/app/features/agents/model/pluginErrorMessage.ts': `
 function prefix() {
   return 'Go back to Agents, choose this agent again, then open Tools and try the tool change again. The switch was returned to its previous setting.'
 }
@@ -2662,13 +2365,10 @@ function listMessage() {
   return "Go back to Agents, choose this agent again, then open Tools and try the tool change again. The switch was returned to its previous setting. Forge could not read this agent's tool list."
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags member access errors that start with the failure instead of the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags member access errors that start with the failure instead of the next step', {
+    files: {
       'src/app/features/manage-members/model/resourceMemberErrorMessages.ts': `
 function resourceMemberErrorMessage() {
   return 'You do not have permission to manage people for this team. Ask an owner or admin to give you access.'
@@ -2698,48 +2398,41 @@ function oldMembersListMessage() {
   return 'Refresh the members list, then remove the person again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'resource-member-error-copy',
-          location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'resource-member-error-copy',
-          location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'resource-member-error-copy',
-          location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:11',
-        }),
-        expect.objectContaining({
-          type: 'resource-member-error-copy',
-          location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'resource-member-error-copy',
-          location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:19',
-        }),
-        expect.objectContaining({
-          type: 'resource-member-error-copy',
-          location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:23',
-        }),
-        expect.objectContaining({
-          type: 'resource-member-error-copy',
-          location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:27',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'resource-member-error-copy',
+        location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:3',
+      },
+      {
+        type: 'resource-member-error-copy',
+        location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:7',
+      },
+      {
+        type: 'resource-member-error-copy',
+        location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:11',
+      },
+      {
+        type: 'resource-member-error-copy',
+        location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:15',
+      },
+      {
+        type: 'resource-member-error-copy',
+        location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:19',
+      },
+      {
+        type: 'resource-member-error-copy',
+        location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:23',
+      },
+      {
+        type: 'resource-member-error-copy',
+        location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:27',
+      },
+    ],
   })
 
-  it('accepts member access errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/manage-members/model/resourceMemberErrorMessages.ts': `
+  acceptsCopy('accepts member access errors that start with the next step', {
+    'src/app/features/manage-members/model/resourceMemberErrorMessages.ts': `
 function resourceMemberErrorMessage() {
   return 'Ask an owner or admin to give you access, then open Members for this team.'
 }
@@ -2760,13 +2453,10 @@ function validationMessage() {
   return 'Check whether this person is the last owner, then try removing them again.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags member access role labels that expose maintainer jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags member access role labels that expose maintainer jargon', {
+    files: {
       'src/app/features/manage-members/ui/ResourceMembersModal.tsx': `
 const ROLE_OPTIONS = [
   { value: 'maintainer', label: 'Maintainer' },
@@ -2778,32 +2468,25 @@ function helper() {
   return 'Start with Member access. Choose Maintainer, Admin, or Owner only when this person needs to change work or manage access.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'resource-member-role-copy',
-          sample: expect.stringContaining("label: 'Maintainer'"),
-        }),
-        expect.objectContaining({
-          type: 'resource-member-role-copy',
-          sample: expect.stringContaining('Maintainer access'),
-        }),
-        expect.objectContaining({
-          type: 'resource-member-role-copy',
-          sample: expect.stringContaining('Choose Maintainer'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'resource-member-role-copy',
+        sample: expect.stringContaining("label: 'Maintainer'"),
+      },
+      {
+        type: 'resource-member-role-copy',
+        sample: expect.stringContaining('Maintainer access'),
+      },
+      {
+        type: 'resource-member-role-copy',
+        sample: expect.stringContaining('Choose Maintainer'),
+      },
+    ],
   })
 
-  it('accepts member access role labels that explain the ability in plain language', () => {
-    const cwd = fixture({
-      'src/app/features/manage-members/ui/ResourceMembersModal.tsx': `
+  acceptsCopy('accepts member access role labels that explain the ability in plain language', {
+    'src/app/features/manage-members/ui/ResourceMembersModal.tsx': `
 const ROLE_OPTIONS = [
   { value: 'maintainer', label: 'Can change work' },
 ]
@@ -2814,45 +2497,34 @@ function helper() {
   return 'Start with Member access. Choose Can change work, Admin access, or Owner access only when this person needs to change work or manage access.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags admin agent missing-field copy that does not tell users to refresh', () => {
-    const cwd = fixture({
+  flagsCopy('flags admin agent missing-field copy that does not tell users to refresh', {
+    files: {
       'src/app/features/admin/AgentsPanel.tsx': `
 function agentOwnerLabel(agent) {
   return agent.ownerEmail || 'Owner not reported yet'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'admin-agent-field-copy',
         location: 'src/app/features/admin/AgentsPanel.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts admin agent missing-field copy that tells users to refresh', () => {
-    const cwd = fixture({
-      'src/app/features/admin/AgentsPanel.tsx': `
+  acceptsCopy('accepts admin agent missing-field copy that tells users to refresh', {
+    'src/app/features/admin/AgentsPanel.tsx': `
 function agentOwnerLabel(agent) {
   return agent.ownerEmail || 'Refresh agents to load owner'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags chat-only lifecycle copy that sends beginners to a missing workspace', () => {
-    const cwd = fixture({
+  flagsCopy('flags chat-only lifecycle copy that sends beginners to a missing workspace', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   errors: {
@@ -2866,21 +2538,17 @@ export const en = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'agent-api-lifecycle-copy',
         location: 'src/app/shared/i18n/locales/en.ts:7',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags work-location labels that leave beginners without a concrete check step', () => {
-    const cwd = fixture({
+  flagsCopy('flags work-location labels that leave beginners without a concrete check step', {
+    files: {
       'src/app/entities/agent/model/runtime-kind.ts': `
 export function runtimeKindLabel(kind) {
   if (!kind) return 'Work location not reported'
@@ -2897,44 +2565,37 @@ export function legacyShortLabel(kind) {
   return kind ? 'Project files' : 'Refresh location'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'runtime-short-label-copy',
-          location: 'src/app/entities/agent/model/runtime-kind.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'runtime-short-label-copy',
-          location: 'src/app/entities/agent/model/runtime-kind.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'runtime-short-label-copy',
-          location: 'src/app/entities/agent/model/runtime-kind.ts:8',
-        }),
-        expect.objectContaining({
-          type: 'runtime-short-label-copy',
-          location: 'src/app/entities/agent/model/runtime-kind.ts:11',
-        }),
-        expect.objectContaining({
-          type: 'agent-setup-fallback-copy',
-          location: 'src/app/entities/agent/model/runtime-kind.ts:11',
-        }),
-        expect.objectContaining({
-          type: 'runtime-short-label-copy',
-          location: 'src/app/entities/agent/model/runtime-kind.ts:14',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'runtime-short-label-copy',
+        location: 'src/app/entities/agent/model/runtime-kind.ts:3',
+      },
+      {
+        type: 'runtime-short-label-copy',
+        location: 'src/app/entities/agent/model/runtime-kind.ts:7',
+      },
+      {
+        type: 'runtime-short-label-copy',
+        location: 'src/app/entities/agent/model/runtime-kind.ts:8',
+      },
+      {
+        type: 'runtime-short-label-copy',
+        location: 'src/app/entities/agent/model/runtime-kind.ts:11',
+      },
+      {
+        type: 'agent-setup-fallback-copy',
+        location: 'src/app/entities/agent/model/runtime-kind.ts:11',
+      },
+      {
+        type: 'runtime-short-label-copy',
+        location: 'src/app/entities/agent/model/runtime-kind.ts:14',
+      },
+    ],
   })
 
-  it('accepts work-location fallback labels that tell users to check setup', () => {
-    const cwd = fixture({
-      'src/app/entities/agent/model/runtime-kind.ts': `
+  acceptsCopy('accepts work-location fallback labels that tell users to check setup', {
+    'src/app/entities/agent/model/runtime-kind.ts': `
 export function runtimeKindLabel(kind) {
   if (!kind) return 'Check where it works'
 }
@@ -2944,13 +2605,10 @@ export function runtimeKindShortLabel(kind) {
   return 'Check location'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent setup fallback copy that leaves beginners guessing', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent setup fallback copy that leaves beginners guessing', {
+    files: {
       'src/app/entities/agent/model/display-labels.ts': `
 export function agentAiServiceLabel(provider) {
   return 'AI service needs review'
@@ -2979,64 +2637,57 @@ function fallbackCliToolLabel(tool) {
   return tool ? 'Work tool needs review' : 'Work tool not listed'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-setup-fallback-copy',
-          location: 'src/app/entities/agent/model/display-labels.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-setup-fallback-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-setup-fallback-copy',
-          location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-setup-fallback-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-setup-fallback-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-setup-fallback-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-setup-fallback-copy',
+        location: 'src/app/entities/agent/model/display-labels.ts:3',
+      },
+      {
+        type: 'agent-setup-fallback-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:3',
+      },
+      {
+        type: 'agent-setup-fallback-copy',
+        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:3',
+      },
+      {
+        type: 'agent-setup-fallback-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:3',
+      },
+      {
+        type: 'agent-setup-fallback-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:3',
+      },
+      {
+        type: 'agent-setup-fallback-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:6',
+      },
+    ],
   })
 
-  it('accepts agent setup fallback copy that tells beginners what to check', () => {
-    const cwd = fixture({
-      'src/app/entities/agent/model/display-labels.ts': `
+  acceptsCopy('accepts agent setup fallback copy that tells beginners what to check', {
+    'src/app/entities/agent/model/display-labels.ts': `
 export function agentAiServiceLabel(provider) {
   return provider ? 'Check AI service' : 'Check AI service'
 }
 `,
-      'src/app/entities/agent/model/agents.store.ts': `
+    'src/app/entities/agent/model/agents.store.ts': `
 export function cliToolLabel(tool) {
   return tool ? 'Check work tool' : 'Check AI service'
 }
 `,
-      'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
+    'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
 function runtimeLabel(runtime) {
   return runtime ? 'Check work location' : 'Check where this ran'
 }
 `,
-      'src/app/features/detail/HistoryTab.tsx': `
+    'src/app/features/detail/HistoryTab.tsx': `
 function runSourceLabel(run) {
   return run.provider ? 'an AI service shown in Settings' : 'a work tool shown in Settings'
 }
 `,
-      'src/app/features/settings/RuntimeSection.tsx': `
+    'src/app/features/settings/RuntimeSection.tsx': `
 function fallbackRuntimeLabel(runtime) {
   return runtime ? 'Check where files open' : 'Check where files open in Settings'
 }
@@ -3044,13 +2695,10 @@ function fallbackCliToolLabel(tool) {
   return tool ? 'Check work tool' : 'Check the work tool in Settings'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags clipboard failure copy that names browser clipboard access', () => {
-    const cwd = fixture({
+  flagsCopy('flags clipboard failure copy that names browser clipboard access', {
+    files: {
       'src/app/features/agents/CreateAgentModal.tsx': `
 const CLIPBOARD_UNAVAILABLE =
   'Copy is unavailable here (no clipboard access) - select the command text and copy it manually.'
@@ -3060,44 +2708,34 @@ function manualCopyFailureMessage(valueLabel) {
   return \`Copy did not work. Select the \${valueLabel} below and copy it yourself.\`
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'clipboard-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'clipboard-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'clipboard-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:3',
+      },
+      {
+        type: 'clipboard-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
+      },
+    ],
   })
 
-  it('accepts clipboard failure copy that tells people how to copy manually', () => {
-    const cwd = fixture({
-      'src/app/features/agents/CreateAgentModal.tsx': `
+  acceptsCopy('accepts clipboard failure copy that tells people how to copy manually', {
+    'src/app/features/agents/CreateAgentModal.tsx': `
 const CLIPBOARD_UNAVAILABLE =
   'Forge cannot copy from this browser. Select the setup text in the box, then copy it manually.'
 `,
-      'src/app/layouts/sidebar/ProjectTree.tsx': `
+    'src/app/layouts/sidebar/ProjectTree.tsx': `
 function manualCopyFailureMessage(valueLabel) {
   if (valueLabel === 'project reference') return 'Use this project reference only when another page or an owner or admin asks for it. Copy did not work, so select it below and copy it yourself.'
   return 'This link preview is the short text Forge makes from the project name. Copy did not work, so select it below and copy it yourself.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags billing checkpoint invoice copy that does not explain when invoices appear', () => {
-    const cwd = fixture({
+  flagsCopy('flags billing checkpoint invoice copy that does not explain when invoices appear', {
+    files: {
       'src/app/features/billing/BillingPage.tsx': `
 function BillingCheckpoint() {
   return {
@@ -3106,22 +2744,17 @@ function BillingCheckpoint() {
   }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'billing-checkpoint-copy',
         location: 'src/app/features/billing/BillingPage.tsx:5',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts billing checkpoint invoice copy that tells people when invoices appear', () => {
-    const cwd = fixture({
-      'src/app/features/billing/BillingPage.tsx': `
+  acceptsCopy('accepts billing checkpoint invoice copy that tells people when invoices appear', {
+    'src/app/features/billing/BillingPage.tsx': `
 function BillingCheckpoint() {
   return {
     label: 'Invoices',
@@ -3129,13 +2762,10 @@ function BillingCheckpoint() {
   }
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags billing usage copy that does not explain what creates usage', () => {
-    const cwd = fixture({
+  flagsCopy('flags billing usage copy that does not explain what creates usage', {
+    files: {
       'src/app/features/billing/BillingPage.tsx': `
 function BillingCheckpoint() {
   return {
@@ -3144,22 +2774,17 @@ function BillingCheckpoint() {
   }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'billing-usage-copy',
         location: 'src/app/features/billing/BillingPage.tsx:5',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts billing usage copy that explains what creates usage', () => {
-    const cwd = fixture({
-      'src/app/features/billing/BillingPage.tsx': `
+  acceptsCopy('accepts billing usage copy that explains what creates usage', {
+    'src/app/features/billing/BillingPage.tsx': `
 function BillingCheckpoint() {
   return {
     label: 'Capacity',
@@ -3167,109 +2792,82 @@ function BillingCheckpoint() {
   }
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags billing event usage copy that exposes audit-record jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags billing event usage copy that exposes audit-record jargon', {
+    files: {
       'src/app/features/billing/UsageMeter.tsx': `
 function metricCopy(metric) {
   return { description: 'Run updates, audit records, and timeline messages.' }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'billing-usage-audit-copy',
         location: 'src/app/features/billing/UsageMeter.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts billing event usage copy that uses change-history wording', () => {
-    const cwd = fixture({
-      'src/app/features/billing/UsageMeter.tsx': `
+  acceptsCopy('accepts billing event usage copy that uses change-history wording', {
+    'src/app/features/billing/UsageMeter.tsx': `
 function metricCopy(metric) {
   return { description: 'Work updates, change history, and timeline messages.' }
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags billing event usage labels that expose activity-event wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags billing event usage labels that expose activity-event wording', {
+    files: {
       'src/app/features/billing/UsageMeter.tsx': `
 function metricCopy(metric) {
   return { label: 'Activity events' }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'billing-usage-event-copy',
         location: 'src/app/features/billing/UsageMeter.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts billing event usage labels that describe work update history', () => {
-    const cwd = fixture({
-      'src/app/features/billing/UsageMeter.tsx': `
+  acceptsCopy('accepts billing event usage labels that describe work update history', {
+    'src/app/features/billing/UsageMeter.tsx': `
 function metricCopy(metric) {
   return { label: 'Work update history' }
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags billing agent usage descriptions that expose work-actor jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags billing agent usage descriptions that expose work-actor jargon', {
+    files: {
       'src/app/features/billing/UsageMeter.tsx': `
 function metricCopy(metric) {
   return { description: 'Managed work actors your team can run.' }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'billing-usage-agent-copy',
         location: 'src/app/features/billing/UsageMeter.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts billing agent usage descriptions that explain agents handle tasks', () => {
-    const cwd = fixture({
-      'src/app/features/billing/UsageMeter.tsx': `
+  acceptsCopy('accepts billing agent usage descriptions that explain agents handle tasks', {
+    'src/app/features/billing/UsageMeter.tsx': `
 function metricCopy(metric) {
   return { description: 'Agents your team can use to handle tasks.' }
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags billing usage actions that say review instead of check', () => {
-    const cwd = fixture({
+  flagsCopy('flags billing usage actions that say review instead of check', {
+    files: {
       'src/app/features/billing/UsageMeter.tsx': `
 function metricCopy() {
   return {
@@ -3278,28 +2876,24 @@ function metricCopy() {
   }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'billing-usage-action-copy',
-          location: 'src/app/features/billing/UsageMeter.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'billing-usage-action-copy',
-          location: 'src/app/features/billing/UsageMeter.tsx:5',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'billing-usage-action-copy',
+        location: 'src/app/features/billing/UsageMeter.tsx:4',
+      },
+      {
+        type: 'billing-usage-action-copy',
+        location: 'src/app/features/billing/UsageMeter.tsx:5',
+      },
+    ],
   })
 
-  it('flags billing setup copy that uses dead-end titles, setup-path, or workspace wording', () => {
-    const cwd = fixture({
-      'src/app/features/billing/BillingPage.tsx': `
+  flagsCopy(
+    'flags billing setup copy that uses dead-end titles, setup-path, or workspace wording',
+    {
+      files: {
+        'src/app/features/billing/BillingPage.tsx': `
 function BillingNotConfigured() {
   return (
     <div>
@@ -3313,44 +2907,38 @@ function BillingNotConfigured() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'billing-setup-copy',
           location: 'src/app/features/billing/BillingPage.tsx:5',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'billing-setup-copy',
           location: 'src/app/features/billing/BillingPage.tsx:6',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'billing-setup-copy',
           location: 'src/app/features/billing/BillingPage.tsx:7',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'billing-setup-copy',
           location: 'src/app/features/billing/BillingPage.tsx:8',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'billing-setup-copy',
           location: 'src/app/features/billing/BillingPage.tsx:9',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'billing-setup-copy',
           location: 'src/app/features/billing/BillingPage.tsx:10',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('accepts billing setup copy that gives a plain next step', () => {
-    const cwd = fixture({
-      'src/app/features/billing/BillingPage.tsx': `
+  acceptsCopy('accepts billing setup copy that gives a plain next step', {
+    'src/app/features/billing/BillingPage.tsx': `
 function BillingNotConfigured() {
   return (
     <div>
@@ -3362,13 +2950,10 @@ function BillingNotConfigured() {
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags billing plan copy that starts from no paid plan dead ends', () => {
-    const cwd = fixture({
+  flagsCopy('flags billing plan copy that starts from no paid plan dead ends', {
+    files: {
       'src/app/features/billing/PlanCard.tsx': `
 function PlanCard() {
   return (
@@ -3379,28 +2964,21 @@ function PlanCard() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'billing-plan-copy',
-          location: 'src/app/features/billing/PlanCard.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'billing-plan-copy',
-          location: 'src/app/features/billing/PlanCard.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'billing-plan-copy',
+        location: 'src/app/features/billing/PlanCard.tsx:5',
+      },
+      {
+        type: 'billing-plan-copy',
+        location: 'src/app/features/billing/PlanCard.tsx:6',
+      },
+    ],
   })
 
-  it('accepts billing plan copy that starts with the safe next step', () => {
-    const cwd = fixture({
-      'src/app/features/billing/PlanCard.tsx': `
+  acceptsCopy('accepts billing plan copy that starts with the safe next step', {
+    'src/app/features/billing/PlanCard.tsx': `
 function PlanCard() {
   return (
     <div>
@@ -3410,53 +2988,40 @@ function PlanCard() {
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags invoice receipt copy that does not explain when the link appears', () => {
-    const cwd = fixture({
+  flagsCopy('flags invoice receipt copy that does not explain when the link appears', {
+    files: {
       'src/app/features/billing/InvoiceList.tsx': `
 export function InvoiceList() {
   return <span>No link</span>
   return <p>Receipts and payment links will appear here after the first billing cycle.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'billing-receipt-link-copy',
-          location: 'src/app/features/billing/InvoiceList.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'billing-receipt-link-copy',
-          location: 'src/app/features/billing/InvoiceList.tsx:4',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'billing-receipt-link-copy',
+        location: 'src/app/features/billing/InvoiceList.tsx:3',
+      },
+      {
+        type: 'billing-receipt-link-copy',
+        location: 'src/app/features/billing/InvoiceList.tsx:4',
+      },
+    ],
   })
 
-  it('accepts invoice receipt copy that tells people when the link appears', () => {
-    const cwd = fixture({
-      'src/app/features/billing/InvoiceList.tsx': `
+  acceptsCopy('accepts invoice receipt copy that tells people when the link appears', {
+    'src/app/features/billing/InvoiceList.tsx': `
 export function InvoiceList() {
   return <span>Receipt appears after payment finishes</span>
   return <p>Start or change a plan to create the first invoice. After a charge is created, return here to open the payment link or download the receipt.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags billing errors that explain the failure before the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags billing errors that explain the failure before the next step', {
+    files: {
       'src/app/features/billing/model/billing.store.ts': `
 function billingErrorMessage() {
   return 'Refresh Billing to load usage. Forge could not connect while loading billing. Check your connection, then refresh Billing again.'
@@ -3468,49 +3033,39 @@ function billingActionErrors() {
   setActionError('The billing management page did not open. Try again or ask an owner or admin to check access.')
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'billing-error-copy',
-          location: 'src/app/features/billing/model/billing.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'billing-error-copy',
-          location: 'src/app/features/billing/BillingPage.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'billing-error-copy',
-          location: 'src/app/features/billing/BillingPage.tsx:4',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'billing-error-copy',
+        location: 'src/app/features/billing/model/billing.store.ts:3',
+      },
+      {
+        type: 'billing-error-copy',
+        location: 'src/app/features/billing/BillingPage.tsx:3',
+      },
+      {
+        type: 'billing-error-copy',
+        location: 'src/app/features/billing/BillingPage.tsx:4',
+      },
+    ],
   })
 
-  it('accepts billing errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/billing/model/billing.store.ts': `
+  acceptsCopy('accepts billing errors that start with the next step', {
+    'src/app/features/billing/model/billing.store.ts': `
 function billingErrorMessage() {
   return 'Check your connection, then choose Check billing again to load usage. Forge could not connect while loading billing.'
 }
 `,
-      'src/app/features/billing/BillingPage.tsx': `
+    'src/app/features/billing/BillingPage.tsx': `
 function billingActionErrors() {
   setActionError('Try opening the secure payment page again. If it still does not open, ask an owner or admin to check billing.')
   setActionError('Try opening the billing management page again. If it still does not open, ask an owner or admin to check access.')
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags analytics chart empty states that do not explain what creates data', () => {
-    const cwd = fixture({
+  flagsCopy('flags analytics chart empty states that do not explain what creates data', {
+    files: {
       'src/app/features/analytics/AnalyticsDashboard.tsx': `
 export function AnalyticsDashboard() {
   return (
@@ -3521,26 +3076,21 @@ export function AnalyticsDashboard() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'analytics-chart-empty-copy',
         location: 'src/app/features/analytics/AnalyticsDashboard.tsx:5',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'analytics-chart-empty-copy',
         location: 'src/app/features/analytics/AnalyticsDashboard.tsx:6',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts analytics chart empty states that explain how to create data', () => {
-    const cwd = fixture({
-      'src/app/features/analytics/AnalyticsDashboard.tsx': `
+  acceptsCopy('accepts analytics chart empty states that explain how to create data', {
+    'src/app/features/analytics/AnalyticsDashboard.tsx': `
 export function AnalyticsDashboard() {
   return (
     <div>
@@ -3550,13 +3100,10 @@ export function AnalyticsDashboard() {
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags analytics errors that start with the failure instead of the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags analytics errors that start with the failure instead of the next step', {
+    files: {
       'src/app/features/analytics/model/analytics.store.ts': `
 export function analyticsUnavailableMessage() {
   return 'Analytics could not load live activity. Refresh the dashboard.'
@@ -3566,26 +3113,21 @@ export function analyticsNetworkErrorMessage() {
   return 'Analytics could not reach the service. Check your connection, then refresh the dashboard.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'analytics-error-copy',
         location: 'src/app/features/analytics/model/analytics.store.ts:3',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'analytics-error-copy',
         location: 'src/app/features/analytics/model/analytics.store.ts:7',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts analytics errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/analytics/model/analytics.store.ts': `
+  acceptsCopy('accepts analytics errors that start with the next step', {
+    'src/app/features/analytics/model/analytics.store.ts': `
 export function analyticsUnavailableMessage() {
   return 'Open Analytics again. If this is a new workspace, run an agent task first.'
 }
@@ -3594,49 +3136,36 @@ export function analyticsNetworkErrorMessage() {
   return 'Check your connection, then open Analytics again. Analytics could not connect.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved item useful empty copy that does not explain how to rank items', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved item useful empty copy that does not explain how to rank items', {
+    files: {
       'src/app/features/analytics/ContextUsageDashboard.tsx': `
 const EMPTY_TOP_USEFUL = {
   title: 'No useful saved items yet',
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'analytics-useful-empty-copy',
-          location: 'src/app/features/analytics/ContextUsageDashboard.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'analytics-useful-empty-copy',
+        location: 'src/app/features/analytics/ContextUsageDashboard.tsx:3',
+      },
+    ],
   })
 
-  it('accepts saved item useful empty copy that tells users to mark items useful', () => {
-    const cwd = fixture({
-      'src/app/features/analytics/ContextUsageDashboard.tsx': `
+  acceptsCopy('accepts saved item useful empty copy that tells users to mark items useful', {
+    'src/app/features/analytics/ContextUsageDashboard.tsx': `
 const EMPTY_TOP_USEFUL = {
   title: 'Mark useful context items to rank them here',
   detail:
     'After a task uses a saved note or instruction, choose Useful in the task result to place it in this list.',
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved item review empty copy that says nothing instead of what is clear', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved item review empty copy that says nothing instead of what is clear', {
+    files: {
       'src/app/features/analytics/ContextUsageDashboard.tsx': `
 const EMPTY_NEEDS_REVIEW = {
   title: 'Nothing to check right now',
@@ -3647,32 +3176,25 @@ const EMPTY_STALE = {
   title: 'Nothing looks outdated',
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'analytics-review-empty-copy',
-          location: 'src/app/features/analytics/ContextUsageDashboard.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'analytics-review-empty-copy',
-          sample: expect.stringContaining('Review these before reuse'),
-        }),
-        expect.objectContaining({
-          type: 'analytics-review-empty-copy',
-          location: 'src/app/features/analytics/ContextUsageDashboard.tsx:8',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'analytics-review-empty-copy',
+        location: 'src/app/features/analytics/ContextUsageDashboard.tsx:3',
+      },
+      {
+        type: 'analytics-review-empty-copy',
+        sample: expect.stringContaining('Review these before reuse'),
+      },
+      {
+        type: 'analytics-review-empty-copy',
+        location: 'src/app/features/analytics/ContextUsageDashboard.tsx:8',
+      },
+    ],
   })
 
-  it('accepts saved item review empty copy that names the clear state', () => {
-    const cwd = fixture({
-      'src/app/features/analytics/ContextUsageDashboard.tsx': `
+  acceptsCopy('accepts saved item review empty copy that names the clear state', {
+    'src/app/features/analytics/ContextUsageDashboard.tsx': `
 const EMPTY_NEEDS_REVIEW = {
   title: 'No context items need checking',
   detail: 'Check these before agents reuse them because teammates marked them as outdated, incorrect, or sensitive.',
@@ -3682,100 +3204,75 @@ const EMPTY_STALE = {
   title: 'No context items look outdated',
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved item review copy that uses report-style wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved item review copy that uses report-style wording', {
+    files: {
       'src/app/features/analytics/ContextUsageDashboard.tsx': `
 const EMPTY_NEEDS_REVIEW = {
   title: 'No saved items need checking',
   detail: 'Check these before agents reuse them because people reported they may be outdated, incorrect, or sensitive.',
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'report-style-copy',
-          sample: expect.stringContaining('people reported they may be'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'report-style-copy',
+        sample: expect.stringContaining('people reported they may be'),
+      },
+    ],
   })
 
-  it('flags saved item analytics task labels that expose review jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved item analytics task labels that expose review jargon', {
+    files: {
       'src/app/features/analytics/ContextUsageDashboard.tsx': `
 const TASK_KIND_LABELS = {
   review: 'Review task',
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'analytics-task-kind-copy',
         location: 'src/app/features/analytics/ContextUsageDashboard.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts saved item analytics task labels that say what users check', () => {
-    const cwd = fixture({
-      'src/app/features/analytics/ContextUsageDashboard.tsx': `
+  acceptsCopy('accepts saved item analytics task labels that say what users check', {
+    'src/app/features/analytics/ContextUsageDashboard.tsx': `
 const TASK_KIND_LABELS = {
   review: 'Result check task',
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags analytics updated-time copy that does not tell users to refresh', () => {
-    const cwd = fixture({
+  flagsCopy('flags analytics updated-time copy that does not tell users to refresh', {
+    files: {
       'src/app/features/analytics/ContextUsageDashboard.tsx': `
 export function updatedAtLabel() {
   return 'time not available'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'analytics-updated-time-copy',
         location: 'src/app/features/analytics/ContextUsageDashboard.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts analytics updated-time copy that names the load action', () => {
-    const cwd = fixture({
-      'src/app/features/analytics/ContextUsageDashboard.tsx': `
+  acceptsCopy('accepts analytics updated-time copy that names the load action', {
+    'src/app/features/analytics/ContextUsageDashboard.tsx': `
 export function updatedAtLabel() {
   return 'Choose Load analytics again to update this time'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved item analytics refresh copy that does not name a concrete action', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved item analytics refresh copy that does not name a concrete action', {
+    files: {
       'src/app/features/analytics/ContextUsageDashboard.tsx': `
 function updatedAtLabel() {
   return 'Refresh analytics to update time'
@@ -3790,69 +3287,53 @@ function taskKindLabel() {
   return 'Refresh task type'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'analytics-refresh-copy',
-          location: 'src/app/features/analytics/ContextUsageDashboard.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'analytics-refresh-copy',
-          location: 'src/app/features/analytics/ContextUsageDashboard.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'analytics-refresh-copy',
-          location: 'src/app/features/analytics/ContextUsageDashboard.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'analytics-refresh-copy',
-          location: 'src/app/features/analytics/ContextUsageDashboard.tsx:12',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'analytics-refresh-copy',
+        location: 'src/app/features/analytics/ContextUsageDashboard.tsx:3',
+      },
+      {
+        type: 'analytics-refresh-copy',
+        location: 'src/app/features/analytics/ContextUsageDashboard.tsx:6',
+      },
+      {
+        type: 'analytics-refresh-copy',
+        location: 'src/app/features/analytics/ContextUsageDashboard.tsx:9',
+      },
+      {
+        type: 'analytics-refresh-copy',
+        location: 'src/app/features/analytics/ContextUsageDashboard.tsx:12',
+      },
+    ],
   })
 
-  it('flags optional saved item empty copy that does not explain how more items appear', () => {
-    const cwd = fixture({
+  flagsCopy('flags optional saved item empty copy that does not explain how more items appear', {
+    files: {
       'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
 export function InjectionPreviewModal() {
   return <PreviewSection empty="No other saved items were found." />
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'saved-item-optional-empty-copy',
-          location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'saved-item-optional-empty-copy',
+        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:3',
+      },
+    ],
   })
 
-  it('accepts optional saved item empty copy that explains what creates more items', () => {
-    const cwd = fixture({
-      'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
+  acceptsCopy('accepts optional saved item empty copy that explains what creates more items', {
+    'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
 export function InjectionPreviewModal() {
   return <PreviewSection empty="More context items appear here after tasks save helpful notes or instructions." />
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved item selection empty copy that says nothing instead of naming the list', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved item selection empty copy that says nothing instead of naming the list', {
+    files: {
       'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
 export function InjectionPreviewModal() {
   return (
@@ -3866,40 +3347,33 @@ export function InjectionPreviewModal() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'saved-item-selection-empty-copy',
-          location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'saved-item-selection-empty-copy',
-          location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'saved-item-selection-empty-copy',
-          location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'saved-item-selection-empty-copy',
-          location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:8',
-        }),
-        expect.objectContaining({
-          type: 'saved-item-selection-empty-copy',
-          location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:9',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'saved-item-selection-empty-copy',
+        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:5',
+      },
+      {
+        type: 'saved-item-selection-empty-copy',
+        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:6',
+      },
+      {
+        type: 'saved-item-selection-empty-copy',
+        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:7',
+      },
+      {
+        type: 'saved-item-selection-empty-copy',
+        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:8',
+      },
+      {
+        type: 'saved-item-selection-empty-copy',
+        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:9',
+      },
+    ],
   })
 
-  it('accepts saved item selection empty copy that names selected and pinned items', () => {
-    const cwd = fixture({
-      'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
+  acceptsCopy('accepts saved item selection empty copy that names selected and pinned items', {
+    'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
 export function InjectionPreviewModal() {
   return (
     <div>
@@ -3909,57 +3383,42 @@ export function InjectionPreviewModal() {
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task assignment status copy that does not tell users to choose an agent', () => {
-    const cwd = fixture({
+  flagsCopy('flags task assignment status copy that does not tell users to choose an agent', {
+    files: {
       'src/app/features/detail/HistoryTab.tsx': `
 function taskCheckIn() {
   return { title: 'No agent assigned yet' }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-agent-assignment-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-agent-assignment-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:3',
+      },
+    ],
   })
 
-  it('flags task list empty copy that does not point to the board action', () => {
-    const cwd = fixture({
+  flagsCopy('flags task list empty copy that does not point to the board action', {
+    files: {
       'src/app/features/list/ListView.tsx': `
 function EmptyList() {
   return 'Create one small task from the board first'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-list-empty-copy',
-          location: 'src/app/features/list/ListView.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-list-empty-copy',
+        location: 'src/app/features/list/ListView.tsx:3',
+      },
+    ],
   })
 
-  it('flags task list empty copy that asks beginners for expected proof', () => {
-    const cwd = fixture({
+  flagsCopy('flags task list empty copy that asks beginners for expected proof', {
+    files: {
       'src/app/features/list/ListView.tsx': `
 function EmptyList() {
   return [
@@ -3968,179 +3427,138 @@ function EmptyList() {
   ]
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-list-empty-copy',
-          location: 'src/app/features/list/ListView.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'task-list-empty-copy',
-          location: 'src/app/features/list/ListView.tsx:5',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-list-empty-copy',
+        location: 'src/app/features/list/ListView.tsx:4',
+      },
+      {
+        type: 'task-list-empty-copy',
+        location: 'src/app/features/list/ListView.tsx:5',
+      },
+    ],
   })
 
-  it('accepts task list empty copy that points to opening the board', () => {
-    const cwd = fixture({
-      'src/app/features/list/ListView.tsx': `
+  acceptsCopy('accepts task list empty copy that points to opening the board', {
+    'src/app/features/list/ListView.tsx': `
 function EmptyList() {
   return 'Use the board to create one small task first. Tell the agent what to send back. Open board to create task.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task list agent fallback copy that does not tell users to refresh', () => {
-    const cwd = fixture({
+  flagsCopy('flags task list agent fallback copy that does not tell users to refresh', {
+    files: {
       'src/app/features/list/ListView.tsx': `
 function taskAgentLabel(task) {
   return 'Agent not reported yet'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-agent-assignment-copy',
-          location: 'src/app/features/list/ListView.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-agent-assignment-copy',
+        location: 'src/app/features/list/ListView.tsx:3',
+      },
+    ],
   })
 
-  it('flags task form agent status copy that does not tell users to check agent status', () => {
-    const cwd = fixture({
+  flagsCopy('flags task form agent status copy that does not tell users to check agent status', {
+    files: {
       'src/app/features/board/TaskFormModal.tsx': `
 function agentStatusLabel() {
   return 'status not reported'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'task-form-agent-status-copy',
         location: 'src/app/features/board/TaskFormModal.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags task form agent status copy that uses refresh wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags task form agent status copy that uses refresh wording', {
+    files: {
       'src/app/features/board/TaskFormModal.tsx': `
 function agentStatusLabel() {
   return 'refresh agent status'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'task-form-agent-status-copy',
         location: 'src/app/features/board/TaskFormModal.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts task form agent status copy that tells users to check agent status', () => {
-    const cwd = fixture({
-      'src/app/features/board/TaskFormModal.tsx': `
+  acceptsCopy('accepts task form agent status copy that tells users to check agent status', {
+    'src/app/features/board/TaskFormModal.tsx': `
 function agentStatusLabel() {
   return 'check agent status'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task form review templates that require PR and branch terms', () => {
-    const cwd = fixture({
+  flagsCopy('flags task form review templates that require PR and branch terms', {
+    files: {
       'src/app/features/board/TaskFormModal.tsx': `
 const TASK_TEMPLATES = [{
   id: 'review',
   description: 'Change to check:\\n- Name the PR, branch, files, or behavior.'
 }]
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'task-form-review-template-copy',
         location: 'src/app/features/board/TaskFormModal.tsx:4',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts task form review templates that ask for a change or request plainly', () => {
-    const cwd = fixture({
-      'src/app/features/board/TaskFormModal.tsx': `
+  acceptsCopy('accepts task form review templates that ask for a change or request plainly', {
+    'src/app/features/board/TaskFormModal.tsx': `
 const TASK_TEMPLATES = [{
   id: 'review',
   description: 'Change to check:\\n- Name what changed and where a user would see it.'
 }]
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task form queue load copy that starts with the failure instead of the next step', () => {
-    const cwd = fixture({
-      'src/app/features/board/TaskFormModal.tsx': `
+  flagsCopy(
+    'flags task form queue load copy that starts with the failure instead of the next step',
+    {
+      files: {
+        'src/app/features/board/TaskFormModal.tsx': `
 function handleProjectChange() {
   return 'Task queues could not load for this project. Select the project again to retry.'
 }
 `,
-    })
+      },
+      exact: [
+        {
+          type: 'task-form-queue-load-copy',
+          location: 'src/app/features/board/TaskFormModal.tsx:3',
+        },
+      ],
+    }
+  )
 
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        type: 'task-form-queue-load-copy',
-        location: 'src/app/features/board/TaskFormModal.tsx:3',
-      }),
-    ])
-  })
-
-  it('accepts task form queue load copy that starts with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/board/TaskFormModal.tsx': `
+  acceptsCopy('accepts task form queue load copy that starts with the next step', {
+    'src/app/features/board/TaskFormModal.tsx': `
 function handleProjectChange() {
   return 'Select the project again to find the task queue. If it still does not load, open the Tasks page again or ask an owner to check the task queue in this project.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task support reference copy that does not tell users where to reopen the task', () => {
-    const cwd = fixture({
+  flagsCopy('flags task support reference copy that does not tell users where to reopen the task', {
+    files: {
       'src/app/pages/task-detail/index.tsx': `
 function taskSupportReference() {
   return 'Support reference not reported'
@@ -4164,48 +3582,41 @@ function taskUpdateGuide() {
   return 'Read the latest attempt before retrying.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-support-reference-copy',
-          location: 'src/app/pages/task-detail/index.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-support-reference-copy',
-          location: 'src/app/pages/task-detail/index.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'task-support-reference-copy',
-          location: 'src/app/pages/task-detail/index.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'task-support-reference-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-support-reference-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'task-support-reference-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'task-support-reference-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:10',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-support-reference-copy',
+        location: 'src/app/pages/task-detail/index.tsx:3',
+      },
+      {
+        type: 'task-support-reference-copy',
+        location: 'src/app/pages/task-detail/index.tsx:6',
+      },
+      {
+        type: 'task-support-reference-copy',
+        location: 'src/app/pages/task-detail/index.tsx:9',
+      },
+      {
+        type: 'task-support-reference-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:3',
+      },
+      {
+        type: 'task-support-reference-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:6',
+      },
+      {
+        type: 'task-support-reference-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:7',
+      },
+      {
+        type: 'task-support-reference-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:10',
+      },
+    ],
   })
 
-  it('accepts task support reference copy that tells users where to reopen the task', () => {
-    const cwd = fixture({
-      'src/app/pages/task-detail/index.tsx': `
+  acceptsCopy('accepts task support reference copy that tells users where to reopen the task', {
+    'src/app/pages/task-detail/index.tsx': `
 function taskSupportReference() {
   return 'Open this task again from the Tasks page to check the task help text.'
 }
@@ -4213,18 +3624,15 @@ function taskReferenceLabel(id) {
   return \`Task help text \${id}\`
 }
 `,
-      'src/app/features/detail/HistoryTab.tsx': `
+    'src/app/features/detail/HistoryTab.tsx': `
 function workAttemptReferenceLabel(id) {
   return 'Open this task again from the Tasks page to check the work help text.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task detail no-agent copy that does not point users to agent setup', () => {
-    const cwd = fixture({
+  flagsCopy('flags task detail no-agent copy that does not point users to agent setup', {
+    files: {
       'src/app/pages/task-detail/index.tsx': `
 function emptyAgents() {
   return 'No available agent can take this task right now.'
@@ -4235,44 +3643,34 @@ function noAgentError() {
   return 'No agent is available for this task. Start an agent or wait for one to finish, then try again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-detail-agent-setup-copy',
-          location: 'src/app/pages/task-detail/index.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-agent-setup-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-detail-agent-setup-copy',
+        location: 'src/app/pages/task-detail/index.tsx:3',
+      },
+      {
+        type: 'task-detail-agent-setup-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:3',
+      },
+    ],
   })
 
-  it('accepts task detail no-agent copy that points users to agent setup', () => {
-    const cwd = fixture({
-      'src/app/pages/task-detail/index.tsx': `
+  acceptsCopy('accepts task detail no-agent copy that points users to agent setup', {
+    'src/app/pages/task-detail/index.tsx': `
 function emptyAgents() {
   return 'Open Agents to start or connect an agent, then open this task again from the Tasks page.'
 }
 `,
-      'src/app/features/detail/taskDetailErrorMessages.ts': `
+    'src/app/features/detail/taskDetailErrorMessages.ts': `
 function noAgentError() {
   return 'No agent can take this task right now. Open Agents to start or connect an agent, then open this task again from the Tasks page.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent configuration detail copy that does not tell users what to refresh', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent configuration detail copy that does not tell users what to refresh', {
+    files: {
       'src/app/features/agents/AgentConfigTab.tsx': `
 function modelLabel() {
   return 'AI model not reported'
@@ -4286,32 +3684,25 @@ function emptyInstructionBadge() {
   return 'No instructions'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-config-detail-copy',
-          location: 'src/app/features/agents/AgentConfigTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-config-detail-copy',
-          location: 'src/app/features/agents/AgentConfigTab.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'agent-config-detail-copy',
-          location: 'src/app/features/agents/AgentConfigTab.tsx:11',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-config-detail-copy',
+        location: 'src/app/features/agents/AgentConfigTab.tsx:3',
+      },
+      {
+        type: 'agent-config-detail-copy',
+        location: 'src/app/features/agents/AgentConfigTab.tsx:7',
+      },
+      {
+        type: 'agent-config-detail-copy',
+        location: 'src/app/features/agents/AgentConfigTab.tsx:11',
+      },
+    ],
   })
 
-  it('accepts agent configuration detail copy that names what to check', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentConfigTab.tsx': `
+  acceptsCopy('accepts agent configuration detail copy that names what to check', {
+    'src/app/features/agents/AgentConfigTab.tsx': `
 function modelLabel() {
   return 'Check AI service choice'
 }
@@ -4324,13 +3715,10 @@ function emptyInstructionBadge() {
   return 'Add instructions'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent instruction save errors that hide the next step behind the failure', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent instruction save errors that hide the next step behind the failure', {
+    files: {
       'src/app/features/agents/AgentConfigTab.tsx': `
 function promptProfileSaveErrorMessage() {
   return 'Agent instructions were not saved. Refresh this agent, confirm it is still a chat-only agent, then save again. Ask an admin to check your agent access if it keeps failing.'
@@ -4345,52 +3733,42 @@ function agentValidationMessage() {
   return 'Agent instructions were not saved. Review the instructions, then try again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-config-save-copy',
-          location: 'src/app/features/agents/AgentConfigTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-config-save-copy',
-          location: 'src/app/shared/model/agents.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-config-save-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-config-save-copy',
+        location: 'src/app/features/agents/AgentConfigTab.tsx:3',
+      },
+      {
+        type: 'agent-config-save-copy',
+        location: 'src/app/shared/model/agents.store.ts:3',
+      },
+      {
+        type: 'agent-config-save-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:3',
+      },
+    ],
   })
 
-  it('accepts agent instruction save errors that start with the next action', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentConfigTab.tsx': `
+  acceptsCopy('accepts agent instruction save errors that start with the next action', {
+    'src/app/features/agents/AgentConfigTab.tsx': `
 function promptProfileSaveErrorMessage() {
   return 'Open Agents, choose this simple chat agent again, then save again. If it keeps failing, ask an owner or admin to check your agent access. Agent instructions were not saved.'
 }
 `,
-      'src/app/shared/model/agents.store.ts': `
+    'src/app/shared/model/agents.store.ts': `
 const AGENT_INSTRUCTIONS_ERROR =
   'Check the instruction text, open this agent again, then save the instructions again.'
 `,
-      'src/app/entities/agent/model/agents.store.ts': `
+    'src/app/entities/agent/model/agents.store.ts': `
 function agentValidationMessage() {
   return 'Check the instruction text, open this agent again, then save the instructions again.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent model fallback copy that does not tell users what to refresh', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent model fallback copy that does not tell users what to refresh', {
+    files: {
       'src/app/entities/agent/model/agents.store.ts': `
 const info = {
   model: 'Check AI model',
@@ -4406,49 +3784,39 @@ function modelLabel() {
   return 'Check AI model'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-model-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-model-copy',
-          location: 'src/app/shared/model/agents.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-model-copy',
-          location: 'src/app/features/agents/AgentConfigTab.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-model-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:3',
+      },
+      {
+        type: 'agent-model-copy',
+        location: 'src/app/shared/model/agents.store.ts:3',
+      },
+      {
+        type: 'agent-model-copy',
+        location: 'src/app/features/agents/AgentConfigTab.tsx:3',
+      },
+    ],
   })
 
-  it('accepts agent model fallback copy that tells users to check the AI service choice', () => {
-    const cwd = fixture({
-      'src/app/entities/agent/model/agents.store.ts': `
+  acceptsCopy('accepts agent model fallback copy that tells users to check the AI service choice', {
+    'src/app/entities/agent/model/agents.store.ts': `
 const info = {
   model: 'Check AI service choice',
 }
 `,
-      'src/app/shared/model/agents.store.ts': `
+    'src/app/shared/model/agents.store.ts': `
 const info = {
   model: agent.model ?? agent.cliTool ?? 'Check AI service choice',
 }
 `,
-      'src/app/features/agents/AgentConfigTab.tsx': `
+    'src/app/features/agents/AgentConfigTab.tsx': `
 function modelLabel() {
   return 'Check AI service choice'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
   it('flags agent AI service fallback copy that does not tell users what to refresh', () => {
@@ -4492,30 +3860,26 @@ function cliToolToProvider() {
     expect(result.findings).toHaveLength(3)
   })
 
-  it('accepts agent AI service fallback copy that tells users what to check', () => {
-    const cwd = fixture({
-      'src/app/entities/agent/model/display-labels.ts': `
+  acceptsCopy('accepts agent AI service fallback copy that tells users what to check', {
+    'src/app/entities/agent/model/display-labels.ts': `
 function agentAiServiceLabel() {
   return 'Check AI service'
 }
 `,
-      'src/app/entities/agent/model/agents.store.ts': `
+    'src/app/entities/agent/model/agents.store.ts': `
 function managedToAgentInfo() {
   return { provider: 'Check AI service' }
 }
 `,
-      'src/app/shared/model/agents.store.ts': `
+    'src/app/shared/model/agents.store.ts': `
 function cliToolToProvider() {
   return 'Check AI service'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags create-agent work-style labels that do not say where the agent works', () => {
-    const cwd = fixture({
+  flagsCopy('flags create-agent work-style labels that do not say where the agent works', {
+    files: {
       'src/app/features/agents/CreateAgentModal.tsx': `
 function createReviewItems() {
   return [{ label: 'Work style', value: 'Claude in a managed workspace' }]
@@ -4524,27 +3888,21 @@ function WorkStylePicker() {
   return <label>Choose work style</label>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'create-agent-work-location-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'create-agent-work-location-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'create-agent-work-location-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:3',
+      },
+      {
+        type: 'create-agent-work-location-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:6',
+      },
+    ],
   })
 
-  it('flags create-agent starter template hints that only say they fill the name', () => {
-    const cwd = fixture({
+  flagsCopy('flags create-agent starter template hints that only say they fill the name', {
+    files: {
       'src/app/features/agents/CreateAgentModal.tsx': `
 function TemplateHint() {
   return <span>Fills in the agent name</span>
@@ -4560,43 +3918,38 @@ function applyRoleTemplate() {
   return null
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-template-role-copy',
-          sample: expect.stringContaining('Fills in the agent name'),
-        }),
-        expect.objectContaining({
-          type: 'agent-template-role-copy',
-          sample: expect.stringContaining('Frontend Agent'),
-        }),
-        expect.objectContaining({
-          type: 'agent-template-role-copy',
-          sample: expect.stringContaining('Review work'),
-        }),
-        expect.objectContaining({
-          type: 'agent-template-role-copy',
-          sample: expect.stringContaining('Review Helper'),
-        }),
-        expect.objectContaining({
-          type: 'agent-template-role-copy',
-          sample: expect.stringContaining('AGENT_ROLE_TEMPLATES'),
-        }),
-        expect.objectContaining({
-          type: 'agent-template-role-copy',
-          sample: expect.stringContaining('applyRoleTemplate'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-template-role-copy',
+        sample: expect.stringContaining('Fills in the agent name'),
+      },
+      {
+        type: 'agent-template-role-copy',
+        sample: expect.stringContaining('Frontend Agent'),
+      },
+      {
+        type: 'agent-template-role-copy',
+        sample: expect.stringContaining('Review work'),
+      },
+      {
+        type: 'agent-template-role-copy',
+        sample: expect.stringContaining('Review Helper'),
+      },
+      {
+        type: 'agent-template-role-copy',
+        sample: expect.stringContaining('AGENT_ROLE_TEMPLATES'),
+      },
+      {
+        type: 'agent-template-role-copy',
+        sample: expect.stringContaining('applyRoleTemplate'),
+      },
+    ],
   })
 
-  it('accepts create-agent starter template hints that explain the filled fields plainly', () => {
-    const cwd = fixture({
+  acceptsCopy(
+    'accepts create-agent starter template hints that explain the filled fields plainly',
+    {
       'src/app/features/agents/CreateAgentModal.tsx': `
 function TemplateHint() {
   return <span>Fills in the name and first task</span>
@@ -4606,14 +3959,11 @@ const AGENT_STARTER_TEMPLATES = [{
   name: 'Result Check Helper'
 }]
 `,
-    })
+    }
+  )
 
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
-  })
-
-  it('accepts create-agent labels that ask where the agent works', () => {
-    const cwd = fixture({
-      'src/app/features/agents/CreateAgentModal.tsx': `
+  acceptsCopy('accepts create-agent labels that ask where the agent works', {
+    'src/app/features/agents/CreateAgentModal.tsx': `
 function createReviewItems() {
   return [{ label: 'Where it works', value: 'Claude with project files' }]
 }
@@ -4621,13 +3971,10 @@ function WorkLocationPicker() {
   return <label>Where should this agent work?</label>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags create-agent confirmation copy that exposes setup state and model jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags create-agent confirmation copy that exposes setup state and model jargon', {
+    files: {
       'src/app/features/agents/CreateAgentModal.tsx': `
 function createReviewItems() {
   return [{ label: 'Created state', value: 'Ready for chat and review after the AI service is connected.' }]
@@ -4663,72 +4010,65 @@ function OldProviderSelect() {
   return <option>{option.label} · {option.model}</option>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'create-agent-confirmation-copy',
-          sample: expect.stringContaining('Created state'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-confirmation-copy',
-          sample: expect.stringContaining('Chat-only AI service'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-confirmation-copy',
-          sample: expect.stringContaining('chat and review'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-confirmation-copy',
-          sample: expect.stringContaining('planning, writing, and review'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-confirmation-copy',
-          sample: expect.stringContaining('assign a result check'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-confirmation-copy',
-          sample: expect.stringContaining('Fills in name and starter task instructions'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-confirmation-copy',
-          sample: expect.stringContaining('Fills in name and instructions'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-confirmation-copy',
-          sample: expect.stringContaining('questions, planning, writing, and checking results'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-confirmation-copy',
-          sample: expect.stringContaining('result-check task'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-confirmation-copy',
-          sample: expect.stringContaining('Choose an AI service and AI model'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-confirmation-copy',
-          sample: expect.stringContaining('AI model'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-confirmation-copy',
-          sample: expect.stringContaining('Model used'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-confirmation-copy',
-          sample: expect.stringContaining('option.model'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'create-agent-confirmation-copy',
+        sample: expect.stringContaining('Created state'),
+      },
+      {
+        type: 'create-agent-confirmation-copy',
+        sample: expect.stringContaining('Chat-only AI service'),
+      },
+      {
+        type: 'create-agent-confirmation-copy',
+        sample: expect.stringContaining('chat and review'),
+      },
+      {
+        type: 'create-agent-confirmation-copy',
+        sample: expect.stringContaining('planning, writing, and review'),
+      },
+      {
+        type: 'create-agent-confirmation-copy',
+        sample: expect.stringContaining('assign a result check'),
+      },
+      {
+        type: 'create-agent-confirmation-copy',
+        sample: expect.stringContaining('Fills in name and starter task instructions'),
+      },
+      {
+        type: 'create-agent-confirmation-copy',
+        sample: expect.stringContaining('Fills in name and instructions'),
+      },
+      {
+        type: 'create-agent-confirmation-copy',
+        sample: expect.stringContaining('questions, planning, writing, and checking results'),
+      },
+      {
+        type: 'create-agent-confirmation-copy',
+        sample: expect.stringContaining('result-check task'),
+      },
+      {
+        type: 'create-agent-confirmation-copy',
+        sample: expect.stringContaining('Choose an AI service and AI model'),
+      },
+      {
+        type: 'create-agent-confirmation-copy',
+        sample: expect.stringContaining('AI model'),
+      },
+      {
+        type: 'create-agent-confirmation-copy',
+        sample: expect.stringContaining('Model used'),
+      },
+      {
+        type: 'create-agent-confirmation-copy',
+        sample: expect.stringContaining('option.model'),
+      },
+    ],
   })
 
-  it('accepts create-agent confirmation copy that explains the next state plainly', () => {
-    const cwd = fixture({
-      'src/app/features/agents/CreateAgentModal.tsx': `
+  acceptsCopy('accepts create-agent confirmation copy that explains the next state plainly', {
+    'src/app/features/agents/CreateAgentModal.tsx': `
 function createReviewItems() {
   return [{ label: 'After creation', value: 'Ready for questions and result checks after the AI service is connected.' }]
 }
@@ -4748,13 +4088,10 @@ function HelpText() {
   return <p>This comes from the checked AI service in Settings. You do not need to change it here.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags create-agent work-area copy that exposes workspace internals', () => {
-    const cwd = fixture({
+  flagsCopy('flags create-agent work-area copy that exposes workspace internals', {
+    files: {
       'src/app/features/agents/CreateAgentModal.tsx': `
 function runtimeFitFor() {
   return [{ label: 'Agent location', value: 'Forge project area' }]
@@ -4763,40 +4100,33 @@ function HelpText() {
   return <><p>Uses a ready workspace managed by Forge for file work.</p><p>Forge prepares this project area for the agent.</p><p>Forge prepares this project workspace for the agent.</p></>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'create-agent-work-area-copy',
-          sample: expect.stringContaining('Agent location'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-work-area-copy',
-          sample: expect.stringContaining('Forge project area'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-work-area-copy',
-          sample: expect.stringContaining('ready workspace managed by Forge'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-work-area-copy',
-          sample: expect.stringContaining('Forge prepares this project area'),
-        }),
-        expect.objectContaining({
-          type: 'create-agent-work-area-copy',
-          sample: expect.stringContaining('project workspace'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'create-agent-work-area-copy',
+        sample: expect.stringContaining('Agent location'),
+      },
+      {
+        type: 'create-agent-work-area-copy',
+        sample: expect.stringContaining('Forge project area'),
+      },
+      {
+        type: 'create-agent-work-area-copy',
+        sample: expect.stringContaining('ready workspace managed by Forge'),
+      },
+      {
+        type: 'create-agent-work-area-copy',
+        sample: expect.stringContaining('Forge prepares this project area'),
+      },
+      {
+        type: 'create-agent-work-area-copy',
+        sample: expect.stringContaining('project workspace'),
+      },
+    ],
   })
 
-  it('accepts create-agent work-area copy that explains project files plainly', () => {
-    const cwd = fixture({
-      'src/app/features/agents/CreateAgentModal.tsx': `
+  acceptsCopy('accepts create-agent work-area copy that explains project files plainly', {
+    'src/app/features/agents/CreateAgentModal.tsx': `
 function runtimeFitFor() {
   return [{ label: 'Where it works', value: 'Shared project folder' }]
 }
@@ -4804,45 +4134,34 @@ function HelpText() {
   return <><p>Forge opens the shared project folder for file work.</p><p>Forge opens the shared project folder for the agent.</p></>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags create-agent management copy that hides the task outcome', () => {
-    const cwd = fixture({
+  flagsCopy('flags create-agent management copy that hides the task outcome', {
+    files: {
       'src/app/features/agents/CreateAgentModal.tsx': `
 export function CreateAgentModal() {
   return <p>Agent managed by Forge</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'create-agent-management-copy',
         location: 'src/app/features/agents/CreateAgentModal.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts create-agent management copy that explains the task outcome', () => {
-    const cwd = fixture({
-      'src/app/features/agents/CreateAgentModal.tsx': `
+  acceptsCopy('accepts create-agent management copy that explains the task outcome', {
+    'src/app/features/agents/CreateAgentModal.tsx': `
 export function CreateAgentModal() {
   return <p>This computer handles tasks</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent display copy that exposes managed-workspace internals', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent display copy that exposes managed-workspace internals', {
+    files: {
       'src/app/entities/agent/model/display-labels.ts': `
 function agentRuntimeLabel() {
   return 'OpenCode in a managed workspace'
@@ -4918,108 +4237,101 @@ function AgentOverview() {
   return <><p>Project area it can use</p><p>Default project area</p><p>This agent can edit files in a shared project area.</p></>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-work-area-display-copy',
-          sample: expect.stringContaining('in a managed workspace'),
-        }),
-        expect.objectContaining({
-          type: 'agent-work-area-display-copy',
-          sample: expect.stringContaining('Managed workspace'),
-        }),
-        expect.objectContaining({
-          type: 'agent-work-area-display-copy',
-          sample: expect.stringContaining('managed workspace setup'),
-        }),
-        expect.objectContaining({
-          type: 'agent-work-area-display-copy',
-          sample: expect.stringContaining('Forge-managed project workspace'),
-        }),
-        expect.objectContaining({
-          type: 'agent-work-area-display-copy',
-          sample: expect.stringContaining('Ready in managed workspace'),
-        }),
-        expect.objectContaining({
-          type: 'agent-work-area-display-copy',
-          sample: expect.stringContaining('托管工作区'),
-        }),
-        expect.objectContaining({
-          type: 'agent-work-area-display-copy',
-          sample: expect.stringContaining('Workspace project folder'),
-        }),
-        expect.objectContaining({
-          type: 'agent-work-area-display-copy',
-          sample: expect.stringContaining('Project area it can use'),
-        }),
-        expect.objectContaining({
-          type: 'agent-work-area-display-copy',
-          sample: expect.stringContaining('Default project area'),
-        }),
-        expect.objectContaining({
-          type: 'agent-work-area-display-copy',
-          sample: expect.stringContaining('shared project area'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-work-area-display-copy',
+        sample: expect.stringContaining('in a managed workspace'),
+      },
+      {
+        type: 'agent-work-area-display-copy',
+        sample: expect.stringContaining('Managed workspace'),
+      },
+      {
+        type: 'agent-work-area-display-copy',
+        sample: expect.stringContaining('managed workspace setup'),
+      },
+      {
+        type: 'agent-work-area-display-copy',
+        sample: expect.stringContaining('Forge-managed project workspace'),
+      },
+      {
+        type: 'agent-work-area-display-copy',
+        sample: expect.stringContaining('Ready in managed workspace'),
+      },
+      {
+        type: 'agent-work-area-display-copy',
+        sample: expect.stringContaining('托管工作区'),
+      },
+      {
+        type: 'agent-work-area-display-copy',
+        sample: expect.stringContaining('Workspace project folder'),
+      },
+      {
+        type: 'agent-work-area-display-copy',
+        sample: expect.stringContaining('Project area it can use'),
+      },
+      {
+        type: 'agent-work-area-display-copy',
+        sample: expect.stringContaining('Default project area'),
+      },
+      {
+        type: 'agent-work-area-display-copy',
+        sample: expect.stringContaining('shared project area'),
+      },
+    ],
   })
 
-  it('accepts agent display copy that explains project files plainly', () => {
-    const cwd = fixture({
-      'src/app/entities/agent/model/display-labels.ts': `
+  acceptsCopy('accepts agent display copy that explains project files plainly', {
+    'src/app/entities/agent/model/display-labels.ts': `
 function agentRuntimeLabel() {
   return 'OpenCode with project files'
 }
 `,
-      'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
+    'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
 function runtimeLabel() {
   return 'Project files'
 }
 `,
-      'src/app/features/analytics/ContextUsageDashboard.tsx': `
+    'src/app/features/analytics/ContextUsageDashboard.tsx': `
 const RUNTIME_LABELS = { container: 'Project files' }
 `,
-      'src/app/features/agents/AgentKindBadge.tsx': `
+    'src/app/features/agents/AgentKindBadge.tsx': `
 export function AgentKindBadge() {
   return <span title="Works with shared project files. It can change files.">Project files</span>
 }
 `,
-      'src/app/features/agents/AgentConfigTab.tsx': `
+    'src/app/features/agents/AgentConfigTab.tsx': `
 function Connection() {
   return <p>Ready with project files</p>
 }
 `,
-      'src/app/features/detail/HistoryTab.tsx': `
+    'src/app/features/detail/HistoryTab.tsx': `
 function runSourceLabel() {
   return 'project files'
 }
 `,
-      'src/app/features/settings/ResourcesSection.tsx': `
+    'src/app/features/settings/ResourcesSection.tsx': `
 function ResourceProfilesEmptyState() {
   return <p>Return here before creating agents that edit project files.</p>
 }
 `,
-      'src/app/features/settings/RuntimeSection.tsx': `
+    'src/app/features/settings/RuntimeSection.tsx': `
 function fallbackRuntimeLabel() {
   return 'Project files'
 }
 `,
-      'src/app/shared/i18n/locales/en.ts': `
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   runtimeLabels: { container: 'Project files' },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   runtimeLabels: { container: '项目文件' },
 }
 `,
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+    'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function agentFolderLabel() {
   return 'Default project folder'
 }
@@ -5027,13 +4339,10 @@ function AgentOverview() {
   return <><p>Project files it can use</p><p>Shared project files</p><p>This agent can edit shared project files.</p></>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags create-agent project labels that do not explain where new tasks start', () => {
-    const cwd = fixture({
+  flagsCopy('flags create-agent project labels that do not explain where new tasks start', {
+    files: {
       'src/app/features/agents/CreateAgentModal.tsx': `
 function createReviewItems() {
   return [{ label: 'Primary project', value: 'Platform' }]
@@ -5042,28 +4351,21 @@ function ProjectReadiness() {
   return <p>New tasks start from the Primary Project selected above.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'create-agent-project-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'create-agent-project-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'create-agent-project-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:3',
+      },
+      {
+        type: 'create-agent-project-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:6',
+      },
+    ],
   })
 
-  it('accepts create-agent project labels that explain where new tasks start', () => {
-    const cwd = fixture({
-      'src/app/features/agents/CreateAgentModal.tsx': `
+  acceptsCopy('accepts create-agent project labels that explain where new tasks start', {
+    'src/app/features/agents/CreateAgentModal.tsx': `
 function createReviewItems() {
   return [{ label: 'Project for new tasks', value: 'Platform' }]
 }
@@ -5071,13 +4373,10 @@ function ProjectReadiness() {
   return <p>New tasks start from the project shown above.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags access level fallback copy that does not tell users what to check', () => {
-    const cwd = fixture({
+  flagsCopy('flags access level fallback copy that does not tell users what to check', {
+    files: {
       'src/app/entities/user/model/roleLabels.ts': `
 function userRoleLabel() {
   return 'Access level not reported'
@@ -5086,60 +4385,46 @@ function userRoleLabel() {
   return { operator: 'Operator' }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'access-level-copy',
-          location: 'src/app/entities/user/model/roleLabels.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'access-level-copy',
-          location: 'src/app/entities/user/model/roleLabels.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'access-level-copy',
-          location: 'src/app/entities/user/model/roleLabels.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'access-level-copy',
-          location: 'src/app/entities/user/model/roleLabels.ts:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'access-level-copy',
+        location: 'src/app/entities/user/model/roleLabels.ts:3',
+      },
+      {
+        type: 'access-level-copy',
+        location: 'src/app/entities/user/model/roleLabels.ts:4',
+      },
+      {
+        type: 'access-level-copy',
+        location: 'src/app/entities/user/model/roleLabels.ts:5',
+      },
+      {
+        type: 'access-level-copy',
+        location: 'src/app/entities/user/model/roleLabels.ts:6',
+      },
+    ],
   })
 
-  it('accepts access level fallback copy that tells users to check Account settings', () => {
-    const cwd = fixture({
-      'src/app/entities/user/model/roleLabels.ts': `
+  acceptsCopy('accepts access level fallback copy that tells users to check Account settings', {
+    'src/app/entities/user/model/roleLabels.ts': `
 function userRoleLabel() {
   return 'Check access in Account settings'
   return 'Check access level'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('accepts task assignment status copy that tells users to choose an agent', () => {
-    const cwd = fixture({
-      'src/app/features/detail/HistoryTab.tsx': `
+  acceptsCopy('accepts task assignment status copy that tells users to choose an agent', {
+    'src/app/features/detail/HistoryTab.tsx': `
 function taskCheckIn() {
   return { title: 'Choose an agent to start this task' }
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags timeline empty titles that do not tell users how to begin', () => {
-    const cwd = fixture({
+  flagsCopy('flags timeline empty titles that do not tell users how to begin', {
+    files: {
       'src/app/widgets/views/TimelineView.tsx': `
 export function TimelineView() {
   return (
@@ -5156,51 +4441,41 @@ function drawTimeline(ctx) {
   ctx.fillText('Waiting for run events')
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'timeline-empty-copy',
-          location: 'src/app/widgets/views/TimelineView.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'timeline-empty-copy',
-          location: 'src/app/widgets/views/TimelineView.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'timeline-empty-copy',
-          location: 'src/app/widgets/views/TimelineView.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'timeline-empty-copy',
-          location: 'src/app/widgets/views/TimelineView.tsx:8',
-        }),
-        expect.objectContaining({
-          type: 'timeline-empty-copy',
-          location: 'src/app/widgets/views/TimelineView.tsx:14',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'timeline-empty-copy',
+        location: 'src/app/widgets/views/TimelineView.tsx:5',
+      },
+      {
+        type: 'timeline-empty-copy',
+        location: 'src/app/widgets/views/TimelineView.tsx:6',
+      },
+      {
+        type: 'timeline-empty-copy',
+        location: 'src/app/widgets/views/TimelineView.tsx:7',
+      },
+      {
+        type: 'timeline-empty-copy',
+        location: 'src/app/widgets/views/TimelineView.tsx:8',
+      },
+      {
+        type: 'timeline-empty-copy',
+        location: 'src/app/widgets/views/TimelineView.tsx:14',
+      },
+    ],
   })
 
-  it('accepts timeline empty titles that tell users how to begin', () => {
-    const cwd = fixture({
-      'src/app/widgets/views/TimelineView.tsx': `
+  acceptsCopy('accepts timeline empty titles that tell users how to begin', {
+    'src/app/widgets/views/TimelineView.tsx': `
 export function TimelineView() {
   return <p>Open the task board to start the timeline</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags visual map empty titles that do not tell users to open Agents', () => {
-    const cwd = fixture({
+  flagsCopy('flags visual map empty titles that do not tell users to open Agents', {
+    files: {
       'src/app/widgets/views/Workshop3DView.tsx': `
 export function Workshop3DEmptyState() {
   return (
@@ -5230,48 +4505,41 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'workshop-3d-empty-copy',
-          location: 'src/app/widgets/views/Workshop3DView.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'workshop-3d-empty-copy',
-          location: 'src/app/widgets/views/Workshop3DView.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'workshop-3d-empty-copy',
-          location: 'src/app/widgets/views/Workshop3DView.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'workshop-3d-empty-copy',
-          location: 'src/app/widgets/views/Workshop3DView.tsx:8',
-        }),
-        expect.objectContaining({
-          type: 'workshop-3d-empty-copy',
-          location: 'src/app/widgets/views/Workshop3DView.tsx:13',
-        }),
-        expect.objectContaining({
-          type: 'workshop-3d-empty-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'workshop-3d-empty-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:4',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'workshop-3d-empty-copy',
+        location: 'src/app/widgets/views/Workshop3DView.tsx:5',
+      },
+      {
+        type: 'workshop-3d-empty-copy',
+        location: 'src/app/widgets/views/Workshop3DView.tsx:6',
+      },
+      {
+        type: 'workshop-3d-empty-copy',
+        location: 'src/app/widgets/views/Workshop3DView.tsx:7',
+      },
+      {
+        type: 'workshop-3d-empty-copy',
+        location: 'src/app/widgets/views/Workshop3DView.tsx:8',
+      },
+      {
+        type: 'workshop-3d-empty-copy',
+        location: 'src/app/widgets/views/Workshop3DView.tsx:13',
+      },
+      {
+        type: 'workshop-3d-empty-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:4',
+      },
+      {
+        type: 'workshop-3d-empty-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:4',
+      },
+    ],
   })
 
-  it('accepts visual map empty titles that tell users to open Agents', () => {
-    const cwd = fixture({
-      'src/app/widgets/views/Workshop3DView.tsx': `
+  acceptsCopy('accepts visual map empty titles that tell users to open Agents', {
+    'src/app/widgets/views/Workshop3DView.tsx': `
 export function Workshop3DEmptyState() {
   return <button>Open Agents</button>
 }
@@ -5279,13 +4547,10 @@ export function EmptyStep() {
   return <p>Choose Open Agents, then return to this 3D view after the agent checks in</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags visual map controls that mention unsupported mouse actions', () => {
-    const cwd = fixture({
+  flagsCopy('flags visual map controls that mention unsupported mouse actions', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   workshop: {
@@ -5310,51 +4575,45 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'workshop-3d-controls-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'workshop-3d-controls-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'workshop-3d-controls-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'workshop-3d-controls-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:8',
-        }),
-        expect.objectContaining({
-          type: 'workshop-3d-controls-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'workshop-3d-controls-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'workshop-3d-controls-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'workshop-3d-controls-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:8',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'workshop-3d-controls-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:5',
+      },
+      {
+        type: 'workshop-3d-controls-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:6',
+      },
+      {
+        type: 'workshop-3d-controls-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:7',
+      },
+      {
+        type: 'workshop-3d-controls-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:8',
+      },
+      {
+        type: 'workshop-3d-controls-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:5',
+      },
+      {
+        type: 'workshop-3d-controls-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:6',
+      },
+      {
+        type: 'workshop-3d-controls-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:7',
+      },
+      {
+        type: 'workshop-3d-controls-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:8',
+      },
+    ],
   })
 
-  it('flags agent detail activity copy that does not tell users to open Tasks', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent detail activity copy that does not tell users to open Tasks', {
+    files: {
       'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function agentNextStep() {
   return { detail: 'No task activity has been loaded yet. Open Tasks to see this agent history.' }
@@ -5369,36 +4628,29 @@ function refreshDetail() {
   return 'Go back to Agents and refresh the list, or open Tasks to confirm what is running before assigning more work.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-detail-activity-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-detail-activity-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'agent-detail-activity-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'agent-detail-activity-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:12',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-detail-activity-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
+      },
+      {
+        type: 'agent-detail-activity-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:6',
+      },
+      {
+        type: 'agent-detail-activity-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:9',
+      },
+      {
+        type: 'agent-detail-activity-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:12',
+      },
+    ],
   })
 
-  it('accepts agent detail activity copy that tells users to open Tasks first', () => {
-    const cwd = fixture({
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+  acceptsCopy('accepts agent detail activity copy that tells users to open Tasks first', {
+    'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function agentNextStep() {
   return { detail: "Go to Tasks to load this agent's work history and decide what to send next." }
 }
@@ -5406,81 +4658,58 @@ function nextTitle() {
   return 'Go to Tasks to check recent activity'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags chat-only agent file access copy that sounds like nothing is needed', () => {
-    const cwd = fixture({
+  flagsCopy('flags chat-only agent file access copy that sounds like nothing is needed', {
+    files: {
       'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function agentFolderLabel() {
   return 'No file access needed'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-detail-file-access-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-detail-file-access-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
+      },
+    ],
   })
 
-  it('accepts chat-only agent file access copy that points users to another agent', () => {
-    const cwd = fixture({
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+  acceptsCopy('accepts chat-only agent file access copy that points users to another agent', {
+    'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function agentFolderLabel() {
   return 'Use another agent for file work'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent detail folder copy that returns a bare folder path', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent detail folder copy that returns a bare folder path', {
+    files: {
       'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function agentFolderLabel(agent) {
   return agent.cwd
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-detail-folder-path-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-detail-folder-path-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
+      },
+    ],
   })
 
-  it('accepts agent detail folder copy that explains the folder before the path', () => {
-    const cwd = fixture({
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+  acceptsCopy('accepts agent detail folder copy that explains the folder before the path', {
+    'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function agentFolderLabel(agent) {
   return \`Selected work folder: \${agent.cwd}\`
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent detail setup labels that sound like startup state', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent detail setup labels that sound like startup state', {
+    files: {
       'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function AgentDetailView() {
   return <><DetailRow label="Starting project for tasks" /><DetailRow label="Starting folder" /><StatCard label="Work setup" /></>
@@ -5491,112 +4720,82 @@ function AgentConfigTab() {
   return <><RuntimeRow label="Starting project" /><RuntimeRow label="Starting folder" /></>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-detail-starting-label-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-detail-starting-label-copy',
-          location: 'src/app/features/agents/AgentConfigTab.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-detail-starting-label-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
+      },
+      {
+        type: 'agent-detail-starting-label-copy',
+        location: 'src/app/features/agents/AgentConfigTab.tsx:3',
+      },
+    ],
   })
 
-  it('accepts agent detail setup labels that explain the project and folder agents use', () => {
-    const cwd = fixture({
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+  acceptsCopy('accepts agent detail setup labels that explain the project and folder agents use', {
+    'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function AgentDetailView() {
   return <><DetailRow label="Project for new tasks" /><DetailRow label="Folder agents open" /></>
 }
 `,
-      'src/app/features/agents/AgentConfigTab.tsx': `
+    'src/app/features/agents/AgentConfigTab.tsx': `
 function AgentConfigTab() {
   return <><RuntimeRow label="Project for new tasks" /><RuntimeRow label="Folder agents open" /></>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent detail availability copy that does not tell users where to recover', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent detail availability copy that does not tell users where to recover', {
+    files: {
       'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function agentAvailabilityLabel() {
   return 'Unavailable until restarted or reconnected'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-detail-availability-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-detail-availability-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
+      },
+    ],
   })
 
-  it('accepts agent detail availability copy that names the recovery surface', () => {
-    const cwd = fixture({
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+  acceptsCopy('accepts agent detail availability copy that names the recovery surface', {
+    'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function agentAvailabilityLabel() {
   return 'Open Live work and start file work'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent detail start failure copy that starts with the failure result', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent detail start failure copy that starts with the failure result', {
+    files: {
       'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function PendingTerminal() {
   return 'Start did not finish. Check the agent status, then try once more.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-detail-start-failure-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-detail-start-failure-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
+      },
+    ],
   })
 
-  it('accepts agent detail start failure copy that starts with the recovery action', () => {
-    const cwd = fixture({
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+  acceptsCopy('accepts agent detail start failure copy that starts with the recovery action', {
+    'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function PendingTerminal() {
   return 'Check the agent status, then choose Start file work again.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags workspace wording in agent file-work controls', () => {
-    const cwd = fixture({
+  flagsCopy('flags workspace wording in agent file-work controls', {
+    files: {
       'src/app/features/agents/AgentControlPanel.tsx': `
 function StartCard() {
   return 'Workspace needs to start. Choose Start workspace again.'
@@ -5607,44 +4806,34 @@ function PendingTerminal() {
   return 'Open Live work, choose Start workspace, and wait until this agent shows Ready.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-file-work-control-copy',
-          location: 'src/app/features/agents/AgentControlPanel.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-file-work-control-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-file-work-control-copy',
+        location: 'src/app/features/agents/AgentControlPanel.tsx:3',
+      },
+      {
+        type: 'agent-file-work-control-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
+      },
+    ],
   })
 
-  it('accepts file-work wording in agent start controls', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentControlPanel.tsx': `
+  acceptsCopy('accepts file-work wording in agent start controls', {
+    'src/app/features/agents/AgentControlPanel.tsx': `
 function StartCard() {
   return 'File work needs to start. Choose Start file work again.'
 }
 `,
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+    'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function PendingTerminal() {
   return 'Open Live work, choose Start file work, and wait until this agent shows Ready.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags team creation paths that do not confirm the next setup step', () => {
-    const cwd = fixture({
+  flagsCopy('flags team creation paths that do not confirm the next setup step', {
+    files: {
       'src/app/pages/settings/ui/TeamsSection.tsx': `
 async function handleCreate(name) {
   const team = await teamApi.createTeam(orgId, { name })
@@ -5652,23 +4841,18 @@ async function handleCreate(name) {
   setShowForm(false)
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'team-create-success-guidance-copy',
         message:
           'Team creation must confirm success and point beginners to Projects or Manage people.',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts team creation paths that confirm success and show setup actions', () => {
-    const cwd = fixture({
-      'src/app/pages/settings/ui/TeamsSection.tsx': `
+  acceptsCopy('accepts team creation paths that confirm success and show setup actions', {
+    'src/app/pages/settings/ui/TeamsSection.tsx': `
 async function handleCreate(name) {
   const team = await teamApi.createTeam(orgId, { name })
   setCreatedTeam(team)
@@ -5677,13 +4861,10 @@ function CreatedTeamStatus({ createdTeam }) {
   return <><p>Team "{createdTeam.name}" is ready</p><a href="/settings/projects">Create first project</a><button>Manage people</button></>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags title-style beginner guidance that sounds like a menu label', () => {
-    const cwd = fixture({
+  flagsCopy('flags title-style beginner guidance that sounds like a menu label', {
+    files: {
       'src/app/features/agents/AgentTasksTab.tsx': `
 export function AgentTasksEmptyState() {
   return <h3>Open Tasks to send this agent work</h3>
@@ -5708,83 +4889,77 @@ const sections = [
 ]
 const teamNextStep = 'Open Team Members after creation to invite people.'
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentTasksTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:2',
-        }),
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:8',
-        }),
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:11',
-        }),
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:12',
-        }),
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:13',
-        }),
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:14',
-        }),
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:15',
-        }),
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:16',
-        }),
-        expect.objectContaining({
-          type: 'title-style-guidance-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:18',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentTasksTab.tsx:3',
+      },
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:2',
+      },
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:3',
+      },
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:4',
+      },
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:5',
+      },
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:6',
+      },
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:7',
+      },
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:8',
+      },
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:9',
+      },
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:11',
+      },
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:12',
+      },
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:13',
+      },
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:14',
+      },
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:15',
+      },
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:16',
+      },
+      {
+        type: 'title-style-guidance-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:18',
+      },
+    ],
   })
 
-  it('flags outside tool access navigation that sounds like agent app keys', () => {
-    const cwd = fixture({
+  flagsCopy('flags outside tool access navigation that sounds like agent app keys', {
+    files: {
       'src/app/pages/settings/ui/SettingsLayout.tsx': `
 const SECTIONS = [
   {
@@ -5794,94 +4969,72 @@ const SECTIONS = [
   },
 ]
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'outside-tool-access-nav-copy',
-          location: 'src/app/pages/settings/ui/SettingsLayout.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'outside-tool-access-nav-copy',
-          location: 'src/app/pages/settings/ui/SettingsLayout.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'outside-tool-access-nav-copy',
+        location: 'src/app/pages/settings/ui/SettingsLayout.tsx:5',
+      },
+      {
+        type: 'outside-tool-access-nav-copy',
+        location: 'src/app/pages/settings/ui/SettingsLayout.tsx:6',
+      },
+    ],
   })
 
-  it('accepts action-first beginner guidance', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentTasksTab.tsx': `
+  acceptsCopy('accepts action-first beginner guidance', {
+    'src/app/features/agents/AgentTasksTab.tsx': `
 export function AgentTasksEmptyState() {
   return <h3>Go to Tasks to send this agent work</h3>
 }
 `,
-      'src/app/features/agents/AgentListView.tsx': `
+    'src/app/features/agents/AgentListView.tsx': `
 const SORT_OPTIONS = [{ value: 'success', label: 'Best finish rate' }]
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent list empty summaries that do not point to creating the first agent', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent list empty summaries that do not point to creating the first agent', {
+    files: {
       'src/app/features/agents/AgentListView.tsx': `
 function AgentSummary() {
   return agents.length === 0 ? 'No agents' : '2/4 agents'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'agent-list-summary-copy',
         location: 'src/app/features/agents/AgentListView.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts agent list empty summaries that start with the first action', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentListView.tsx': `
+  acceptsCopy('accepts agent list empty summaries that start with the first action', {
+    'src/app/features/agents/AgentListView.tsx': `
 function AgentSummary() {
   return agents.length === 0 ? 'Create first agent' : '2/4 agents'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags first-agent empty states that describe choices without the next click', () => {
-    const cwd = fixture({
+  flagsCopy('flags first-agent empty states that describe choices without the next click', {
+    files: {
       'src/app/features/agents/AgentListView.tsx': `
 function AgentEmptyState() {
   return <p>Start with a simple chat agent for questions and result checks, or connect this computer when the task needs files and commands on your machine.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'agent-first-empty-next-step-copy',
         location: 'src/app/features/agents/AgentListView.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags chat-only agent copy that still says review instead of check results', () => {
-    const cwd = fixture({
+  flagsCopy('flags chat-only agent copy that still says review instead of check results', {
+    files: {
       'src/app/features/agents/AgentListView.tsx': `
 function AgentChoiceGuide() {
   return <p>Best for planning, writing, and review when no project files need to be opened.</p>
@@ -5905,45 +5058,38 @@ function AgentControlPanel() {
   return <p>Send a quick instruction here, or create a Task when you need planning or review with a clear result.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'chat-only-agent-review-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:3',
-          sample: expect.stringContaining('planning, writing, and review'),
-        }),
-        expect.objectContaining({
-          type: 'chat-only-agent-review-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:6',
-          sample: expect.stringContaining('planning and review'),
-        }),
-        expect.objectContaining({
-          type: 'chat-only-agent-review-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-          sample: expect.stringContaining('review text'),
-        }),
-        expect.objectContaining({
-          type: 'chat-only-agent-review-copy',
-          location: 'src/app/features/chat/ChatView.tsx:3',
-          sample: expect.stringContaining('planning, review'),
-        }),
-        expect.objectContaining({
-          type: 'chat-only-agent-review-copy',
-          location: 'src/app/features/agents/AgentControlPanel.tsx:3',
-          sample: expect.stringContaining('planning or review'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'chat-only-agent-review-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:3',
+        sample: expect.stringContaining('planning, writing, and review'),
+      },
+      {
+        type: 'chat-only-agent-review-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:6',
+        sample: expect.stringContaining('planning and review'),
+      },
+      {
+        type: 'chat-only-agent-review-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
+        sample: expect.stringContaining('review text'),
+      },
+      {
+        type: 'chat-only-agent-review-copy',
+        location: 'src/app/features/chat/ChatView.tsx:3',
+        sample: expect.stringContaining('planning, review'),
+      },
+      {
+        type: 'chat-only-agent-review-copy',
+        location: 'src/app/features/agents/AgentControlPanel.tsx:3',
+        sample: expect.stringContaining('planning or review'),
+      },
+    ],
   })
 
-  it('accepts chat-only agent copy that names questions and checking results', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentListView.tsx': `
+  acceptsCopy('accepts chat-only agent copy that names questions and checking results', {
+    'src/app/features/agents/AgentListView.tsx': `
 function AgentChoiceGuide() {
   return <p>Best for questions, writing, and checking results when no project files need to be opened.</p>
 }
@@ -5951,48 +5097,41 @@ function AgentEmptyState() {
   return <p>Start with a simple chat agent for questions and result checks.</p>
 }
 `,
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+    'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function AgentDetailView() {
   return <p>This agent can answer questions, write, and check text or results.</p>
 }
 `,
-      'src/app/features/chat/ChatView.tsx': `
+    'src/app/features/chat/ChatView.tsx': `
 function ChatView() {
   return <p>Send a short request below when you need a question answered, writing help, or a result checked.</p>
 }
 `,
-      'src/app/features/agents/AgentControlPanel.tsx': `
+    'src/app/features/agents/AgentControlPanel.tsx': `
 function AgentControlPanel() {
   return <p>Send a quick instruction here, or create a Task when you need a question answered, writing help, or a result check with a clear outcome.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags chat-only task-limit copy that omits Tasks', () => {
-    const cwd = fixture({
+  flagsCopy('flags chat-only task-limit copy that omits Tasks', {
+    files: {
       'src/app/features/agents/AgentListView.tsx': `
 function AgentChoiceGuide() {
   return <p>Simple chat agent is best for questions. It cannot edit code or run commands.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'chat-only-agent-task-limit-copy',
         location: 'src/app/features/agents/AgentListView.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags high-traffic task setup copy that uses assign as the user action', () => {
-    const cwd = fixture({
+  flagsCopy('flags high-traffic task setup copy that uses assign as the user action', {
+    files: {
       'src/app/features/chat/ChatView.tsx': `
 const WORKSPACE_AGENT_EMPTY_COPY = {
   steps: ['Create a task and assign it to this agent, or choose where tasks wait.'],
@@ -6108,120 +5247,113 @@ function DetailRow() {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = { agents: { noAgents: 'Create one agent to start assigning work.' } }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/chat/ChatView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/chat/ChatView.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/chat/ChatView.tsx:8',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/feed/ActivityFeed.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/feed/ActivityFeed.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/feed/AgentStatusBar.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/settings/ProvidersSection.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/admin/SystemHealth.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/admin/OrganizationsPanel.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/list/ListView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/agents/AgentGroupsPanel.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/agents/AgentConfigTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/manage-project/ui/EditableProjectRow.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/board/KanbanColumn.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/board/BoardToolbar.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/board/TaskCard.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/inbox/InboxView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/hooks/useWsDispatch.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:2',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/chat/ChatView.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/chat/ChatView.tsx:7',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/chat/ChatView.tsx:8',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/feed/ActivityFeed.tsx:4',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/feed/ActivityFeed.tsx:5',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/feed/AgentStatusBar.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:4',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:5',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/settings/ProvidersSection.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/admin/SystemHealth.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/admin/OrganizationsPanel.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/list/ListView.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/agents/AgentGroupsPanel.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/agents/AgentConfigTab.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/manage-project/ui/EditableProjectRow.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/board/KanbanColumn.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/board/BoardToolbar.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/board/TaskCard.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/inbox/InboxView.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/hooks/useWsDispatch.ts:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:2',
+      },
+    ],
   })
 
-  it('accepts high-traffic task setup copy that says send work and choose agents', () => {
-    const cwd = fixture({
-      'src/app/features/chat/ChatView.tsx': `
+  acceptsCopy('accepts high-traffic task setup copy that says send work and choose agents', {
+    'src/app/features/chat/ChatView.tsx': `
 const WORKSPACE_AGENT_EMPTY_COPY = {
   steps: ['Create a task, choose this agent, or choose a task queue that includes this agent.'],
 }
@@ -6232,7 +5364,7 @@ function conversationFilterEmptyCopy() {
   }
 }
 `,
-      'src/app/features/feed/ActivityFeed.tsx': `
+    'src/app/features/feed/ActivityFeed.tsx': `
 function ActivityFeed() {
   return <>
     <p>Start a task or wait for the chosen agent to send its first update.</p>
@@ -6240,12 +5372,12 @@ function ActivityFeed() {
   </>
 }
 `,
-      'src/app/features/feed/AgentStatusBar.tsx': `
+    'src/app/features/feed/AgentStatusBar.tsx': `
 function AgentStatusBar() {
   return <p>Open Agents to create or start one before sending work.</p>
 }
 `,
-      'src/app/features/settings/RuntimeSection.tsx': `
+    'src/app/features/settings/RuntimeSection.tsx': `
 function RuntimeNextStepPanel() {
   return <>
     <h4>Before sending file work</h4>
@@ -6253,86 +5385,83 @@ function RuntimeNextStepPanel() {
   </>
 }
 `,
-      'src/app/features/settings/ProvidersSection.tsx': `
+    'src/app/features/settings/ProvidersSection.tsx': `
 function providerNextStep() {
   return 'Choose Check connection before sending work.'
 }
 `,
-      'src/app/features/admin/SystemHealth.tsx': `
+    'src/app/features/admin/SystemHealth.tsx': `
 function HealthBanner() {
   return <p>Fix the area marked Fix first before sending new work.</p>
 }
 `,
-      'src/app/features/admin/OrganizationsPanel.tsx': `
+    'src/app/features/admin/OrganizationsPanel.tsx': `
 function OrganizationsPanel() {
   return <p>More teams usually means more places to organize projects and send agent work.</p>
 }
 `,
-      'src/app/features/list/ListView.tsx': `
+    'src/app/features/list/ListView.tsx': `
 function taskAgentLabel() {
   return 'Chosen agent'
 }
 `,
-      'src/app/features/agents/AgentGroupsPanel.tsx': `
+    'src/app/features/agents/AgentGroupsPanel.tsx': `
 function routedTaskAssignment() {
   return 'Clarify and send'
 }
 `,
-      'src/app/features/agents/AgentConfigTab.tsx': `
+    'src/app/features/agents/AgentConfigTab.tsx': `
 function CliRuntimeConfig() {
   return <p>Confirm where it can open files before sending file work.</p>
 }
 `,
-      'src/app/features/manage-project/ui/EditableProjectRow.tsx': `
+    'src/app/features/manage-project/ui/EditableProjectRow.tsx': `
 function DeleteProjectCopy() {
   return <p>Agents using this project will be moved out of it.</p>
 }
 `,
-      'src/app/features/board/KanbanColumn.tsx': `
+    'src/app/features/board/KanbanColumn.tsx': `
 function EmptyColumn() {
   return <p>Tasks with an agent wait here until that agent starts them.</p>
 }
 `,
-      'src/app/features/board/BoardToolbar.tsx': `
+    'src/app/features/board/BoardToolbar.tsx': `
 function Toolbar() {
   return <div aria-label="Filter tasks by whether an agent is chosen" />
 }
 `,
-      'src/app/features/board/TaskCard.tsx': `
+    'src/app/features/board/TaskCard.tsx': `
 function TaskCard() {
   return <span>Chosen agent</span>
 }
 `,
-      'src/app/features/detail/taskDetailErrorMessages.ts': `
+    'src/app/features/detail/taskDetailErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   loadAgents: 'Open this task again from the Tasks page before choosing an agent.',
 }
 `,
-      'src/app/features/inbox/InboxView.tsx': `
+    'src/app/features/inbox/InboxView.tsx': `
 function nextStepActionLabel() {
   return 'Open task update'
 }
 `,
-      'src/app/hooks/useWsDispatch.ts': `
+    'src/app/hooks/useWsDispatch.ts': `
 function taskNotificationMessage() {
   return 'Chosen agent completed this task'
 }
 `,
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+    'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function DetailRow() {
   return 'Choose when sending work'
 }
 `,
-      'src/app/shared/i18n/locales/en.ts': `
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = { agents: { noAgents: 'Create one agent before sending work.' } }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task cards that use publish wording for sending tasks', () => {
-    const cwd = fixture({
+  flagsCopy('flags task cards that use publish wording for sending tasks', {
+    files: {
       'src/app/features/board/TaskCard.tsx': `
 function TaskCard() {
   return <>
@@ -6344,40 +5473,33 @@ function TaskCard() {
   </>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-card-publish-copy',
-          location: 'src/app/features/board/TaskCard.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'task-card-publish-copy',
-          location: 'src/app/features/board/TaskCard.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'task-card-publish-copy',
-          location: 'src/app/features/board/TaskCard.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'task-card-publish-copy',
-          location: 'src/app/features/board/TaskCard.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'task-card-publish-copy',
-          location: 'src/app/features/board/TaskCard.tsx:8',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-card-publish-copy',
+        location: 'src/app/features/board/TaskCard.tsx:4',
+      },
+      {
+        type: 'task-card-publish-copy',
+        location: 'src/app/features/board/TaskCard.tsx:5',
+      },
+      {
+        type: 'task-card-publish-copy',
+        location: 'src/app/features/board/TaskCard.tsx:6',
+      },
+      {
+        type: 'task-card-publish-copy',
+        location: 'src/app/features/board/TaskCard.tsx:7',
+      },
+      {
+        type: 'task-card-publish-copy',
+        location: 'src/app/features/board/TaskCard.tsx:8',
+      },
+    ],
   })
 
-  it('accepts task cards that use send wording for task actions', () => {
-    const cwd = fixture({
-      'src/app/features/board/TaskCard.tsx': `
+  acceptsCopy('accepts task cards that use send wording for task actions', {
+    'src/app/features/board/TaskCard.tsx': `
 function TaskCard() {
   return <>
     <button aria-label={\`Preview and send task title\`} title="Preview and send" />
@@ -6388,34 +5510,29 @@ function TaskCard() {
   </>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags completed task notifications that stop at a missing summary', () => {
-    const cwd = fixture({
+  flagsCopy('flags completed task notifications that stop at a missing summary', {
+    files: {
       'src/app/hooks/useWsDispatch.ts': `
 function completionSummary() {
   return 'No completion summary was provided'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'task-completion-summary-copy',
         location: 'src/app/hooks/useWsDispatch.ts:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags completed task notifications that say open details without naming task details', () => {
-    const cwd = fixture({
-      'src/app/hooks/useWsDispatch.ts': `
+  flagsCopy(
+    'flags completed task notifications that say open details without naming task details',
+    {
+      files: {
+        'src/app/hooks/useWsDispatch.ts': `
 function completionSummary() {
   return 'Finished with a text result. Open details to review it.'
 }
@@ -6426,32 +5543,26 @@ function stdoutSummary() {
   return 'Finished with a text result. Open the task details to review it before using it.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'task-completion-details-copy',
           location: 'src/app/hooks/useWsDispatch.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'task-completion-details-copy',
           location: 'src/app/hooks/useWsDispatch.ts:6',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'task-completion-details-copy',
           location: 'src/app/hooks/useWsDispatch.ts:9',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('accepts completed task notifications that point users to task details', () => {
-    const cwd = fixture({
-      'src/app/hooks/useWsDispatch.ts': `
+  acceptsCopy('accepts completed task notifications that point users to task details', {
+    'src/app/hooks/useWsDispatch.ts': `
 function completionSummary() {
   return 'Open the task details to confirm what changed before using the result.'
 }
@@ -6462,13 +5573,10 @@ function stdoutSummary() {
   return 'Finished with a text result. Open the task details to check it before using it.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task owner guidance that exposes owner-input jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags task owner guidance that exposes owner-input jargon', {
+    files: {
       'src/app/hooks/useWsDispatch.ts': `
 function taskNotificationMessage(actor, detail) {
   return \`\${actor} is blocked and needs owner input: \${detail}\`
@@ -6479,128 +5587,98 @@ function taskStatusSnapshot(agentName) {
   return \`\${agentName} needs owner input\`
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-owner-input-copy',
-          location: 'src/app/hooks/useWsDispatch.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'task-owner-input-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-owner-input-copy',
+        location: 'src/app/hooks/useWsDispatch.ts:3',
+      },
+      {
+        type: 'task-owner-input-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:3',
+      },
+    ],
   })
 
-  it('accepts task owner guidance that asks for the user answer', () => {
-    const cwd = fixture({
-      'src/app/hooks/useWsDispatch.ts': `
+  acceptsCopy('accepts task owner guidance that asks for the user answer', {
+    'src/app/hooks/useWsDispatch.ts': `
 function taskNotificationMessage(actor, detail) {
   return \`\${actor} needs your answer before work can continue: \${detail}\`
 }
 `,
-      'src/app/features/detail/HistoryTab.tsx': `
+    'src/app/features/detail/HistoryTab.tsx': `
 function taskStatusSnapshot(agentName) {
   return \`\${agentName} needs your answer\`
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags permission prompt activity copy that asks users to review ordinary requests', () => {
-    const cwd = fixture({
+  flagsCopy('flags permission prompt activity copy that asks users to review ordinary requests', {
+    files: {
       'src/app/hooks/useWsDispatch.ts': `
 function agentActivityDetail() {
   return 'Review the request before the agent continues.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'task-permission-prompt-copy',
         location: 'src/app/hooks/useWsDispatch.ts:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts permission prompt activity copy that starts with checking the request', () => {
-    const cwd = fixture({
-      'src/app/hooks/useWsDispatch.ts': `
+  acceptsCopy('accepts permission prompt activity copy that starts with checking the request', {
+    'src/app/hooks/useWsDispatch.ts': `
 function agentActivityDetail() {
   return 'Check the request before the agent continues.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags missing tool summary copy that assumes the tool should be turned on', () => {
-    const cwd = fixture({
+  flagsCopy('flags missing tool summary copy that assumes the tool should be turned on', {
+    files: {
       'src/app/features/agents/AgentPluginsTab.tsx': `
 function toolDescription() {
   return 'No tool summary yet. Ask an owner what this tool lets the agent do before turning it on.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'agent-tool-summary-copy',
         location: 'src/app/features/agents/AgentPluginsTab.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts missing tool summary copy that tells users to keep the team setting', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentPluginsTab.tsx': `
+  acceptsCopy('accepts missing tool summary copy that tells users to keep the team setting', {
+    'src/app/features/agents/AgentPluginsTab.tsx': `
 function toolDescription() {
   return 'Tool summary is missing. Keep the team setting until an owner explains what this tool lets the agent do.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent tool update status copy that does not tell users to check now', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent tool update status copy that does not tell users to check now', {
+    files: {
       'src/app/features/admin/CliImagesPanel.tsx': `
 function ToolRow() {
   return <p>Latest tool found: Not checked yet</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'cli-image-status-copy',
         location: 'src/app/features/admin/CliImagesPanel.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags agent tool update status copy that only says a check failed', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent tool update status copy that only says a check failed', {
+    files: {
       'src/app/features/admin/CliImagesPanel.tsx': `
 function ToolRow() {
   return <p>Check failed</p>
@@ -6608,74 +5686,60 @@ function ToolRow() {
   return <p>The tool updater reported an access setup problem.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'cli-image-status-copy',
-          location: 'src/app/features/admin/CliImagesPanel.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'cli-image-status-copy',
-          sample: expect.stringContaining('reported a problem'),
-        }),
-        expect.objectContaining({
-          type: 'cli-image-status-copy',
-          sample: expect.stringContaining('reported an access setup problem'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'cli-image-status-copy',
+        location: 'src/app/features/admin/CliImagesPanel.tsx:3',
+      },
+      {
+        type: 'cli-image-status-copy',
+        sample: expect.stringContaining('reported a problem'),
+      },
+      {
+        type: 'cli-image-status-copy',
+        sample: expect.stringContaining('reported an access setup problem'),
+      },
+    ],
   })
 
-  it('flags agent tool update notifications that start with failed check copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent tool update notifications that start with failed check copy', {
+    files: {
       'src/app/hooks/useWsDispatch.ts': `
 function notifyAgentToolUpdate(display) {
   return \`\${display} tool package check failed\`
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'cli-image-status-copy',
         location: 'src/app/hooks/useWsDispatch.ts:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags agent tool action errors that start with the failure', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent tool action errors that start with the failure', {
+    files: {
       'src/app/features/admin/CliImagesPanel.tsx': `
 function ToolUpdateError() {
   return <p>The restart could not be started.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'cli-image-action-copy',
-          location: 'src/app/features/admin/CliImagesPanel.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'cli-image-action-copy',
+        location: 'src/app/features/admin/CliImagesPanel.tsx:3',
+      },
+    ],
   })
 
-  it('flags agent tool update empty copy that gives no setup path or starts with a dead end', () => {
-    const cwd = fixture({
-      'src/app/features/admin/CliImagesPanel.tsx': `
+  flagsCopy(
+    'flags agent tool update empty copy that gives no setup path or starts with a dead end',
+    {
+      files: {
+        'src/app/features/admin/CliImagesPanel.tsx': `
 function ToolUpdateEmpty() {
   return (
     <div>
@@ -6685,81 +5749,62 @@ function ToolUpdateEmpty() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'cli-image-status-copy',
           location: 'src/app/features/admin/CliImagesPanel.tsx:5',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'cli-image-status-copy',
           location: 'src/app/features/admin/CliImagesPanel.tsx:6',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('flags agent tool version copy that leaves beginners waiting', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent tool version copy that leaves beginners waiting', {
+    files: {
       'src/app/features/admin/CliImagesPanel.tsx': `
 function ToolRow() {
   return <p>Current version: Version not reported yet</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'cli-image-status-copy',
         location: 'src/app/features/admin/CliImagesPanel.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags agent tool package copy that exposes build-server wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent tool package copy that exposes build-server wording', {
+    files: {
       'src/app/features/admin/CliImagesPanel.tsx': `
 function ToolRow() {
   return <><p>Built here</p><p>Building on this server — usually a few minutes.</p><p>Builds automatically — new versions build themselves</p><p>“Agents currently using this tool” is a rough hint of how many agents may restart. It does not confirm which exact package each one started from.</p></>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'cli-image-status-copy',
-          location: 'src/app/features/admin/CliImagesPanel.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'cli-image-status-copy',
+        location: 'src/app/features/admin/CliImagesPanel.tsx:3',
+      },
+    ],
   })
 
-  it('accepts agent tool update status copy that tells users to check now', () => {
-    const cwd = fixture({
-      'src/app/features/admin/CliImagesPanel.tsx': `
+  acceptsCopy('accepts agent tool update status copy that tells users to check now', {
+    'src/app/features/admin/CliImagesPanel.tsx': `
 function ToolRow() {
   return <p>Latest check: Choose Check now to check for updates</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent tool update result copy that uses failed or skipped jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent tool update result copy that uses failed or skipped jargon', {
+    files: {
       'src/app/features/admin/CliImagesPanel.tsx': `
 function RollResultBlock({ result, prune }) {
   return (
@@ -6772,36 +5817,29 @@ function RollResultBlock({ result, prune }) {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'cli-image-result-copy',
-          location: 'src/app/features/admin/CliImagesPanel.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'cli-image-result-copy',
-          location: 'src/app/features/admin/CliImagesPanel.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'cli-image-result-copy',
-          location: 'src/app/features/admin/CliImagesPanel.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'cli-image-result-copy',
-          location: 'src/app/features/admin/CliImagesPanel.tsx:8',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'cli-image-result-copy',
+        location: 'src/app/features/admin/CliImagesPanel.tsx:5',
+      },
+      {
+        type: 'cli-image-result-copy',
+        location: 'src/app/features/admin/CliImagesPanel.tsx:6',
+      },
+      {
+        type: 'cli-image-result-copy',
+        location: 'src/app/features/admin/CliImagesPanel.tsx:7',
+      },
+      {
+        type: 'cli-image-result-copy',
+        location: 'src/app/features/admin/CliImagesPanel.tsx:8',
+      },
+    ],
   })
 
-  it('accepts agent tool update result copy that explains next status', () => {
-    const cwd = fixture({
-      'src/app/features/admin/CliImagesPanel.tsx': `
+  acceptsCopy('accepts agent tool update result copy that explains next status', {
+    'src/app/features/admin/CliImagesPanel.tsx': `
 function RollResultBlock({ result, prune }) {
   return (
     <div>
@@ -6813,13 +5851,10 @@ function RollResultBlock({ result, prune }) {
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags work setup summaries that do not tell users to sign in first', () => {
-    const cwd = fixture({
+  flagsCopy('flags work setup summaries that do not tell users to sign in first', {
+    files: {
       'src/app/features/settings/RuntimeSection.tsx': `
 function runtimeReadinessSummary() {
   return 'No work tool sign-ins are connected yet'
@@ -6832,30 +5867,25 @@ function ConnectButton() {
   return <button>{opening ? 'Opening' : 'Sign in'}</button>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'runtime-sign-in-copy',
         location: 'src/app/features/settings/RuntimeSection.tsx:3',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'runtime-sign-in-copy',
         location: 'src/app/features/settings/RuntimeSection.tsx:7',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'runtime-sign-in-copy',
         location: 'src/app/features/settings/RuntimeSection.tsx:10',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts work setup summaries that tell users to sign in before starting agents', () => {
-    const cwd = fixture({
-      'src/app/features/settings/RuntimeSection.tsx': `
+  acceptsCopy('accepts work setup summaries that tell users to sign in before starting agents', {
+    'src/app/features/settings/RuntimeSection.tsx': `
 function runtimeReadinessSummary() {
   return 'Sign in to a tool for file work before starting agents that need one'
 }
@@ -6867,45 +5897,34 @@ function ConnectButton() {
   return <button>Sign in to OpenAI (Codex)</button>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags project-file setup copy that does not explain how to recover', () => {
-    const cwd = fixture({
+  flagsCopy('flags project-file setup copy that does not explain how to recover', {
+    files: {
       'src/app/features/settings/RuntimeSection.tsx': `
 export function RuntimeSection() {
   return <RuntimeReadinessMetric label="Where project files open" value="Not set yet" />
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'runtime-default-location-copy',
         location: 'src/app/features/settings/RuntimeSection.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts project-file setup copy that tells users to load setup first', () => {
-    const cwd = fixture({
-      'src/app/features/settings/RuntimeSection.tsx': `
+  acceptsCopy('accepts project-file setup copy that tells users to load setup first', {
+    'src/app/features/settings/RuntimeSection.tsx': `
 export function RuntimeSection() {
   return <RuntimeReadinessMetric label="Where project files open" value="Load setup to choose where project files open" />
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags runtime setup errors that start with the failure summary', () => {
-    const cwd = fixture({
+  flagsCopy('flags runtime setup errors that start with the failure summary', {
+    files: {
       'src/app/features/settings/runtimeErrorMessages.ts': `
 function runtimeErrorMessage() {
   return 'Agent connection status could not load. Start or wake an agent, then refresh this page.'
@@ -6940,52 +5959,45 @@ function blockedSignInCopy() {
   return 'The GitHub browser sign-in page did not open. Allow pop-ups for this site, then choose Sign in to GitHub again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'runtime-error-copy',
-          location: 'src/app/features/settings/runtimeErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'runtime-error-copy',
-          location: 'src/app/features/settings/runtimeErrorMessages.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'runtime-error-copy',
-          location: 'src/app/features/settings/runtimeErrorMessages.ts:11',
-        }),
-        expect.objectContaining({
-          type: 'runtime-error-copy',
-          location: 'src/app/features/settings/runtimeErrorMessages.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'runtime-error-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'runtime-error-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'runtime-error-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:11',
-        }),
-        expect.objectContaining({
-          type: 'runtime-error-copy',
-          sample: expect.stringContaining('browser sign-in page did not open'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'runtime-error-copy',
+        location: 'src/app/features/settings/runtimeErrorMessages.ts:3',
+      },
+      {
+        type: 'runtime-error-copy',
+        location: 'src/app/features/settings/runtimeErrorMessages.ts:7',
+      },
+      {
+        type: 'runtime-error-copy',
+        location: 'src/app/features/settings/runtimeErrorMessages.ts:11',
+      },
+      {
+        type: 'runtime-error-copy',
+        location: 'src/app/features/settings/runtimeErrorMessages.ts:15',
+      },
+      {
+        type: 'runtime-error-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:3',
+      },
+      {
+        type: 'runtime-error-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:7',
+      },
+      {
+        type: 'runtime-error-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:11',
+      },
+      {
+        type: 'runtime-error-copy',
+        sample: expect.stringContaining('browser sign-in page did not open'),
+      },
+    ],
   })
 
-  it('accepts runtime setup errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/settings/runtimeErrorMessages.ts': `
+  acceptsCopy('accepts runtime setup errors that start with the next step', {
+    'src/app/features/settings/runtimeErrorMessages.ts': `
 function runtimeErrorMessage() {
   return 'Open Agents and make sure one agent shows Ready, then open Settings and Where agents work again. Agent connection status could not load.'
 }
@@ -7002,7 +6014,7 @@ function runtimeSettingsFallback() {
   return 'Check where project files open and the work tool choice, then save Where agents work again. If it still fails, ask an owner or admin to check Where agents work in Settings.'
 }
 `,
-      'src/app/features/settings/RuntimeSection.tsx': `
+    'src/app/features/settings/RuntimeSection.tsx': `
 function runtimeChecklistCopy() {
   return 'Open Settings, then open Where agents work. If it still does not load, ask an owner or admin to check Where agents work in Settings.'
 }
@@ -7019,13 +6031,10 @@ function blockedSignInCopy() {
   return 'Allow pop-ups for this site, then choose Sign in to GitHub again. The GitHub browser sign-in page did not open.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags runtime recovery copy that tells beginners to refresh settings or the page', () => {
-    const cwd = fixture({
+  flagsCopy('flags runtime recovery copy that tells beginners to refresh settings or the page', {
+    files: {
       'src/app/features/settings/runtimeErrorMessages.ts': `
 function runtimeCliLoadMessage() {
   return 'Refresh this page before starting agents that use work tools. Work tool sign-in could not be checked.'
@@ -7047,79 +6056,70 @@ function runtimeGenericRateLimitMessage() {
   return 'Wait a moment, then try again. Forge is receiving too many setup requests right now.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'runtime-error-copy',
-          location: 'src/app/features/settings/runtimeErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'runtime-error-copy',
-          location: 'src/app/features/settings/runtimeErrorMessages.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'runtime-error-copy',
-          location: 'src/app/features/settings/runtimeErrorMessages.ts:11',
-        }),
-        expect.objectContaining({
-          type: 'runtime-error-copy',
-          location: 'src/app/features/settings/runtimeErrorMessages.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'runtime-error-copy',
-          location: 'src/app/features/settings/runtimeErrorMessages.ts:19',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'runtime-error-copy',
+        location: 'src/app/features/settings/runtimeErrorMessages.ts:3',
+      },
+      {
+        type: 'runtime-error-copy',
+        location: 'src/app/features/settings/runtimeErrorMessages.ts:7',
+      },
+      {
+        type: 'runtime-error-copy',
+        location: 'src/app/features/settings/runtimeErrorMessages.ts:11',
+      },
+      {
+        type: 'runtime-error-copy',
+        location: 'src/app/features/settings/runtimeErrorMessages.ts:15',
+      },
+      {
+        type: 'runtime-error-copy',
+        location: 'src/app/features/settings/runtimeErrorMessages.ts:19',
+      },
+    ],
   })
 
-  it('flags Where agents work load copy that tells users to refresh the current settings page', () => {
-    const cwd = fixture({
-      'src/app/features/settings/RuntimeSection.tsx': `
+  flagsCopy(
+    'flags Where agents work load copy that tells users to refresh the current settings page',
+    {
+      files: {
+        'src/app/features/settings/RuntimeSection.tsx': `
 function runtimeChecklistCopy() {
   return 'Refresh this settings page to load Where agents work. If it still does not load, ask an owner or admin to check Where agents work in Settings.'
 }
 `,
-      'src/app/shared/i18n/locales/en.ts': `
+        'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   settings: { runtime: { couldNotLoad: 'Refresh this settings page to load Where agents work.' } },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+        'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   settings: { runtime: { couldNotLoad: '请刷新这个设置页来加载 Agent 在哪里工作。' } },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'settings-runtime-setup-copy',
           location: 'src/app/features/settings/RuntimeSection.tsx:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'settings-runtime-setup-copy',
           location: 'src/app/shared/i18n/locales/en.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'settings-runtime-setup-copy',
           location: 'src/app/shared/i18n/locales/zh.ts:3',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('flags settings runtime navigation copy that explains internal run and tool choices', () => {
-    const cwd = fixture({
+  flagsCopy('flags settings runtime navigation copy that explains internal run and tool choices', {
+    files: {
       'src/app/pages/settings/ui/SettingsLayout.tsx': `
 const SECTIONS = [
   {
@@ -7128,22 +6128,17 @@ const SECTIONS = [
   },
 ]
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'settings-runtime-nav-copy',
         location: 'src/app/pages/settings/ui/SettingsLayout.tsx:5',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts settings runtime navigation copy that explains where files open', () => {
-    const cwd = fixture({
-      'src/app/pages/settings/ui/SettingsLayout.tsx': `
+  acceptsCopy('accepts settings runtime navigation copy that explains where files open', {
+    'src/app/pages/settings/ui/SettingsLayout.tsx': `
 const SECTIONS = [
   {
     label: 'Where agents work',
@@ -7151,13 +6146,10 @@ const SECTIONS = [
   },
 ]
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags work tool sign-in entry copy that names the whole entry as CLI-only', () => {
-    const cwd = fixture({
+  flagsCopy('flags work tool sign-in entry copy that names the whole entry as CLI-only', {
+    files: {
       'src/app/pages/settings/ui/SettingsLayout.tsx': `
 const SECTIONS = [
   {
@@ -7179,44 +6171,37 @@ export function RuntimeSection() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'work-tool-sign-in-entry-copy',
-          location: 'src/app/pages/settings/ui/SettingsLayout.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'work-tool-sign-in-entry-copy',
-          location: 'src/app/pages/settings/ui/SettingsLayout.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'work-tool-sign-in-entry-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'work-tool-sign-in-entry-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'work-tool-sign-in-entry-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'work-tool-sign-in-entry-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:8',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'work-tool-sign-in-entry-copy',
+        location: 'src/app/pages/settings/ui/SettingsLayout.tsx:4',
+      },
+      {
+        type: 'work-tool-sign-in-entry-copy',
+        location: 'src/app/pages/settings/ui/SettingsLayout.tsx:5',
+      },
+      {
+        type: 'work-tool-sign-in-entry-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:5',
+      },
+      {
+        type: 'work-tool-sign-in-entry-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:6',
+      },
+      {
+        type: 'work-tool-sign-in-entry-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:7',
+      },
+      {
+        type: 'work-tool-sign-in-entry-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:8',
+      },
+    ],
   })
 
-  it('accepts work tool sign-in entry copy that keeps Codex discoverable', () => {
-    const cwd = fixture({
-      'src/app/pages/settings/ui/SettingsLayout.tsx': `
+  acceptsCopy('accepts work tool sign-in entry copy that keeps Codex discoverable', {
+    'src/app/pages/settings/ui/SettingsLayout.tsx': `
 const SECTIONS = [
   {
     label: 'Work tool sign-in',
@@ -7224,7 +6209,7 @@ const SECTIONS = [
   },
 ]
 `,
-      'src/app/features/settings/RuntimeSection.tsx': `
+    'src/app/features/settings/RuntimeSection.tsx': `
 export function RuntimeSection() {
   return (
     <>
@@ -7235,13 +6220,10 @@ export function RuntimeSection() {
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags Where agents work copy that falls back to setup wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags Where agents work copy that falls back to setup wording', {
+    files: {
       'src/app/features/settings/RuntimeSection.tsx': `
 export function RuntimeSection() {
   return (
@@ -7300,72 +6282,65 @@ export const zh = {
   settings: { runtime: { title: 'Agent 工作设置' } },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'settings-runtime-setup-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-setup-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-setup-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-setup-copy',
-          location: 'src/app/features/settings/runtimeErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-setup-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-setup-copy',
-          location: 'src/app/features/agents/AgentControlPanel.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-setup-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-setup-copy',
-          location: 'src/app/shared/model/agents.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-setup-copy',
-          location: 'src/app/entities/settings/model/settings.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-setup-copy',
-          location: 'src/app/features/inbox/InboxView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-setup-copy',
-          location: 'src/app/features/inbox/InboxItem.tsx:2',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-setup-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-setup-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'settings-runtime-setup-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:5',
+      },
+      {
+        type: 'settings-runtime-setup-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:6',
+      },
+      {
+        type: 'settings-runtime-setup-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:7',
+      },
+      {
+        type: 'settings-runtime-setup-copy',
+        location: 'src/app/features/settings/runtimeErrorMessages.ts:3',
+      },
+      {
+        type: 'settings-runtime-setup-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:3',
+      },
+      {
+        type: 'settings-runtime-setup-copy',
+        location: 'src/app/features/agents/AgentControlPanel.tsx:3',
+      },
+      {
+        type: 'settings-runtime-setup-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:3',
+      },
+      {
+        type: 'settings-runtime-setup-copy',
+        location: 'src/app/shared/model/agents.store.ts:3',
+      },
+      {
+        type: 'settings-runtime-setup-copy',
+        location: 'src/app/entities/settings/model/settings.store.ts:3',
+      },
+      {
+        type: 'settings-runtime-setup-copy',
+        location: 'src/app/features/inbox/InboxView.tsx:3',
+      },
+      {
+        type: 'settings-runtime-setup-copy',
+        location: 'src/app/features/inbox/InboxItem.tsx:2',
+      },
+      {
+        type: 'settings-runtime-setup-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:3',
+      },
+      {
+        type: 'settings-runtime-setup-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:3',
+      },
+    ],
   })
 
-  it('accepts Where agents work copy that uses the same page name and next action', () => {
-    const cwd = fixture({
-      'src/app/features/settings/RuntimeSection.tsx': `
+  acceptsCopy('accepts Where agents work copy that uses the same page name and next action', {
+    'src/app/features/settings/RuntimeSection.tsx': `
 export function RuntimeSection() {
   return (
     <>
@@ -7376,80 +6351,73 @@ export function RuntimeSection() {
   )
 }
 `,
-      'src/app/features/settings/runtimeErrorMessages.ts': `
+    'src/app/features/settings/runtimeErrorMessages.ts': `
 export function message() {
   return 'Forge could not connect while checking Where agents work.'
 }
 `,
-      'src/app/features/agents/CreateAgentModal.tsx': `
+    'src/app/features/agents/CreateAgentModal.tsx': `
 export function CreateAgentModal() {
   return 'Check Where agents work in Settings'
 }
 `,
-      'src/app/features/agents/AgentControlPanel.tsx': `
+    'src/app/features/agents/AgentControlPanel.tsx': `
 export function agentControlErrorMessage() {
   return 'Go back to Agents, choose this agent again, then choose Start file work again. If it still does not show Ready, ask an owner or admin to check Where agents work in Settings.'
 }
 `,
-      'src/app/entities/agent/model/agents.store.ts': `
+    'src/app/entities/agent/model/agents.store.ts': `
 export function agentServerMessage() {
   return 'Wait a moment, then open Agents, choose this agent, and start it again. Forge could not prepare file work for agents right now. If it still fails, ask an owner or admin to check Where agents work in Settings.'
 }
 `,
-      'src/app/shared/model/agents.store.ts': `
+    'src/app/shared/model/agents.store.ts': `
 export const AGENT_CREATED_START_ERROR =
   'Ask an owner or admin to check Where agents work in Settings, then start this agent from the card. Agent was created, but file work is not ready yet.'
 `,
-      'src/app/entities/settings/model/settings.store.ts': `
+    'src/app/entities/settings/model/settings.store.ts': `
 export function settingsActionErrorMessage() {
   return 'Choose where project files open and a work tool, then save Where agents work again.'
 }
 `,
-      'src/app/features/inbox/InboxView.tsx': `
+    'src/app/features/inbox/InboxView.tsx': `
 export function nextStepActionLabel() {
   return 'Open Where agents work'
 }
 `,
-      'src/app/features/inbox/InboxItem.tsx': `
+    'src/app/features/inbox/InboxItem.tsx': `
 export const guidance = 'Open Where agents work and reconnect the account agents use for file work.'
 `,
-      'src/app/shared/i18n/locales/en.ts': `
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   settings: { runtime: { title: 'Where agents work' } },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
 	  settings: { runtime: { title: '智能体在哪里工作' } },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags Agent control copy that uses refresh shorthand instead of concrete navigation', () => {
-    const cwd = fixture({
+  flagsCopy('flags Agent control copy that uses refresh shorthand instead of concrete navigation', {
+    files: {
       'src/app/features/agents/AgentControlPanel.tsx': `
 export function agentControlErrorMessage() {
   return 'Refresh Agents, then choose Start file work again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'agent-file-work-control-copy',
         location: 'src/app/features/agents/AgentControlPanel.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags agent work setup labels that use agent location wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent work setup labels that use agent location wording', {
+    files: {
       'src/app/features/settings/RuntimeSection.tsx': `
 export function RuntimeSection() {
   return (
@@ -7477,44 +6445,37 @@ export const en = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'settings-runtime-location-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-location-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-location-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-location-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:8',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-location-copy',
-          location: 'src/app/features/settings/runtimeErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'settings-runtime-location-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:5',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'settings-runtime-location-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:5',
+      },
+      {
+        type: 'settings-runtime-location-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:6',
+      },
+      {
+        type: 'settings-runtime-location-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:7',
+      },
+      {
+        type: 'settings-runtime-location-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:8',
+      },
+      {
+        type: 'settings-runtime-location-copy',
+        location: 'src/app/features/settings/runtimeErrorMessages.ts:3',
+      },
+      {
+        type: 'settings-runtime-location-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:5',
+      },
+    ],
   })
 
-  it('accepts agent work setup labels that explain where project files open', () => {
-    const cwd = fixture({
-      'src/app/features/settings/RuntimeSection.tsx': `
+  acceptsCopy('accepts agent work setup labels that explain where project files open', {
+    'src/app/features/settings/RuntimeSection.tsx': `
 export function RuntimeSection() {
   return (
     <>
@@ -7526,12 +6487,12 @@ export function RuntimeSection() {
   )
 }
 `,
-      'src/app/features/settings/runtimeErrorMessages.ts': `
+    'src/app/features/settings/runtimeErrorMessages.ts': `
 export function message() {
   return 'Check where project files open and the work tool choice, then save Where agents work again.'
 }
 `,
-      'src/app/shared/i18n/locales/en.ts': `
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   settings: {
     runtime: {
@@ -7541,13 +6502,10 @@ export const en = {
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags runtime setup status copy that only says what is missing', () => {
-    const cwd = fixture({
+  flagsCopy('flags runtime setup status copy that only says what is missing', {
+    files: {
       'src/app/features/settings/RuntimeSection.tsx': `
 function checklistCopy() {
   return 'No work tool setup status yet. Check again after the tools finish setting up.'
@@ -7573,43 +6531,37 @@ function runtimeReadinessSummary() {
   return 'Setup has 1 agent location and 1 work tool like Claude or Codex. No extra work tool sign-ins are needed, and no agents are online yet.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'runtime-setup-status-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'runtime-setup-status-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'runtime-setup-status-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:11',
-        }),
-        expect.objectContaining({
-          type: 'runtime-setup-status-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:15',
-        }),
-        expect.objectContaining({
-          type: 'runtime-setup-status-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:19',
-        }),
-        expect.objectContaining({
-          type: 'runtime-setup-status-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:23',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'runtime-setup-status-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:3',
+      },
+      {
+        type: 'runtime-setup-status-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:7',
+      },
+      {
+        type: 'runtime-setup-status-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:11',
+      },
+      {
+        type: 'runtime-setup-status-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:15',
+      },
+      {
+        type: 'runtime-setup-status-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:19',
+      },
+      {
+        type: 'runtime-setup-status-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:23',
+      },
+    ],
   })
 
-  it('flags validation copy that does not explain the next change', () => {
-    const cwd = fixture({
+  flagsCopy('flags validation copy that does not explain the next change', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   agents: {
@@ -7623,29 +6575,25 @@ export const en = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'validation-next-action',
         location: 'src/app/shared/i18n/locales/en.ts:4',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'validation-next-action',
         location: 'src/app/shared/i18n/locales/en.ts:7',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'validation-next-action',
         location: 'src/app/shared/i18n/locales/en.ts:10',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags Chinese validation copy that does not explain the next change', () => {
-    const cwd = fixture({
+  flagsCopy('flags Chinese validation copy that does not explain the next change', {
+    files: {
       'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   agents: {
@@ -7659,29 +6607,25 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'validation-next-action',
         location: 'src/app/shared/i18n/locales/zh.ts:4',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'validation-next-action',
         location: 'src/app/shared/i18n/locales/zh.ts:7',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'validation-next-action',
         location: 'src/app/shared/i18n/locales/zh.ts:10',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags agent project folder copy that uses path wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent project folder copy that uses path wording', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   agents: {
@@ -7701,40 +6645,33 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-project-location-copy',
-          sample: expect.stringContaining('Project Path'),
-        }),
-        expect.objectContaining({
-          type: 'agent-project-location-copy',
-          sample: expect.stringContaining('folder path'),
-        }),
-        expect.objectContaining({
-          type: 'agent-project-location-copy',
-          sample: expect.stringContaining('Working Directory'),
-        }),
-        expect.objectContaining({
-          type: 'agent-project-location-copy',
-          sample: expect.stringContaining('工作目录'),
-        }),
-        expect.objectContaining({
-          type: 'agent-project-location-copy',
-          sample: expect.stringContaining('文件夹路径'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-project-location-copy',
+        sample: expect.stringContaining('Project Path'),
+      },
+      {
+        type: 'agent-project-location-copy',
+        sample: expect.stringContaining('folder path'),
+      },
+      {
+        type: 'agent-project-location-copy',
+        sample: expect.stringContaining('Working Directory'),
+      },
+      {
+        type: 'agent-project-location-copy',
+        sample: expect.stringContaining('工作目录'),
+      },
+      {
+        type: 'agent-project-location-copy',
+        sample: expect.stringContaining('文件夹路径'),
+      },
+    ],
   })
 
-  it('accepts agent project folder copy that uses location wording', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts agent project folder copy that uses location wording', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   agents: {
     projectPath: 'Project folder location',
@@ -7744,7 +6681,7 @@ export const en = {
   },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   agents: {
     projectPath: '项目文件夹位置',
@@ -7753,13 +6690,10 @@ export const zh = {
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags confirmation copy that hides the impact from beginners', () => {
-    const cwd = fixture({
+  flagsCopy('flags confirmation copy that hides the impact from beginners', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   agents: {
@@ -7779,37 +6713,33 @@ export const en = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'confirmation-impact',
         location: 'src/app/shared/i18n/locales/en.ts:4',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'confirmation-impact',
         location: 'src/app/shared/i18n/locales/en.ts:7',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'confirmation-impact',
         location: 'src/app/shared/i18n/locales/en.ts:10',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'confirmation-impact',
         location: 'src/app/shared/i18n/locales/en.ts:11',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'confirmation-impact',
         location: 'src/app/shared/i18n/locales/en.ts:15',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags Chinese confirmation copy that hides the impact from beginners', () => {
-    const cwd = fixture({
+  flagsCopy('flags Chinese confirmation copy that hides the impact from beginners', {
+    files: {
       'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   agents: {
@@ -7829,38 +6759,33 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'confirmation-impact',
         location: 'src/app/shared/i18n/locales/zh.ts:4',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'confirmation-impact',
         location: 'src/app/shared/i18n/locales/zh.ts:7',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'confirmation-impact',
         location: 'src/app/shared/i18n/locales/zh.ts:10',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'confirmation-impact',
         location: 'src/app/shared/i18n/locales/zh.ts:11',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'confirmation-impact',
         location: 'src/app/shared/i18n/locales/zh.ts:15',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts confirmation copy when it names the impact', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts confirmation copy when it names the impact', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   agents: {
     confirmDelete: 'Delete this agent? This removes its setup and stops sending new work to it.',
@@ -7875,7 +6800,7 @@ export const en = {
   },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   confirm: {
     delete: '要删除这一项吗？它会从当前团队空间移除。',
@@ -7887,18 +6812,15 @@ export const zh = {
   },
 }
 `,
-      'src/app/layouts/sidebar/ProjectTree.tsx': `
+    'src/app/layouts/sidebar/ProjectTree.tsx': `
 function deleteDetail() {
   return 'The project is removed from this team space, and agents are moved out instead of deleted.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags limit and conflict copy that does not explain what to change next', () => {
-    const cwd = fixture({
+  flagsCopy('flags limit and conflict copy that does not explain what to change next', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   auth: {
@@ -7916,45 +6838,41 @@ export const en = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'limit-conflict-next-action',
         location: 'src/app/shared/i18n/locales/en.ts:4',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'limit-conflict-next-action',
         location: 'src/app/shared/i18n/locales/en.ts:5',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'limit-conflict-next-action',
         location: 'src/app/shared/i18n/locales/en.ts:6',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'limit-conflict-next-action',
         location: 'src/app/shared/i18n/locales/en.ts:7',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'limit-conflict-next-action',
         location: 'src/app/shared/i18n/locales/en.ts:10',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'limit-conflict-next-action',
         location: 'src/app/shared/i18n/locales/en.ts:13',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'limit-conflict-next-action',
         location: 'src/app/shared/i18n/locales/en.ts:14',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags Chinese limit and conflict copy that does not explain what to change next', () => {
-    const cwd = fixture({
+  flagsCopy('flags Chinese limit and conflict copy that does not explain what to change next', {
+    files: {
       'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   auth: {
@@ -7972,42 +6890,37 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'limit-conflict-next-action',
         location: 'src/app/shared/i18n/locales/zh.ts:4',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'limit-conflict-next-action',
         location: 'src/app/shared/i18n/locales/zh.ts:5',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'limit-conflict-next-action',
         location: 'src/app/shared/i18n/locales/zh.ts:6',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'limit-conflict-next-action',
         location: 'src/app/shared/i18n/locales/zh.ts:7',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'limit-conflict-next-action',
         location: 'src/app/shared/i18n/locales/zh.ts:13',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'limit-conflict-next-action',
         location: 'src/app/shared/i18n/locales/zh.ts:14',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts limit and conflict copy when it tells beginners what to change', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts limit and conflict copy when it tells beginners what to change', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   auth: {
     usernameInUse: 'Choose a different username; this one is already taken.',
@@ -8020,13 +6933,10 @@ export const en = {
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags activity feed labels that expose internal event names', () => {
-    const cwd = fixture({
+  flagsCopy('flags activity feed labels that expose internal event names', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   feed: {
@@ -8040,29 +6950,25 @@ export const en = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'activity-jargon-copy',
         location: 'src/app/shared/i18n/locales/en.ts:5',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'activity-jargon-copy',
         location: 'src/app/shared/i18n/locales/en.ts:6',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'activity-jargon-copy',
         location: 'src/app/shared/i18n/locales/en.ts:9',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags Chinese activity feed labels that expose internal event names', () => {
-    const cwd = fixture({
+  flagsCopy('flags Chinese activity feed labels that expose internal event names', {
+    files: {
       'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   feed: {
@@ -8076,30 +6982,25 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'activity-jargon-copy',
         location: 'src/app/shared/i18n/locales/zh.ts:5',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'activity-jargon-copy',
         location: 'src/app/shared/i18n/locales/zh.ts:6',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'activity-jargon-copy',
         location: 'src/app/shared/i18n/locales/zh.ts:9',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts activity feed labels that describe what happened', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts activity feed labels that describe what happened', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   feed: {
     eventTypes: {
@@ -8112,13 +7013,10 @@ export const en = {
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent status labels that do not explain readiness', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent status labels that do not explain readiness', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   agents: {
@@ -8146,43 +7044,37 @@ export function StatusStats() {
   return <StatCard title="Offline" />
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-status-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'agent-status-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'agent-status-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'agent-status-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-status-copy',
-          location: 'src/app/features/admin/AgentsPanel.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-status-copy',
-          location: 'src/app/features/analytics/StatusStats.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-status-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:5',
+      },
+      {
+        type: 'agent-status-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:6',
+      },
+      {
+        type: 'agent-status-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:7',
+      },
+      {
+        type: 'agent-status-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:3',
+      },
+      {
+        type: 'agent-status-copy',
+        location: 'src/app/features/admin/AgentsPanel.tsx:3',
+      },
+      {
+        type: 'agent-status-copy',
+        location: 'src/app/features/analytics/StatusStats.tsx:3',
+      },
+    ],
   })
 
-  it('flags Chinese agent status labels that do not explain readiness', () => {
-    const cwd = fixture({
+  flagsCopy('flags Chinese agent status labels that do not explain readiness', {
+    files: {
       'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   agents: {
@@ -8194,30 +7086,25 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'agent-status-copy',
         location: 'src/app/shared/i18n/locales/zh.ts:5',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'agent-status-copy',
         location: 'src/app/shared/i18n/locales/zh.ts:6',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'agent-status-copy',
         location: 'src/app/shared/i18n/locales/zh.ts:7',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts agent status labels that explain readiness', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts agent status labels that explain readiness', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   agents: {
     status: {
@@ -8229,19 +7116,16 @@ export const en = {
   },
 }
 `,
-      'src/app/features/agents/AgentListView.tsx': `
+    'src/app/features/agents/AgentListView.tsx': `
 const STATUS_FILTERS = [
   { value: 'idle', label: 'Ready' },
   { value: 'offline', label: 'Not connected' },
 ]
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags shared agent status fallbacks that do not tell users what to check', () => {
-    const cwd = fixture({
+  flagsCopy('flags shared agent status fallbacks that do not tell users what to check', {
+    files: {
       'src/app/entities/agent/model/status-labels.ts': `
 export function agentStatusLabel(status) {
   if (!status) return 'Status not reported'
@@ -8252,100 +7136,78 @@ export function legacyAgentStatusLabel(status) {
   return 'Check agent status'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'agent-shared-status-copy',
         location: 'src/app/entities/agent/model/status-labels.ts:3',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'agent-shared-status-copy',
         location: 'src/app/entities/agent/model/status-labels.ts:4',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'agent-shared-status-copy',
         location: 'src/app/entities/agent/model/status-labels.ts:7',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts shared agent status fallbacks that give users a next step', () => {
-    const cwd = fixture({
-      'src/app/entities/agent/model/status-labels.ts': `
+  acceptsCopy('accepts shared agent status fallbacks that give users a next step', {
+    'src/app/entities/agent/model/status-labels.ts': `
 export function agentStatusLabel(status) {
   if (!status) return 'Check agent status'
   return 'Check agent status'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent status empty states that start with a dead end', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent status empty states that start with a dead end', {
+    files: {
       'src/app/features/feed/AgentStatusBar.tsx': `
 export function AgentStatusBar() {
   return <div>No agents are connected yet. Open Agents to create or start one before assigning work.</div>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-status-empty-copy',
-          location: 'src/app/features/feed/AgentStatusBar.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'user-action-assignment-copy',
-          location: 'src/app/features/feed/AgentStatusBar.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-status-empty-copy',
+        location: 'src/app/features/feed/AgentStatusBar.tsx:3',
+      },
+      {
+        type: 'user-action-assignment-copy',
+        location: 'src/app/features/feed/AgentStatusBar.tsx:3',
+      },
+    ],
   })
 
-  it('accepts agent status empty states that start with the next action', () => {
-    const cwd = fixture({
-      'src/app/features/feed/AgentStatusBar.tsx': `
+  acceptsCopy('accepts agent status empty states that start with the next action', {
+    'src/app/features/feed/AgentStatusBar.tsx': `
 export function AgentStatusBar() {
   return <div>Open Agents to create or start one before sending work.</div>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent status empty states that use assigning-work jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent status empty states that use assigning-work jargon', {
+    files: {
       'src/app/features/feed/AgentStatusBar.tsx': `
 export function AgentStatusBar() {
   return <div>Open Agents to create or start one before assigning work.</div>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'user-action-assignment-copy',
         location: 'src/app/features/feed/AgentStatusBar.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags agent status bar copy that does not say where to start the agent', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent status bar copy that does not say where to start the agent', {
+    files: {
       'src/app/features/feed/AgentStatusBar.tsx': `
 const STATUS_COPY = {
   offline: {
@@ -8353,35 +7215,27 @@ const STATUS_COPY = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'agent-status-bar-copy',
         location: 'src/app/features/feed/AgentStatusBar.tsx:4',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts agent status bar copy that names the page to use', () => {
-    const cwd = fixture({
-      'src/app/features/feed/AgentStatusBar.tsx': `
+  acceptsCopy('accepts agent status bar copy that names the page to use', {
+    'src/app/features/feed/AgentStatusBar.tsx': `
 const STATUS_COPY = {
   offline: {
     visibleDetail: 'Start it in Agents',
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved-item review copy that exposes approval workflow jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved-item review copy that exposes approval workflow jargon', {
+    files: {
       'src/app/features/context/ApprovalQueueView.tsx': `
 const STATE_FILTERS = [
   { value: 'pending', label: 'Pending' },
@@ -8407,64 +7261,57 @@ export function DecisionCopy({ approving }) {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'review-decision-copy',
-          location: 'src/app/features/context/ApprovalQueueView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'review-decision-copy',
-          location: 'src/app/features/context/ApprovalQueueView.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'review-decision-copy',
-          location: 'src/app/features/context/ApprovalQueueView.tsx:13',
-        }),
-        expect.objectContaining({
-          type: 'review-decision-copy',
-          location: 'src/app/features/context/ApprovalQueueView.tsx:14',
-        }),
-        expect.objectContaining({
-          type: 'review-decision-copy',
-          location: 'src/app/features/context/ApprovalQueueView.tsx:15',
-        }),
-        expect.objectContaining({
-          type: 'review-decision-copy',
-          location: 'src/app/features/context/ApprovalQueueView.tsx:16',
-        }),
-        expect.objectContaining({
-          type: 'review-decision-copy',
-          location: 'src/app/features/context/ApprovalQueueView.tsx:17',
-        }),
-        expect.objectContaining({
-          type: 'approval-queue-check-copy',
-          sample: expect.stringContaining('Approve and save'),
-        }),
-        expect.objectContaining({
-          type: 'approval-queue-check-copy',
-          sample: expect.stringContaining('Team code'),
-        }),
-        expect.objectContaining({
-          type: 'approval-queue-check-copy',
-          sample: expect.stringContaining('team or project code from Settings'),
-        }),
-        expect.objectContaining({
-          type: 'approval-queue-check-copy',
-          sample: expect.stringContaining('team sharing code'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'review-decision-copy',
+        location: 'src/app/features/context/ApprovalQueueView.tsx:3',
+      },
+      {
+        type: 'review-decision-copy',
+        location: 'src/app/features/context/ApprovalQueueView.tsx:7',
+      },
+      {
+        type: 'review-decision-copy',
+        location: 'src/app/features/context/ApprovalQueueView.tsx:13',
+      },
+      {
+        type: 'review-decision-copy',
+        location: 'src/app/features/context/ApprovalQueueView.tsx:14',
+      },
+      {
+        type: 'review-decision-copy',
+        location: 'src/app/features/context/ApprovalQueueView.tsx:15',
+      },
+      {
+        type: 'review-decision-copy',
+        location: 'src/app/features/context/ApprovalQueueView.tsx:16',
+      },
+      {
+        type: 'review-decision-copy',
+        location: 'src/app/features/context/ApprovalQueueView.tsx:17',
+      },
+      {
+        type: 'approval-queue-check-copy',
+        sample: expect.stringContaining('Approve and save'),
+      },
+      {
+        type: 'approval-queue-check-copy',
+        sample: expect.stringContaining('Team code'),
+      },
+      {
+        type: 'approval-queue-check-copy',
+        sample: expect.stringContaining('team or project code from Settings'),
+      },
+      {
+        type: 'approval-queue-check-copy',
+        sample: expect.stringContaining('team sharing code'),
+      },
+    ],
   })
 
-  it('accepts saved-item review copy that says what will be saved', () => {
-    const cwd = fixture({
-      'src/app/features/context/ApprovalQueueView.tsx': `
+  acceptsCopy('accepts saved-item review copy that says what will be saved', {
+    'src/app/features/context/ApprovalQueueView.tsx': `
 const STATE_FILTERS = [
   { value: 'pending', label: 'Needs your check' },
 ]
@@ -8490,13 +7337,10 @@ export function DecisionCopy({ approving }) {
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags review status copy that uses fix review jargon or vague refresh wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags review status copy that uses fix review jargon or vague refresh wording', {
+    files: {
       'src/app/features/detail/ReviewSnapshotPanel.tsx': `
 function ReviewSnapshotPanel() {
   return <><span>Fix review</span><span>Waiting for review</span><a>Review page #42</a><button aria-label="Refresh review status">Refresh</button><p>Use Refresh after it appears.</p></>
@@ -8507,96 +7351,83 @@ const ACTION_FALLBACKS = {
   load: 'Refresh review status, then try again. Forge could not load the current review status.',
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'review-status-copy',
-          location: 'src/app/features/detail/ReviewSnapshotPanel.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'review-status-copy',
-          location: 'src/app/features/detail/model/reviewSnapshotErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'review-status-copy',
-          sample: expect.stringContaining('Waiting for review'),
-        }),
-        expect.objectContaining({
-          type: 'review-status-copy',
-          sample: expect.stringContaining('Review page #42'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'review-status-copy',
+        location: 'src/app/features/detail/ReviewSnapshotPanel.tsx:3',
+      },
+      {
+        type: 'review-status-copy',
+        location: 'src/app/features/detail/model/reviewSnapshotErrorMessage.ts:3',
+      },
+      {
+        type: 'review-status-copy',
+        sample: expect.stringContaining('Waiting for review'),
+      },
+      {
+        type: 'review-status-copy',
+        sample: expect.stringContaining('Review page #42'),
+      },
+    ],
   })
 
-  it('flags review status copy that uses review-page jargon without the old refresh wording', () => {
-    const cwd = fixture({
-      'src/app/features/detail/ReviewSnapshotPanel.tsx': `
+  flagsCopy(
+    'flags review status copy that uses review-page jargon without the old refresh wording',
+    {
+      files: {
+        'src/app/features/detail/ReviewSnapshotPanel.tsx': `
 function ReviewSnapshotPanel() {
   return <><span>Review status</span><span>Waiting for review</span><a>Review page #42</a><button aria-label="Check review again">Check again</button><a>Review the changes</a><p>Needs owner or admin review</p></>
 }
 `,
-      'src/app/features/detail/model/reviewSnapshotErrorMessage.ts': `
+        'src/app/features/detail/model/reviewSnapshotErrorMessage.ts': `
 const ACTION_FALLBACKS = {
   load: 'Choose Check again, then try again. Forge could not load the current review status.',
 }
 const own = 'The review system needs someone else to review changes you opened yourself.'
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'review-status-copy',
           sample: expect.stringContaining('Review status'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'review-status-copy',
           sample: expect.stringContaining('Waiting for review'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'review-status-copy',
           sample: expect.stringContaining('Review page #42'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'review-status-copy',
           sample: expect.stringContaining('Check review again'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'review-status-copy',
           sample: expect.stringContaining('review system'),
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('accepts fix check status copy that names the status plainly', () => {
-    const cwd = fixture({
-      'src/app/features/detail/ReviewSnapshotPanel.tsx': `
+  acceptsCopy('accepts fix check status copy that names the status plainly', {
+    'src/app/features/detail/ReviewSnapshotPanel.tsx': `
 function ReviewSnapshotPanel() {
   return <><span>Fix check status</span><span>Waiting for someone to check</span><a>Fix check page #42</a><button aria-label="Check fix status again">Check fix status</button></>
 }
 `,
-      'src/app/features/detail/model/reviewSnapshotErrorMessage.ts': `
+    'src/app/features/detail/model/reviewSnapshotErrorMessage.ts': `
 const ACTION_FALLBACKS = {
   load: 'Choose Check fix status again. Forge could not load the current fix check status.',
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags fix check status errors that do not name the check button', () => {
-    const cwd = fixture({
+  flagsCopy('flags fix check status errors that do not name the check button', {
+    files: {
       'src/app/features/detail/ReviewSnapshotPanel.tsx': `
 function ReviewSnapshotPanel() {
   return <>
@@ -8610,86 +7441,70 @@ const ACTION_FALLBACKS = {
   load: 'Choose Check again, then try again. Forge could not load the current fix check status.',
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'review-status-copy',
-          location: 'src/app/features/detail/ReviewSnapshotPanel.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'review-status-copy',
-          location: 'src/app/features/detail/ReviewSnapshotPanel.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'review-status-copy',
-          location: 'src/app/features/detail/model/reviewSnapshotErrorMessage.ts:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'review-status-copy',
+        location: 'src/app/features/detail/ReviewSnapshotPanel.tsx:4',
+      },
+      {
+        type: 'review-status-copy',
+        location: 'src/app/features/detail/ReviewSnapshotPanel.tsx:5',
+      },
+      {
+        type: 'review-status-copy',
+        location: 'src/app/features/detail/model/reviewSnapshotErrorMessage.ts:3',
+      },
+    ],
   })
 
-  it('flags saved-item history empty copy that does not explain how history starts', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved-item history empty copy that does not explain how history starts', {
+    files: {
       'src/app/features/context/ApprovalQueueView.tsx': `
 const EMPTY_HISTORY = {
   title: 'No saved item history yet',
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'review-history-empty-copy',
         location: 'src/app/features/context/ApprovalQueueView.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts saved-item history empty copy that points to the first check', () => {
-    const cwd = fixture({
-      'src/app/features/context/ApprovalQueueView.tsx': `
+  acceptsCopy('accepts saved-item history empty copy that points to the first check', {
+    'src/app/features/context/ApprovalQueueView.tsx': `
 const EMPTY_HISTORY = {
   title: 'Check the first saved item to start history',
   detail:
     'Saved and not-saved notes or instructions appear here after someone checks the first suggestion.',
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved-item empty copy that tells beginners to come back without an entry point', () => {
-    const cwd = fixture({
-      'src/app/features/context/ApprovalQueueView.tsx': `
+  flagsCopy(
+    'flags saved-item empty copy that tells beginners to come back without an entry point',
+    {
+      files: {
+        'src/app/features/context/ApprovalQueueView.tsx': `
 function approvalQueueEmptyState() {
   return { nextStep: 'Next: finish a task, then come back here if you want agents to reuse what worked.' }
 }
 `,
-    })
+      },
+      exact: [
+        {
+          type: 'approval-queue-empty-copy',
+          location: 'src/app/features/context/ApprovalQueueView.tsx:3',
+        },
+      ],
+    }
+  )
 
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        type: 'approval-queue-empty-copy',
-        location: 'src/app/features/context/ApprovalQueueView.tsx:3',
-      }),
-    ])
-  })
-
-  it('accepts saved-item empty copy that gives beginners a direct place to continue', () => {
-    const cwd = fixture({
-      'src/app/features/context/ApprovalQueueView.tsx': `
+  acceptsCopy('accepts saved-item empty copy that gives beginners a direct place to continue', {
+    'src/app/features/context/ApprovalQueueView.tsx': `
 function approvalQueueEmptyState() {
   return {
     nextStep: 'Next: open Tasks and finish work that should teach future agents what helped.',
@@ -8698,13 +7513,10 @@ function approvalQueueEmptyState() {
   }
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved-note capacity copy that exposes unit counts', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved-note capacity copy that exposes unit counts', {
+    files: {
       'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
 export function InjectionPreviewModal() {
   return (
@@ -8715,26 +7527,21 @@ export function InjectionPreviewModal() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'note-space-copy',
         location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:5',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'note-space-copy',
         location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:6',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts saved-note capacity copy that uses plain size language', () => {
-    const cwd = fixture({
-      'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
+  acceptsCopy('accepts saved-note capacity copy that uses plain size language', {
+    'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
 export function InjectionPreviewModal() {
   return (
     <section>
@@ -8744,49 +7551,34 @@ export function InjectionPreviewModal() {
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('ignores raw legacy API parser regexes', () => {
-    const cwd = fixture({
-      'src/app/shared/api/legacy/AgentAPI.ts': `
+  acceptsCopy('ignores raw legacy API parser regexes', {
+    'src/app/shared/api/legacy/AgentAPI.ts': `
 const RAW_LEGACY_ERROR_PATTERN =
   /^(?:Network error|Server error\\s*\\(\\d{3}\\)|HTTP\\s+\\d{3})$/i
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('does not treat status badges as empty states', () => {
-    const cwd = fixture({
-      'src/app/features/admin/StatusBadge.tsx': `
+  acceptsCopy('does not treat status badges as empty states', {
+    'src/app/features/admin/StatusBadge.tsx': `
 export function StatusBadge() {
   return <span>Unavailable</span>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('does not treat summary values outside empty-state UI as empty states', () => {
-    const cwd = fixture({
-      'src/app/features/skills/skillSummary.ts': `
+  acceptsCopy('does not treat summary values outside empty-state UI as empty states', {
+    'src/app/features/skills/skillSummary.ts': `
 export function skillSummary(totalCount: number) {
   if (totalCount === 0) return 'No saved instructions yet'
   return 'Saved instructions are ready'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags profile summary rows that leave beginners without a next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags profile summary rows that leave beginners without a next step', {
+    files: {
       'src/app/widgets/agents/AgentSummary.tsx': `
 function ProfileSummaryRow(_props: { label: string; value: string }) {
   return null
@@ -8796,22 +7588,17 @@ export function AgentSummary() {
   return <ProfileSummaryRow label="Saved instructions" value="No saved instructions used in recent work yet" />
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'empty-state-next-action',
         location: 'src/app/widgets/agents/AgentSummary.tsx:7',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts profile summary rows when they include a next action', () => {
-    const cwd = fixture({
-      'src/app/widgets/agents/AgentSummary.tsx': `
+  acceptsCopy('accepts profile summary rows when they include a next action', {
+    'src/app/widgets/agents/AgentSummary.tsx': `
 function ProfileSummaryRow(_props: { label: string; value: string }) {
   return null
 }
@@ -8820,13 +7607,10 @@ export function AgentSummary() {
   return <ProfileSummaryRow label="Saved instructions" value="No saved instructions yet. Save useful steps after a task." />
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags i18n empty-state keys without a next action', () => {
-    const cwd = fixture({
+  flagsCopy('flags i18n empty-state keys without a next action', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   groups: {
@@ -8835,41 +7619,31 @@ export const en = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'empty-state-next-action',
-          location: 'src/app/shared/i18n/locales/en.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'i18n-action-first-empty-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:5',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'empty-state-next-action',
+        location: 'src/app/shared/i18n/locales/en.ts:4',
+      },
+      {
+        type: 'i18n-action-first-empty-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:5',
+      },
+    ],
   })
 
-  it('accepts i18n empty-state keys with a clear next action', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts i18n empty-state keys with a clear next action', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   users: {
     noUsers: 'No users match this view. Clear search or invite a user first.',
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags shared i18n empty states that do not start with the next action', () => {
-    const cwd = fixture({
+  flagsCopy('flags shared i18n empty states that do not start with the next action', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   common: {
@@ -8906,68 +7680,61 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'i18n-action-first-empty-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'i18n-action-first-empty-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'i18n-action-first-empty-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:8',
-        }),
-        expect.objectContaining({
-          type: 'i18n-action-first-empty-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:11',
-        }),
-        expect.objectContaining({
-          type: 'i18n-action-first-empty-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:12',
-        }),
-        expect.objectContaining({
-          type: 'i18n-action-first-empty-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'i18n-action-first-empty-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'i18n-action-first-empty-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'i18n-action-first-empty-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:8',
-        }),
-        expect.objectContaining({
-          type: 'i18n-action-first-empty-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:11',
-        }),
-        expect.objectContaining({
-          type: 'i18n-action-first-empty-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:12',
-        }),
-        expect.objectContaining({
-          type: 'i18n-action-first-empty-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:15',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'i18n-action-first-empty-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:4',
+      },
+      {
+        type: 'i18n-action-first-empty-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:5',
+      },
+      {
+        type: 'i18n-action-first-empty-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:8',
+      },
+      {
+        type: 'i18n-action-first-empty-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:11',
+      },
+      {
+        type: 'i18n-action-first-empty-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:12',
+      },
+      {
+        type: 'i18n-action-first-empty-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:15',
+      },
+      {
+        type: 'i18n-action-first-empty-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:4',
+      },
+      {
+        type: 'i18n-action-first-empty-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:5',
+      },
+      {
+        type: 'i18n-action-first-empty-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:8',
+      },
+      {
+        type: 'i18n-action-first-empty-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:11',
+      },
+      {
+        type: 'i18n-action-first-empty-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:12',
+      },
+      {
+        type: 'i18n-action-first-empty-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:15',
+      },
+    ],
   })
 
-  it('accepts shared i18n empty states that start with the next action', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts shared i18n empty states that start with the next action', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   common: {
     noResults: 'Try a broader search or clear the filters.',
@@ -8985,7 +7752,7 @@ export const en = {
   },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   common: {
     noResults: '可以放宽搜索条件，或清除筛选后再试。',
@@ -9003,89 +7770,66 @@ export const zh = {
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('ignores raw failure strings inside error parsers', () => {
-    const cwd = fixture({
-      'src/app/features/chat/chatErrorMessage.ts': `
+  acceptsCopy('ignores raw failure strings inside error parsers', {
+    'src/app/features/chat/chatErrorMessage.ts': `
 export function isNetworkError(message: string) {
   return message.includes('Failed to fetch')
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('scans user-facing error message helpers for raw fallback copy', () => {
-    const cwd = fixture({
+  flagsCopy('scans user-facing error message helpers for raw fallback copy', {
+    files: {
       'src/app/features/chat/chatErrorMessage.ts': `
 export function chatErrorMessage() {
   return 'Server error (503)'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'raw-error-copy',
         location: 'src/app/features/chat/chatErrorMessage.ts:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags agent location jargon in user-visible copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent location jargon in user-visible copy', {
+    files: {
       'src/app/features/agents/CreateAgentModal.tsx': `
 export function CreateAgentModal() {
   return <p>Connect a local agent with the Forge CLI.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'beginner-jargon-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'beginner-jargon-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:3',
+      },
+    ],
   })
 
-  it('flags managed workspace agent noun stacks in user-visible copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags managed workspace agent noun stacks in user-visible copy', {
+    files: {
       'src/app/features/agents/CreateAgentModal.tsx': `
 export function CreateAgentModal() {
   return <p>Create managed workspace agents before assigning file work.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'beginner-jargon-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'beginner-jargon-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:3',
+      },
+    ],
   })
 
-  it('flags old chat-agent naming in user-visible copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags old chat-agent naming in user-visible copy', {
+    files: {
       'src/app/features/agents/CreateAgentModal.tsx': `
 export function CreateAgentModal() {
   return (
@@ -9105,31 +7849,25 @@ export const en = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'beginner-jargon-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'beginner-jargon-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'beginner-jargon-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:5',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'beginner-jargon-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:5',
+      },
+      {
+        type: 'beginner-jargon-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:6',
+      },
+      {
+        type: 'beginner-jargon-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:5',
+      },
+    ],
   })
 
-  it('flags this-computer setup copy that uses command-window jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags this-computer setup copy that uses command-window jargon', {
+    files: {
       'src/app/features/agents/AgentListView.tsx': `
 export function HostCliEnrollmentPanel() {
   return (
@@ -9167,100 +7905,93 @@ export function CreateAgentModal() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:8',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:10',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:11',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:12',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:13',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:14',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:15',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:8',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:10',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:11',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:12',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:13',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:14',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:5',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:6',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:7',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:8',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:9',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:10',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:11',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:12',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:13',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:14',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:15',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:6',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:7',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:8',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:9',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:10',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:11',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:12',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:13',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:14',
+      },
+    ],
   })
 
-  it('accepts this-computer setup copy that uses setup text and clear app names', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentListView.tsx': `
+  acceptsCopy('accepts this-computer setup copy that uses setup text and clear app names', {
+    'src/app/features/agents/AgentListView.tsx': `
 export function HostCliEnrollmentPanel() {
   return (
     <section>
@@ -9275,7 +8006,7 @@ export function HostCliEnrollmentPanel() {
   )
 }
 `,
-      'src/app/features/agents/CreateAgentModal.tsx': `
+    'src/app/features/agents/CreateAgentModal.tsx': `
 export function CreateAgentModal() {
   return (
     <section>
@@ -9287,13 +8018,10 @@ export function CreateAgentModal() {
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags this-computer setup command wording in agent status and error copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags this-computer setup command wording in agent status and error copy', {
+    files: {
       'src/app/features/agents/AgentControlPanel.tsx': `
 export function AgentControlPanel() {
   return <p>Run the setup command on that computer again.</p>
@@ -9318,70 +8046,60 @@ export const en = {
   detail: 'Setup command needs to be run again',
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/features/agents/AgentControlPanel.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/shared/model/agents.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'this-computer-setup-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/features/agents/AgentControlPanel.tsx:3',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:3',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/shared/model/agents.store.ts:3',
+      },
+      {
+        type: 'this-computer-setup-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:3',
+      },
+    ],
   })
 
-  it('accepts this-computer setup text wording in agent status and error copy', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentControlPanel.tsx': `
+  acceptsCopy('accepts this-computer setup text wording in agent status and error copy', {
+    'src/app/features/agents/AgentControlPanel.tsx': `
 export function AgentControlPanel() {
   return <p>Use Connect this computer on the Agents list, wait for Ready, then send here.</p>
 }
 `,
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+    'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 export function AgentDetailView() {
   return <p>Folder where you pasted the setup text</p>
 }
 `,
-      'src/app/entities/agent/model/agents.store.ts': `
+    'src/app/entities/agent/model/agents.store.ts': `
 export function agentError() {
   return 'Check your connection, then choose New agent again. Forge could not prepare the setup text for this computer.'
 }
 `,
-      'src/app/shared/model/agents.store.ts': `
+    'src/app/shared/model/agents.store.ts': `
 export const THIS_COMPUTER_SETUP_ERROR =
   'This computer setup text could not be prepared. Check the agent name and work tool, then choose New agent again.'
 `,
-      'src/app/shared/i18n/locales/en.ts': `
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   detail: 'Setup text needs to be pasted again',
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags old Create Agent entry wording in agent setup surfaces', () => {
-    const cwd = fixture({
+  flagsCopy('flags old Create Agent entry wording in agent setup surfaces', {
+    files: {
       'src/app/features/agents/AgentListView.tsx': `
 export function AgentListView() {
   return <><button>Create Agent</button><p>Create Your First Agent</p></>
@@ -9408,149 +8126,128 @@ export const en = {
   createAgent: 'Create Agent',
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'new-agent-entry-copy',
-          location: 'src/app/features/agents/AgentListView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'new-agent-entry-copy',
-          location: 'src/app/features/agents/CreateAgentModal.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'new-agent-entry-copy',
-          location: 'src/app/features/settings/ProvidersSection.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'new-agent-entry-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'new-agent-entry-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'new-agent-entry-copy',
+        location: 'src/app/features/agents/AgentListView.tsx:3',
+      },
+      {
+        type: 'new-agent-entry-copy',
+        location: 'src/app/features/agents/CreateAgentModal.tsx:3',
+      },
+      {
+        type: 'new-agent-entry-copy',
+        location: 'src/app/features/settings/ProvidersSection.tsx:3',
+      },
+      {
+        type: 'new-agent-entry-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:3',
+      },
+      {
+        type: 'new-agent-entry-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:3',
+      },
+    ],
   })
 
-  it('accepts New agent and Add agent entry wording in agent setup surfaces', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentListView.tsx': `
+  acceptsCopy('accepts New agent and Add agent entry wording in agent setup surfaces', {
+    'src/app/features/agents/AgentListView.tsx': `
 export function AgentListView() {
   return <><button>New agent</button><p>Add your first agent</p><button>Add this computer as an agent</button></>
 }
 `,
-      'src/app/features/agents/CreateAgentModal.tsx': `
+    'src/app/features/agents/CreateAgentModal.tsx': `
 export function CreateAgentModal() {
   return <button>Add agent</button>
 }
 `,
-      'src/app/features/settings/ProvidersSection.tsx': `
+    'src/app/features/settings/ProvidersSection.tsx': `
 export function ProvidersSection() {
   return <p>Open Agents, choose New agent, then select Simple chat agent.</p>
 }
 `,
-      'src/app/entities/agent/model/agents.store.ts': `
+    'src/app/entities/agent/model/agents.store.ts': `
 export function agentError() {
   return 'Check your connection, then choose New agent again.'
 }
 `,
-      'src/app/shared/i18n/locales/en.ts': `
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   newAgent: 'New agent',
   createAgent: 'Add agent',
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags joined-computer reconnect copy that mentions setup text before the Agents entry point', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentControlPanel.tsx': `
+  flagsCopy(
+    'flags joined-computer reconnect copy that mentions setup text before the Agents entry point',
+    {
+      files: {
+        'src/app/features/agents/AgentControlPanel.tsx': `
 export function AgentControlPanel() {
   return <p>Paste the setup text in that computer's command app again.</p>
 }
 `,
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+        'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 export function AgentDetailView() {
   return <p>Paste setup text on this computer again.</p>
 }
 `,
-      'src/app/features/agents/AgentCard.tsx': `
+        'src/app/features/agents/AgentCard.tsx': `
 export function AgentCard() {
   return <p>Open this agent, then reconnect Terminal or PowerShell on that computer.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'host-agent-reconnect-copy',
           location: 'src/app/features/agents/AgentControlPanel.tsx:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'host-agent-reconnect-copy',
           location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'host-agent-reconnect-copy',
           location: 'src/app/features/agents/AgentCard.tsx:3',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('flags vague agent access recovery copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags vague agent access recovery copy', {
+    files: {
       'src/app/features/agents/AgentControlPanel.tsx': `
 function agentControlErrorMessage() {
   return "If it keeps failing, ask an owner or admin to check what you can do and this agent's connection."
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'vague-access-recovery-copy',
         location: 'src/app/features/agents/AgentControlPanel.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts joined-computer reconnect copy that starts from Agents', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentControlPanel.tsx': `
+  acceptsCopy('accepts joined-computer reconnect copy that starts from Agents', {
+    'src/app/features/agents/AgentControlPanel.tsx': `
 export function AgentControlPanel() {
   return <p>Use Back to return to Agents, choose Connect this computer, then paste the new setup text in that computer's command app.</p>
 }
 `,
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+    'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 export function AgentDetailView() {
   return <p>Go back to Agents, choose Connect this computer, copy the new setup text, and paste it in the command app on the computer where this agent should work.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent store errors that explain failure before the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent store errors that explain failure before the next step', {
+    files: {
       'src/app/entities/agent/model/agents.store.ts': `
 function agentConnectionMessage(actionPhrase) {
   return \`Forge could not \${actionPhrase}. It could not connect while updating Agents. Check your connection, then refresh Agents.\`
@@ -9592,80 +8289,69 @@ function agentFileWorkMessage() {
   return 'Wait a moment, then try again. Forge could not prepare file work for agents right now.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-store-error-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-store-error-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'agent-store-error-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:11',
-        }),
-        expect.objectContaining({
-          type: 'agent-store-error-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'agent-store-error-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:19',
-        }),
-        expect.objectContaining({
-          type: 'agent-store-error-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:23',
-        }),
-        expect.objectContaining({
-          type: 'agent-store-error-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:27',
-        }),
-        expect.objectContaining({
-          type: 'agent-store-error-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:31',
-        }),
-        expect.objectContaining({
-          type: 'agent-store-error-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:35',
-        }),
-        expect.objectContaining({
-          type: 'agent-store-error-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:39',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-store-error-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:3',
+      },
+      {
+        type: 'agent-store-error-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:7',
+      },
+      {
+        type: 'agent-store-error-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:11',
+      },
+      {
+        type: 'agent-store-error-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:15',
+      },
+      {
+        type: 'agent-store-error-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:19',
+      },
+      {
+        type: 'agent-store-error-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:23',
+      },
+      {
+        type: 'agent-store-error-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:27',
+      },
+      {
+        type: 'agent-store-error-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:31',
+      },
+      {
+        type: 'agent-store-error-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:35',
+      },
+      {
+        type: 'agent-store-error-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:39',
+      },
+    ],
   })
 
-  it('flags vague agent-detail recovery copy in agent stores', () => {
-    const cwd = fixture({
+  flagsCopy('flags vague agent-detail recovery copy in agent stores', {
+    files: {
       'src/app/entities/agent/model/agents.store.ts': `
 function agentUnknownMessage(actionPhrase) {
   return \`Check the agent details, open Agents and choose this agent again, then \${actionPhrase} again.\`
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'agent-store-error-copy',
         location: 'src/app/entities/agent/model/agents.store.ts:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts agent store errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/entities/agent/model/agents.store.ts': `
+  acceptsCopy('accepts agent store errors that start with the next step', {
+    'src/app/entities/agent/model/agents.store.ts': `
 function agentConnectionMessage(actionPhrase) {
   return \`Check your connection, then open Agents and choose this agent again. Forge could not \${actionPhrase} while updating Agents.\`
 }
@@ -9706,13 +8392,10 @@ function agentFileWorkMessage() {
   return 'Wait a moment, then open Agents, choose this agent, and start it again. Forge could not prepare file work for agents right now.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags recovery errors that say review the current value instead of check it', () => {
-    const cwd = fixture({
+  flagsCopy('flags recovery errors that say review the current value instead of check it', {
+    files: {
       'src/app/entities/agent/model/agents.store.ts': `
 function agentChangedMessage() {
   return 'Refresh the Agents page, review its current status, then try again. This agent changed while you were working.'
@@ -9738,39 +8421,33 @@ function settingsChangedMessage() {
   return 'Refresh the list, review the current value, then try again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'recovery-review-current-copy',
-          location: 'src/app/entities/agent/model/agents.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'recovery-review-current-copy',
-          location: 'src/app/entities/navigation/model/navigation.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'recovery-review-current-copy',
-          location: 'src/app/features/settings/accountErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'recovery-review-current-copy',
-          location: 'src/app/features/settings/runtimeErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'recovery-review-current-copy',
-          location: 'src/app/entities/settings/model/settings.store.ts:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'recovery-review-current-copy',
+        location: 'src/app/entities/agent/model/agents.store.ts:3',
+      },
+      {
+        type: 'recovery-review-current-copy',
+        location: 'src/app/entities/navigation/model/navigation.store.ts:3',
+      },
+      {
+        type: 'recovery-review-current-copy',
+        location: 'src/app/features/settings/accountErrorMessages.ts:3',
+      },
+      {
+        type: 'recovery-review-current-copy',
+        location: 'src/app/features/settings/runtimeErrorMessages.ts:3',
+      },
+      {
+        type: 'recovery-review-current-copy',
+        location: 'src/app/entities/settings/model/settings.store.ts:3',
+      },
+    ],
   })
 
-  it('flags raw CLI tool id lists in user-visible copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags raw CLI tool id lists in user-visible copy', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   agent: {
@@ -9778,21 +8455,17 @@ export const en = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'beginner-jargon-copy',
         location: 'src/app/shared/i18n/locales/en.ts:4',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags raw CLI tool id lists in Chinese user-visible copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags raw CLI tool id lists in Chinese user-visible copy', {
+    files: {
       'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   agent: {
@@ -9800,93 +8473,71 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'beginner-jargon-copy',
         location: 'src/app/shared/i18n/locales/zh.ts:4',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags placeholder copy that leaves beginners guessing', () => {
-    const cwd = fixture({
+  flagsCopy('flags placeholder copy that leaves beginners guessing', {
+    files: {
       'src/app/features/tasks/TaskStatus.tsx': `
 export function TaskStatus() {
   return <p>Status: Unknown</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'placeholder-copy',
         location: 'src/app/features/tasks/TaskStatus.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts missing information when the copy explains what happens next', () => {
-    const cwd = fixture({
-      'src/app/features/tasks/TaskStatus.tsx': `
+  acceptsCopy('accepts missing information when the copy explains what happens next', {
+    'src/app/features/tasks/TaskStatus.tsx': `
 export function TaskStatus() {
   return <p>Status not reported yet. Refresh the task after the agent updates.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags live work status copy that does not tell users where to check status', () => {
-    const cwd = fixture({
+  flagsCopy('flags live work status copy that does not tell users where to check status', {
+    files: {
       'src/app/features/agents/AgentTerminalTab.tsx': `
 export function liveWorkStatusLabel() {
   return 'Status not reported'
 }
 const LIVE_WORK_CONNECTION_NOTICE = 'Live work notice: Connection dropped. Refresh this page first.'
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'live-work-status-copy',
-          location: 'src/app/features/agents/AgentTerminalTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'live-work-status-copy',
-          location: 'src/app/features/agents/AgentTerminalTab.tsx:5',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'live-work-status-copy',
+        location: 'src/app/features/agents/AgentTerminalTab.tsx:3',
+      },
+      {
+        type: 'live-work-status-copy',
+        location: 'src/app/features/agents/AgentTerminalTab.tsx:5',
+      },
+    ],
   })
 
-  it('accepts live work status copy that points users to Overview', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentTerminalTab.tsx': `
+  acceptsCopy('accepts live work status copy that points users to Overview', {
+    'src/app/features/agents/AgentTerminalTab.tsx': `
 export function liveWorkStatusLabel() {
   return 'Open Overview to check status'
 }
 const LIVE_WORK_CONNECTION_NOTICE = 'Live work notice: Connection dropped. Open Overview, use Controls, and choose Restart agent. Then return to Live work.'
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task detail run status copy that does not tell users to open task details', () => {
-    const cwd = fixture({
+  flagsCopy('flags task detail run status copy that does not tell users to open task details', {
+    files: {
       'src/app/features/detail/HistoryTab.tsx': `
 export function readableRunStatus() {
   return 'Status not reported'
@@ -9906,56 +8557,46 @@ export function emptyRunStatus() {
   return 'Refresh task status'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-detail-run-status-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-run-status-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-run-status-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-run-status-copy',
-          location: 'src/app/features/detail/ContextTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-run-status-copy',
-          location: 'src/app/features/detail/ContextTab.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-detail-run-status-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:3',
+      },
+      {
+        type: 'task-detail-run-status-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:6',
+      },
+      {
+        type: 'task-detail-run-status-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:9',
+      },
+      {
+        type: 'task-detail-run-status-copy',
+        location: 'src/app/features/detail/ContextTab.tsx:3',
+      },
+      {
+        type: 'task-detail-run-status-copy',
+        location: 'src/app/features/detail/ContextTab.tsx:6',
+      },
+    ],
   })
 
-  it('accepts task detail run status copy that tells users to open task details', () => {
-    const cwd = fixture({
-      'src/app/features/detail/HistoryTab.tsx': `
+  acceptsCopy('accepts task detail run status copy that tells users to open task details', {
+    'src/app/features/detail/HistoryTab.tsx': `
 export function readableRunStatus() {
   return 'Open task details to check status'
 }
 `,
-      'src/app/features/detail/ContextTab.tsx': `
+    'src/app/features/detail/ContextTab.tsx': `
 export function runStatusLabel() {
   return 'Open task details to check status'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task status and priority fallbacks that leave beginners guessing', () => {
-    const cwd = fixture({
+  flagsCopy('flags task status and priority fallbacks that leave beginners guessing', {
+    files: {
       'src/app/entities/task/model/taskLabels.ts': `
 export function taskStateLabel(status) {
   if (!status) return 'Refresh task status'
@@ -9977,44 +8618,37 @@ export function runStatusLabel(status) {
   return status ? 'Status needs review' : 'Refresh task status'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-status-fallback-copy',
-          location: 'src/app/entities/task/model/taskLabels.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'task-status-fallback-copy',
-          location: 'src/app/entities/task/model/taskLabels.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'task-status-fallback-copy',
-          location: 'src/app/entities/task/model/taskLabels.ts:8',
-        }),
-        expect.objectContaining({
-          type: 'task-status-fallback-copy',
-          location: 'src/app/entities/task/model/taskLabels.ts:9',
-        }),
-        expect.objectContaining({
-          type: 'task-status-fallback-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-status-fallback-copy',
-          location: 'src/app/features/detail/ContextTab.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-status-fallback-copy',
+        location: 'src/app/entities/task/model/taskLabels.ts:3',
+      },
+      {
+        type: 'task-status-fallback-copy',
+        location: 'src/app/entities/task/model/taskLabels.ts:4',
+      },
+      {
+        type: 'task-status-fallback-copy',
+        location: 'src/app/entities/task/model/taskLabels.ts:8',
+      },
+      {
+        type: 'task-status-fallback-copy',
+        location: 'src/app/entities/task/model/taskLabels.ts:9',
+      },
+      {
+        type: 'task-status-fallback-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:3',
+      },
+      {
+        type: 'task-status-fallback-copy',
+        location: 'src/app/features/detail/ContextTab.tsx:3',
+      },
+    ],
   })
 
-  it('accepts task status and priority fallbacks that give users a next step', () => {
-    const cwd = fixture({
-      'src/app/entities/task/model/taskLabels.ts': `
+  acceptsCopy('accepts task status and priority fallbacks that give users a next step', {
+    'src/app/entities/task/model/taskLabels.ts': `
 export function taskStateLabel(status) {
   if (!status) return 'Open task details to check status'
   return 'Check task status'
@@ -10025,23 +8659,20 @@ export function taskPriorityLabel(priority) {
   return 'Check task priority'
 }
 `,
-      'src/app/features/detail/HistoryTab.tsx': `
+    'src/app/features/detail/HistoryTab.tsx': `
 export function readableRunStatus(status) {
   return status ? 'Check task status' : 'Open task details to check status'
 }
 `,
-      'src/app/features/detail/ContextTab.tsx': `
+    'src/app/features/detail/ContextTab.tsx': `
 export function runStatusLabel(status) {
   return status ? 'Check task status' : 'Open task details to check status'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags failed task status copy that does not point users to recovery', () => {
-    const cwd = fixture({
+  flagsCopy('flags failed task status copy that does not point users to recovery', {
+    files: {
       'src/app/entities/task/model/taskLabels.ts': `
 const TASK_STATE_LABELS = {
   failed: 'Needs review',
@@ -10071,49 +8702,42 @@ const TYPE_CONFIG = {
   failed: { label: 'Review recovery' },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-recovery-status-copy',
-          location: 'src/app/entities/task/model/taskLabels.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'task-recovery-status-copy',
-          location: 'src/app/features/agents/AgentTasksTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-recovery-status-copy',
-          location: 'src/app/features/agents/AgentTasksTab.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'task-recovery-status-copy',
-          location: 'src/app/features/board/KanbanColumn.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-recovery-status-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-recovery-status-copy',
-          location: 'src/app/features/inbox/InboxItem.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-recovery-status-copy',
+        location: 'src/app/entities/task/model/taskLabels.ts:3',
+      },
+      {
+        type: 'task-recovery-status-copy',
+        location: 'src/app/features/agents/AgentTasksTab.tsx:3',
+      },
+      {
+        type: 'task-recovery-status-copy',
+        location: 'src/app/features/agents/AgentTasksTab.tsx:7',
+      },
+      {
+        type: 'task-recovery-status-copy',
+        location: 'src/app/features/board/KanbanColumn.tsx:3',
+      },
+      {
+        type: 'task-recovery-status-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:3',
+      },
+      {
+        type: 'task-recovery-status-copy',
+        location: 'src/app/features/inbox/InboxItem.tsx:3',
+      },
+    ],
   })
 
-  it('accepts failed task status copy that points users to recovery', () => {
-    const cwd = fixture({
-      'src/app/entities/task/model/taskLabels.ts': `
+  acceptsCopy('accepts failed task status copy that points users to recovery', {
+    'src/app/entities/task/model/taskLabels.ts': `
 const TASK_STATE_LABELS = {
   failed: 'Check retry steps',
 }
 `,
-      'src/app/features/agents/AgentTasksTab.tsx': `
+    'src/app/features/agents/AgentTasksTab.tsx': `
 const STATE_LABELS = {
   failed: 'Check retry steps',
 }
@@ -10122,28 +8746,25 @@ const STATE_HELP = {
   failed: 'Open the task, check the latest update, then retry when ready.',
 }
 `,
-      'src/app/features/board/KanbanColumn.tsx': `
+    'src/app/features/board/KanbanColumn.tsx': `
 const COLUMN_COPY = {
   failed: { label: 'Check retry steps' },
 }
 `,
-      'src/app/features/detail/HistoryTab.tsx': `
+    'src/app/features/detail/HistoryTab.tsx': `
 export function readableRunStatus(status) {
   return 'Check retry steps'
 }
 `,
-      'src/app/features/inbox/InboxItem.tsx': `
+    'src/app/features/inbox/InboxItem.tsx': `
 const TYPE_CONFIG = {
   failed: { label: 'Recovery needed' },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved item and task type fallbacks that leave beginners guessing', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved item and task type fallbacks that leave beginners guessing', {
+    files: {
       'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
 function itemKindLabel(kind) {
   if (kind === 'memory') return 'Saved note'
@@ -10178,52 +8799,45 @@ function taskKindLabel(kind) {
   return kind ? 'Task type needs review' : 'Task type not listed'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'context-fallback-copy',
-          location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'context-fallback-copy',
-          location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'context-fallback-copy',
-          location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:10',
-        }),
-        expect.objectContaining({
-          type: 'context-fallback-copy',
-          location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:13',
-        }),
-        expect.objectContaining({
-          type: 'context-fallback-copy',
-          location: 'src/app/features/detail/ContextCandidatesList.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'context-fallback-copy',
-          location: 'src/app/features/detail/ContextAppliedList.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'context-fallback-copy',
-          sample: expect.stringContaining('Review the full item before relying on it.'),
-        }),
-        expect.objectContaining({
-          type: 'context-fallback-copy',
-          location: 'src/app/features/analytics/ContextUsageDashboard.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'context-fallback-copy',
+        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:4',
+      },
+      {
+        type: 'context-fallback-copy',
+        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:7',
+      },
+      {
+        type: 'context-fallback-copy',
+        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:10',
+      },
+      {
+        type: 'context-fallback-copy',
+        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:13',
+      },
+      {
+        type: 'context-fallback-copy',
+        location: 'src/app/features/detail/ContextCandidatesList.tsx:3',
+      },
+      {
+        type: 'context-fallback-copy',
+        location: 'src/app/features/detail/ContextAppliedList.tsx:3',
+      },
+      {
+        type: 'context-fallback-copy',
+        sample: expect.stringContaining('Review the full item before relying on it.'),
+      },
+      {
+        type: 'context-fallback-copy',
+        location: 'src/app/features/analytics/ContextUsageDashboard.tsx:3',
+      },
+    ],
   })
 
-  it('accepts saved item and task type fallbacks that tell beginners what to do', () => {
-    const cwd = fixture({
-      'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
+  acceptsCopy('accepts saved item and task type fallbacks that tell beginners what to do', {
+    'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
 function itemKindLabel(kind) {
   if (kind === 'memory') return 'Saved note'
   return 'Check saved item'
@@ -10238,17 +8852,17 @@ function degradationLabel(reason) {
   return 'Check note limits'
 }
 `,
-      'src/app/features/detail/ContextCandidatesList.tsx': `
+    'src/app/features/detail/ContextCandidatesList.tsx': `
 function candidateTitle(candidate) {
   return 'Check suggested item'
 }
 `,
-      'src/app/features/analytics/ContextUsageDashboard.tsx': `
+    'src/app/features/analytics/ContextUsageDashboard.tsx': `
 function taskKindLabel(kind) {
   return kind ? 'Check task type' : 'Check what kind of task it was'
 }
 `,
-      'src/app/features/detail/ContextAppliedList.tsx': `
+    'src/app/features/detail/ContextAppliedList.tsx': `
 function contentLoadError() {
   return 'Choose Show complete saved note again before relying on it. The complete saved note could not load.'
 }
@@ -10257,13 +8871,10 @@ function degradationWarning() {
   return 'Check the full item before relying on it.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags chat sender fallback copy that leaves beginners guessing', () => {
-    const cwd = fixture({
+  flagsCopy('flags chat sender fallback copy that leaves beginners guessing', {
+    files: {
       'src/app/features/chat/ChatView.tsx': `
 function messageRoleLabel(role) {
   return role.trim() ? 'Message needs review' : 'Message sender not reported'
@@ -10272,39 +8883,29 @@ function staleSenderMessage() {
   return 'Refresh chat to load sender'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'chat-message-fallback-copy',
-          location: 'src/app/features/chat/ChatView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'chat-message-fallback-copy',
-          location: 'src/app/features/chat/ChatView.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'chat-message-fallback-copy',
+        location: 'src/app/features/chat/ChatView.tsx:3',
+      },
+      {
+        type: 'chat-message-fallback-copy',
+        location: 'src/app/features/chat/ChatView.tsx:6',
+      },
+    ],
   })
 
-  it('accepts chat sender fallback copy that tells users what to do', () => {
-    const cwd = fixture({
-      'src/app/features/chat/ChatView.tsx': `
+  acceptsCopy('accepts chat sender fallback copy that tells users what to do', {
+    'src/app/features/chat/ChatView.tsx': `
 function messageRoleLabel(role) {
   return role.trim() ? 'Check message sender' : 'Open this chat again to load the sender'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags chat filters that explain You with operator jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags chat filters that explain You with operator jargon', {
+    files: {
       'src/app/features/chat/ChatView.tsx': `
 function conversationFilterEmptyCopy() {
   return 'The You filter only shows requests sent by an operator.'
@@ -10313,26 +8914,21 @@ function chatOnlyBanner() {
   return 'This agent can answer in chat, but it does not work on workspace files.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'chat-operator-copy',
         location: 'src/app/features/chat/ChatView.tsx:3',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'chat-operator-copy',
         location: 'src/app/features/chat/ChatView.tsx:6',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts chat filters that explain You as the current user', () => {
-    const cwd = fixture({
-      'src/app/features/chat/ChatView.tsx': `
+  acceptsCopy('accepts chat filters that explain You as the current user', {
+    'src/app/features/chat/ChatView.tsx': `
 function conversationFilterEmptyCopy() {
   return 'The You filter only shows requests you sent.'
 }
@@ -10340,13 +8936,10 @@ function chatOnlyBanner() {
   return 'This agent can answer in chat, but it does not open project files.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags chat filter empty copy that uses reported-work jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags chat filter empty copy that uses reported-work jargon', {
+    files: {
       'src/app/features/chat/ChatView.tsx': `
 function attentionEmptyTitle() {
   return 'No help requests are open'
@@ -10376,47 +8969,41 @@ function toolEmptyNextStep() {
   return 'Next: use All to see chat updates, or assign a workspace task to create work steps.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'chat-filter-empty-copy',
-          location: 'src/app/features/chat/ChatView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'chat-filter-empty-copy',
-          location: 'src/app/features/chat/ChatView.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'chat-filter-empty-copy',
-          location: 'src/app/features/chat/ChatView.tsx:11',
-        }),
-        expect.objectContaining({
-          type: 'chat-filter-empty-copy',
-          location: 'src/app/features/chat/ChatView.tsx:15',
-        }),
-        expect.objectContaining({
-          type: 'chat-filter-empty-copy',
-          location: 'src/app/features/chat/ChatView.tsx:19',
-        }),
-        expect.objectContaining({
-          type: 'chat-filter-empty-copy',
-          location: 'src/app/features/chat/ChatView.tsx:23',
-        }),
-        expect.objectContaining({
-          type: 'chat-filter-empty-copy',
-          location: 'src/app/features/chat/ChatView.tsx:27',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'chat-filter-empty-copy',
+        location: 'src/app/features/chat/ChatView.tsx:3',
+      },
+      {
+        type: 'chat-filter-empty-copy',
+        location: 'src/app/features/chat/ChatView.tsx:7',
+      },
+      {
+        type: 'chat-filter-empty-copy',
+        location: 'src/app/features/chat/ChatView.tsx:11',
+      },
+      {
+        type: 'chat-filter-empty-copy',
+        location: 'src/app/features/chat/ChatView.tsx:15',
+      },
+      {
+        type: 'chat-filter-empty-copy',
+        location: 'src/app/features/chat/ChatView.tsx:19',
+      },
+      {
+        type: 'chat-filter-empty-copy',
+        location: 'src/app/features/chat/ChatView.tsx:23',
+      },
+      {
+        type: 'chat-filter-empty-copy',
+        location: 'src/app/features/chat/ChatView.tsx:27',
+      },
+    ],
   })
 
-  it('flags chat attention filters that expose internal status jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags chat attention filters that expose internal status jargon', {
+    files: {
       'src/app/features/chat/ChatView.tsx': `
 function conversationFilterActionLabel() {
   return 'Show stuck, failed, waiting, or help-needed updates'
@@ -10430,32 +9017,25 @@ function attentionEmptyDetail() {
   return 'No message is stuck, failed, waiting, or asking for your help in this view.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'chat-attention-filter-copy',
-          location: 'src/app/features/chat/ChatView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'chat-attention-filter-copy',
-          location: 'src/app/features/chat/ChatView.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'chat-attention-filter-copy',
-          location: 'src/app/features/chat/ChatView.tsx:11',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'chat-attention-filter-copy',
+        location: 'src/app/features/chat/ChatView.tsx:3',
+      },
+      {
+        type: 'chat-attention-filter-copy',
+        location: 'src/app/features/chat/ChatView.tsx:7',
+      },
+      {
+        type: 'chat-attention-filter-copy',
+        location: 'src/app/features/chat/ChatView.tsx:11',
+      },
+    ],
   })
 
-  it('accepts chat attention filters that explain the next step', () => {
-    const cwd = fixture({
-      'src/app/features/chat/ChatView.tsx': `
+  acceptsCopy('accepts chat attention filters that explain the next step', {
+    'src/app/features/chat/ChatView.tsx': `
 function conversationFilterActionLabel() {
   return 'Show updates that need your next step'
 }
@@ -10468,13 +9048,10 @@ function attentionEmptyDetail() {
   return 'No message needs your next step in this view.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags help entry points that use review for ordinary checks', () => {
-    const cwd = fixture({
+  flagsCopy('flags help entry points that use review for ordinary checks', {
+    files: {
       'src/app/features/inbox/InboxItem.tsx': `
 function inboxActionLabel() {
   return 'Review what needs help'
@@ -10495,57 +9072,47 @@ function routedTaskNextStep() {
   return 'Review what the agent finished'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'help-entry-review-copy',
-          location: 'src/app/features/inbox/InboxItem.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'help-entry-review-copy',
-          location: 'src/app/features/feed/AttentionZone.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'help-entry-review-copy',
-          location: 'src/app/features/chat/ChatView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'help-entry-review-copy',
-          location: 'src/app/features/agents/AgentGroupsPanel.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'help-entry-review-copy',
+        location: 'src/app/features/inbox/InboxItem.tsx:3',
+      },
+      {
+        type: 'help-entry-review-copy',
+        location: 'src/app/features/feed/AttentionZone.tsx:3',
+      },
+      {
+        type: 'help-entry-review-copy',
+        location: 'src/app/features/chat/ChatView.tsx:3',
+      },
+      {
+        type: 'help-entry-review-copy',
+        location: 'src/app/features/agents/AgentGroupsPanel.tsx:3',
+      },
+    ],
   })
 
-  it('accepts help entry points that use check for ordinary checks', () => {
-    const cwd = fixture({
-      'src/app/features/inbox/InboxItem.tsx': `
+  acceptsCopy('accepts help entry points that use check for ordinary checks', {
+    'src/app/features/inbox/InboxItem.tsx': `
 function inboxActionLabel() {
   return 'Check what needs help'
 }
 `,
-      'src/app/features/feed/AttentionZone.tsx': `
+    'src/app/features/feed/AttentionZone.tsx': `
 function attentionGuidance() {
   return 'These items are waiting for a decision, missing access, or a quick check.'
 }
 `,
-      'src/app/features/chat/ChatView.tsx': `
+    'src/app/features/chat/ChatView.tsx': `
 function conversationFilterEmptyCopy() {
   return 'Next: clear filters, check every update, then search again with one short word.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags feed and analytics guidance that uses reported-work jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags feed and analytics guidance that uses reported-work jargon', {
+    files: {
       'src/app/features/feed/ActivityFeed.tsx': `
 function emptyFeed() {
   return 'No work has reported progress yet. Start a task or wait for an assigned agent.'
@@ -10579,52 +9146,45 @@ function offlineGuidance() {
   return 'Open Agents and reconnect or restart the offline agents, then refresh this page.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'activity-feed-empty-copy',
-          location: 'src/app/features/feed/ActivityFeed.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'activity-feed-empty-copy',
-          location: 'src/app/features/feed/ActivityFeed.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'activity-feed-empty-copy',
-          location: 'src/app/features/feed/ActivityFeed.tsx:11',
-        }),
-        expect.objectContaining({
-          type: 'activity-feed-empty-copy',
-          location: 'src/app/features/feed/ActivityFeed.tsx:15',
-        }),
-        expect.objectContaining({
-          type: 'activity-feed-empty-copy',
-          location: 'src/app/features/feed/ActivityFeed.tsx:19',
-        }),
-        expect.objectContaining({
-          type: 'task-attention-state-copy',
-          location: 'src/app/features/feed/ActivityFeed.tsx:23',
-        }),
-        expect.objectContaining({
-          type: 'analytics-guidance-copy',
-          location: 'src/app/features/analytics/AnalyticsDashboard.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'analytics-guidance-copy',
-          location: 'src/app/features/analytics/AnalyticsDashboard.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'activity-feed-empty-copy',
+        location: 'src/app/features/feed/ActivityFeed.tsx:3',
+      },
+      {
+        type: 'activity-feed-empty-copy',
+        location: 'src/app/features/feed/ActivityFeed.tsx:7',
+      },
+      {
+        type: 'activity-feed-empty-copy',
+        location: 'src/app/features/feed/ActivityFeed.tsx:11',
+      },
+      {
+        type: 'activity-feed-empty-copy',
+        location: 'src/app/features/feed/ActivityFeed.tsx:15',
+      },
+      {
+        type: 'activity-feed-empty-copy',
+        location: 'src/app/features/feed/ActivityFeed.tsx:19',
+      },
+      {
+        type: 'task-attention-state-copy',
+        location: 'src/app/features/feed/ActivityFeed.tsx:23',
+      },
+      {
+        type: 'analytics-guidance-copy',
+        location: 'src/app/features/analytics/AnalyticsDashboard.tsx:3',
+      },
+      {
+        type: 'analytics-guidance-copy',
+        location: 'src/app/features/analytics/AnalyticsDashboard.tsx:6',
+      },
+    ],
   })
 
-  it('accepts analytics low-success guidance that points to recovery notes', () => {
-    const cwd = fixture({
-      'src/app/features/analytics/AnalyticsDashboard.tsx': `
+  acceptsCopy('accepts analytics low-success guidance that points to recovery notes', {
+    'src/app/features/analytics/AnalyticsDashboard.tsx': `
 function nextStep() {
   return 'Check Command line retry steps first. Open recent task results, check the recovery notes, then pause new work until the next step is clear.'
 }
@@ -10632,77 +9192,58 @@ function offlineGuidance() {
   return 'Open Agents and reconnect or restart the offline agents, then return to Analytics.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags analytics chart labels that expose event wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags analytics chart labels that expose event wording', {
+    files: {
       'src/app/features/analytics/AnalyticsDashboard.tsx': `
 function ActivityBarChart() {
   return <div aria-label="Hourly event activity">{activeBar.value} events<span>{activePct}% of window</span><button aria-label={\`\${bar.label}: \${bar.value} events\`} /></div>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'analytics-event-label-copy',
-          sample: expect.stringContaining('Hourly event activity'),
-        }),
-        expect.objectContaining({
-          type: 'analytics-event-label-copy',
-          sample: expect.stringContaining('events'),
-        }),
-        expect.objectContaining({
-          type: 'analytics-event-label-copy',
-          sample: expect.stringContaining('of window'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'analytics-event-label-copy',
+        sample: expect.stringContaining('Hourly event activity'),
+      },
+      {
+        type: 'analytics-event-label-copy',
+        sample: expect.stringContaining('events'),
+      },
+      {
+        type: 'analytics-event-label-copy',
+        sample: expect.stringContaining('of window'),
+      },
+    ],
   })
 
-  it('accepts analytics chart labels that describe work updates', () => {
-    const cwd = fixture({
-      'src/app/features/analytics/AnalyticsDashboard.tsx': `
+  acceptsCopy('accepts analytics chart labels that describe work updates', {
+    'src/app/features/analytics/AnalyticsDashboard.tsx': `
 function ActivityBarChart() {
   return <div aria-label="Hourly work updates">{activeBar.value} updates<span>{activePct}% of shown hours</span><button aria-label={\`\${bar.label}: \${bar.value} updates\`} /></div>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags suggested saved-item preview copy that stops at no preview', () => {
-    const cwd = fixture({
+  flagsCopy('flags suggested saved-item preview copy that stops at no preview', {
+    files: {
       'src/app/features/detail/ContextCandidatesList.tsx': `
 function candidatePreview() {
   return 'No preview yet. Open saved item review to read the full suggestion.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'context-candidate-preview-copy',
-          location: 'src/app/features/detail/ContextCandidatesList.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'context-candidate-preview-copy',
+        location: 'src/app/features/detail/ContextCandidatesList.tsx:3',
+      },
+    ],
   })
 
-  it('flags task-send saved item checks that still say saved notes review', () => {
-    const cwd = fixture({
+  flagsCopy('flags task-send saved item checks that still say saved notes review', {
+    files: {
       'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
 export function InjectionPreviewModal() {
   return <div aria-label="Close saved notes review">Review saved notes before sending. Loading saved notes review...</div>
@@ -10745,65 +9286,58 @@ export function ResultHelp() {
   return <p>Go back to Work and decide whether to retry, review saved notes and instructions, or create a follow-up task.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'saved-items-check-copy',
-          sample: expect.stringContaining('Review saved notes before sending'),
-        }),
-        expect.objectContaining({
-          type: 'saved-items-check-copy',
-          sample: expect.stringContaining('Open saved notes review'),
-        }),
-        expect.objectContaining({
-          type: 'saved-items-check-copy',
-          sample: expect.stringContaining('Suggested notes to review'),
-        }),
-        expect.objectContaining({
-          type: 'saved-items-check-copy',
-          sample: expect.stringContaining('Suggested instructions to review'),
-        }),
-        expect.objectContaining({
-          type: 'saved-items-check-copy',
-          sample: expect.stringContaining('Waiting for review'),
-        }),
-        expect.objectContaining({
-          type: 'saved-items-check-copy',
-          sample: expect.stringContaining("return 'Approved'"),
-        }),
-        expect.objectContaining({
-          type: 'saved-items-check-copy',
-          sample: expect.stringContaining("return 'Rejected'"),
-        }),
-        expect.objectContaining({
-          type: 'saved-items-check-copy',
-          sample: expect.stringContaining('open the saved notes review again'),
-        }),
-        expect.objectContaining({
-          type: 'saved-items-check-copy',
-          sample: expect.stringContaining('Saved notes review could not load'),
-        }),
-        expect.objectContaining({
-          type: 'saved-items-check-copy',
-          sample: expect.stringContaining('review saved notes and instructions'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'saved-items-check-copy',
+        sample: expect.stringContaining('Review saved notes before sending'),
+      },
+      {
+        type: 'saved-items-check-copy',
+        sample: expect.stringContaining('Open saved notes review'),
+      },
+      {
+        type: 'saved-items-check-copy',
+        sample: expect.stringContaining('Suggested notes to review'),
+      },
+      {
+        type: 'saved-items-check-copy',
+        sample: expect.stringContaining('Suggested instructions to review'),
+      },
+      {
+        type: 'saved-items-check-copy',
+        sample: expect.stringContaining('Waiting for review'),
+      },
+      {
+        type: 'saved-items-check-copy',
+        sample: expect.stringContaining("return 'Approved'"),
+      },
+      {
+        type: 'saved-items-check-copy',
+        sample: expect.stringContaining("return 'Rejected'"),
+      },
+      {
+        type: 'saved-items-check-copy',
+        sample: expect.stringContaining('open the saved notes review again'),
+      },
+      {
+        type: 'saved-items-check-copy',
+        sample: expect.stringContaining('Saved notes review could not load'),
+      },
+      {
+        type: 'saved-items-check-copy',
+        sample: expect.stringContaining('review saved notes and instructions'),
+      },
+    ],
   })
 
-  it('accepts task-send context item checks that use Context and check wording', () => {
-    const cwd = fixture({
-      'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
+  acceptsCopy('accepts task-send context item checks that use Context and check wording', {
+    'src/app/entities/context/ui/InjectionPreviewModal.tsx': `
 export function InjectionPreviewModal() {
   return <div aria-label="Close context items check">Check context items before sending. Checking context items...</div>
 }
 `,
-      'src/app/features/detail/ContextCandidatesList.tsx': `
+    'src/app/features/detail/ContextCandidatesList.tsx': `
 export function CandidateLink() {
   return (
     <section>
@@ -10820,33 +9354,30 @@ function candidateStateLabel(state) {
   return 'Needs your check'
 }
 `,
-      'src/app/features/board/boardErrorMessages.ts': `
+    'src/app/features/board/boardErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   previewContext: 'Choose an available agent, then check context items again.',
 }
 `,
-      'src/app/features/detail/taskDetailErrorMessages.ts': `
+    'src/app/features/detail/taskDetailErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   publishTask: 'Check the selected saved notes, then send the task again.',
 }
 `,
-      'src/app/features/context/approvalQueueErrorMessages.ts': `
+    'src/app/features/context/approvalQueueErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   loadQueue: 'Choose Load context items again so you see the latest context items. Context items could not load.',
 }
 `,
-      'src/app/pages/task-detail/index.tsx': `
+    'src/app/pages/task-detail/index.tsx': `
 export function ResultHelp() {
   return <p>Go back to Work and decide whether to retry, check saved notes and instructions, or create a follow-up task.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags chat tool step fallback copy that does not tell users how to use the result', () => {
-    const cwd = fixture({
+  flagsCopy('flags chat tool step fallback copy that does not tell users how to use the result', {
+    files: {
       'src/app/features/chat/ToolCallDetail.tsx': `
 function toolDataSummary(data) {
   return data.ok ? 'This step finished successfully.' : 'This step needs review.'
@@ -10870,43 +9401,38 @@ const labels = {
 
 const requestToggle = 'Show setup details'
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'chat-tool-step-copy',
-          location: 'src/app/features/chat/ToolCallDetail.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'chat-tool-step-copy',
-          location: 'src/app/features/chat/ToolCallDetail.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'chat-tool-step-copy',
-          location: 'src/app/features/chat/ToolCallDetail.tsx:11',
-        }),
-        expect.objectContaining({
-          type: 'chat-tool-step-copy',
-          location: 'src/app/features/chat/ToolCallDetail.tsx:15',
-        }),
-        expect.objectContaining({
-          type: 'chat-tool-step-copy',
-          sample: expect.stringContaining('Review this result before relying on the final answer.'),
-        }),
-        expect.objectContaining({
-          type: 'chat-tool-step-copy',
-          location: 'src/app/features/chat/ToolCallDetail.tsx:22',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'chat-tool-step-copy',
+        location: 'src/app/features/chat/ToolCallDetail.tsx:3',
+      },
+      {
+        type: 'chat-tool-step-copy',
+        location: 'src/app/features/chat/ToolCallDetail.tsx:7',
+      },
+      {
+        type: 'chat-tool-step-copy',
+        location: 'src/app/features/chat/ToolCallDetail.tsx:11',
+      },
+      {
+        type: 'chat-tool-step-copy',
+        location: 'src/app/features/chat/ToolCallDetail.tsx:15',
+      },
+      {
+        type: 'chat-tool-step-copy',
+        sample: expect.stringContaining('Review this result before relying on the final answer.'),
+      },
+      {
+        type: 'chat-tool-step-copy',
+        location: 'src/app/features/chat/ToolCallDetail.tsx:22',
+      },
+    ],
   })
 
-  it('accepts chat tool step fallback copy that tells users to check before relying on it', () => {
-    const cwd = fixture({
+  acceptsCopy(
+    'accepts chat tool step fallback copy that tells users to check before relying on it',
+    {
       'src/app/features/chat/ToolCallDetail.tsx': `
 function toolDataSummary(data) {
   return data.ok ? 'This step finished successfully.' : 'Check this step before relying on the answer.'
@@ -10924,13 +9450,11 @@ const labels = {
   path: 'File or link',
 }
 `,
-    })
+    }
+  )
 
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
-  })
-
-  it('flags chat tool step folder details that expose workspace paths without context', () => {
-    const cwd = fixture({
+  flagsCopy('flags chat tool step folder details that expose workspace paths without context', {
+    files: {
       'src/app/features/chat/ToolCallDetail.tsx': `
 const labels = {
   cwd: 'Project folder',
@@ -10944,32 +9468,25 @@ function dynamicLine(agent) {
   return \`Project folder: \${agent.cwd}\`
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'chat-tool-folder-path-copy',
-          location: 'src/app/features/chat/ToolCallDetail.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'chat-tool-folder-path-copy',
-          location: 'src/app/features/chat/ToolCallDetail.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'chat-tool-folder-path-copy',
-          location: 'src/app/features/chat/ToolCallDetail.tsx:11',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'chat-tool-folder-path-copy',
+        location: 'src/app/features/chat/ToolCallDetail.tsx:3',
+      },
+      {
+        type: 'chat-tool-folder-path-copy',
+        location: 'src/app/features/chat/ToolCallDetail.tsx:7',
+      },
+      {
+        type: 'chat-tool-folder-path-copy',
+        location: 'src/app/features/chat/ToolCallDetail.tsx:11',
+      },
+    ],
   })
 
-  it('accepts chat tool step folder details that explain where file work ran', () => {
-    const cwd = fixture({
-      'src/app/features/chat/ToolCallDetail.tsx': `
+  acceptsCopy('accepts chat tool step folder details that explain where file work ran', {
+    'src/app/features/chat/ToolCallDetail.tsx': `
 const labels = {
   cwd: 'Where file work ran',
 }
@@ -10978,13 +9495,10 @@ function detailLine() {
   return 'Where file work ran: /workspace/app. Use this only if an owner or admin asks where file work ran.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags chat tool result toggles that expose detail jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags chat tool result toggles that expose detail jargon', {
+    files: {
       'src/app/features/chat/ToolCallDetail.tsx': `
 function ToolCallDetail() {
   return <>
@@ -10994,31 +9508,25 @@ function ToolCallDetail() {
   </>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'chat-tool-step-copy',
-          sample: expect.stringContaining('Show result details'),
-        }),
-        expect.objectContaining({
-          type: 'chat-tool-step-copy',
-          sample: expect.stringContaining('Hide result details'),
-        }),
-        expect.objectContaining({
-          type: 'chat-tool-step-copy',
-          sample: expect.stringContaining('Show all result details'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'chat-tool-step-copy',
+        sample: expect.stringContaining('Show result details'),
+      },
+      {
+        type: 'chat-tool-step-copy',
+        sample: expect.stringContaining('Hide result details'),
+      },
+      {
+        type: 'chat-tool-step-copy',
+        sample: expect.stringContaining('Show all result details'),
+      },
+    ],
   })
 
-  it('flags chat tool step timing copy that exposes raw duration units', () => {
-    const cwd = fixture({
+  flagsCopy('flags chat tool step timing copy that exposes raw duration units', {
+    files: {
       'src/app/features/chat/ToolCallDetail.tsx': `
 function formatDuration(duration) {
   return duration < 1000 ? \`\${duration}ms\` : \`\${(duration / 1000).toFixed(1)}s\`
@@ -11032,32 +9540,25 @@ function DetailRow() {
   return 'Duration: 1.2s'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'chat-tool-step-copy',
-          sample: expect.stringContaining('${duration}ms'),
-        }),
-        expect.objectContaining({
-          type: 'chat-tool-step-copy',
-          sample: expect.stringContaining('Took'),
-        }),
-        expect.objectContaining({
-          type: 'chat-tool-step-copy',
-          sample: expect.stringContaining('Duration: 1.2s'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'chat-tool-step-copy',
+        sample: expect.stringContaining('${duration}ms'),
+      },
+      {
+        type: 'chat-tool-step-copy',
+        sample: expect.stringContaining('Took'),
+      },
+      {
+        type: 'chat-tool-step-copy',
+        sample: expect.stringContaining('Duration: 1.2s'),
+      },
+    ],
   })
 
-  it('accepts chat tool step timing copy that describes elapsed time plainly', () => {
-    const cwd = fixture({
-      'src/app/features/chat/ToolCallDetail.tsx': `
+  acceptsCopy('accepts chat tool step timing copy that describes elapsed time plainly', {
+    'src/app/features/chat/ToolCallDetail.tsx': `
 function formatDuration(duration) {
   return duration < 1000 ? 'under 1 second' : 'about 1 second'
 }
@@ -11070,9 +9571,6 @@ function DetailRow() {
   return 'Time spent: about 1 second'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
   it('flags vague needs-review copy in user-visible recovery messages', () => {
@@ -11141,26 +9639,22 @@ export function approvalQueueEmptyState() {
     )
   })
 
-  it('accepts needs-review replacements that tell beginners what to check', () => {
-    const cwd = fixture({
-      'src/app/hooks/useWsDispatch.ts': `
+  acceptsCopy('accepts needs-review replacements that tell beginners what to check', {
+    'src/app/hooks/useWsDispatch.ts': `
 export function safeCompletionMessage() {
   return 'Finished with a summary to check. Open the task details before using the result.'
 }
 `,
-      'src/app/features/context/ApprovalQueueView.tsx': `
+    'src/app/features/context/ApprovalQueueView.tsx': `
 export function approvalQueueEmptyState() {
   return 'Clear filters before assuming there is nothing to check.'
 }
 `,
-      'src/app/features/settings/AccountSection.tsx': `
+    'src/app/features/settings/AccountSection.tsx': `
 export function AccountSection() {
   return <span>Start is back in the left menu. Open the setup checklist whenever you want to check setup again.</span>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
   it('flags vague needs-attention titles in user-visible messages', () => {
@@ -11305,62 +9799,58 @@ export function taskFailurePreview() {
     )
   })
 
-  it('accepts needs-attention replacements that tell beginners the next action', () => {
-    const cwd = fixture({
-      'src/app/features/analytics/AnalyticsDashboard.tsx': `
+  acceptsCopy('accepts needs-attention replacements that tell beginners the next action', {
+    'src/app/features/analytics/AnalyticsDashboard.tsx': `
 export function AnalyticsDashboard() {
   return <p>Refresh analytics data</p>
 }
 `,
-      'src/app/features/chat/ChatView.tsx': `
+    'src/app/features/chat/ChatView.tsx': `
 export function ChatView() {
   return <span>Check this conversation</span>
 }
 `,
-      'src/app/features/agents/AgentTasksTab.tsx': `
+    'src/app/features/agents/AgentTasksTab.tsx': `
 export function AgentTasksTab() {
   return <p>Open Work again from this agent.</p>
 }
 `,
-      'src/app/features/settings/RuntimeSection.tsx': `
+    'src/app/features/settings/RuntimeSection.tsx': `
 export function RuntimeSection() {
   return <h3>Finish where agents work</h3>
 }
 `,
-      'src/app/features/settings/ProvidersSection.tsx': `
+    'src/app/features/settings/ProvidersSection.tsx': `
 export function ProvidersSection() {
   return <h3>Finish adding AI service</h3>
 }
 `,
-      'src/app/features/admin/CliImagesPanel.tsx': `
+    'src/app/features/admin/CliImagesPanel.tsx': `
 export function stateLabel() {
   return 'Choose Check now'
 }
 `,
-      'src/app/features/detail/ContextEvidenceList.tsx': `
+    'src/app/features/detail/ContextEvidenceList.tsx': `
 export function payloadSummary() {
   return 'Check the recorded result before reusing it.'
 }
 `,
-      'src/app/shared/i18n/locales/en.ts': `
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   common: {
     error: 'Check the message, then try again.',
   },
 }
 `,
-      'src/app/shared/lib/taskFailureCopy.ts': `
+    'src/app/shared/lib/taskFailureCopy.ts': `
 export function taskFailurePreview() {
   return 'Reconnect sign-in or service access, then retry.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags remaining needs-attention copy in setup and progress surfaces', () => {
-    const cwd = fixture({
+  flagsCopy('flags remaining needs-attention copy in setup and progress surfaces', {
+    files: {
       'src/app/features/chat/ToolCallDetail.tsx': `
 function toolDataSummary(issue) {
   return \`Needs attention: \${issue}\`
@@ -11384,39 +9874,33 @@ function providerTestErrorMessage() {
   return 'Try checking OpenAI Production again in a few minutes. If it still needs attention, ask an owner or admin to check AI service settings.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'vague-needs-attention-copy',
-          location: 'src/app/features/chat/ToolCallDetail.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'vague-needs-attention-copy',
-          location: 'src/app/widgets/views/TimelineView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'vague-needs-attention-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'vague-needs-attention-copy',
-          location: 'src/app/features/settings/RuntimeSection.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'vague-needs-attention-copy',
-          location: 'src/app/features/settings/providerTestErrorMessage.ts:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'vague-needs-attention-copy',
+        location: 'src/app/features/chat/ToolCallDetail.tsx:3',
+      },
+      {
+        type: 'vague-needs-attention-copy',
+        location: 'src/app/widgets/views/TimelineView.tsx:3',
+      },
+      {
+        type: 'vague-needs-attention-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:3',
+      },
+      {
+        type: 'vague-needs-attention-copy',
+        location: 'src/app/features/settings/RuntimeSection.tsx:6',
+      },
+      {
+        type: 'vague-needs-attention-copy',
+        location: 'src/app/features/settings/providerTestErrorMessage.ts:3',
+      },
+    ],
   })
 
-  it('flags tool and saved-item problem copy that exposes technical-problem jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags tool and saved-item problem copy that exposes technical-problem jargon', {
+    files: {
       'src/app/features/chat/ToolCallDetail.tsx': `
 const TECHNICAL_PROBLEM_MESSAGE =
   'This step reported a technical problem. Ask the agent to explain it in plain language, then retry if the task still matters.'
@@ -11425,27 +9909,21 @@ const TECHNICAL_PROBLEM_MESSAGE =
 const TECHNICAL_EVIDENCE_MESSAGE =
   'This record hit a problem. Ask the agent to explain what happened, then retry if the task still matters.'
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'technical-problem-copy',
-          location: 'src/app/features/chat/ToolCallDetail.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'technical-problem-copy',
-          location: 'src/app/features/detail/ContextEvidenceList.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'technical-problem-copy',
+        location: 'src/app/features/chat/ToolCallDetail.tsx:3',
+      },
+      {
+        type: 'technical-problem-copy',
+        location: 'src/app/features/detail/ContextEvidenceList.tsx:3',
+      },
+    ],
   })
 
-  it('flags detail fallback copy that sends beginners into review language', () => {
-    const cwd = fixture({
+  flagsCopy('flags detail fallback copy that sends beginners into review language', {
+    files: {
       'src/app/features/chat/ToolCallDetail.tsx': `
 const DETAIL_FALLBACK =
   'Extra details were recorded but could not be shown safely. Review the summary above, then ask an owner or admin to check this task if needed.'
@@ -11454,76 +9932,56 @@ const DETAIL_FALLBACK =
 const DETAIL_FALLBACK =
   'Saved details were recorded but could not be shown safely. Review the summary above, then ask an owner or admin to check this task if needed.'
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'technical-problem-copy',
-          location: 'src/app/features/chat/ToolCallDetail.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'technical-problem-copy',
-          location: 'src/app/features/detail/ContextEvidenceList.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'technical-problem-copy',
+        location: 'src/app/features/chat/ToolCallDetail.tsx:3',
+      },
+      {
+        type: 'technical-problem-copy',
+        location: 'src/app/features/detail/ContextEvidenceList.tsx:3',
+      },
+    ],
   })
 
-  it('accepts tool and saved-item problem copy that tells users what happened next', () => {
-    const cwd = fixture({
-      'src/app/features/chat/ToolCallDetail.tsx': `
+  acceptsCopy('accepts tool and saved-item problem copy that tells users what happened next', {
+    'src/app/features/chat/ToolCallDetail.tsx': `
 const PROBLEM_MESSAGE =
   'This step hit a problem. Ask the agent to explain what happened, then retry if the task still matters.'
 `,
-      'src/app/features/detail/ContextEvidenceList.tsx': `
+    'src/app/features/detail/ContextEvidenceList.tsx': `
 const PROBLEM_MESSAGE =
   'Behind-the-scenes details were hidden for safety. Check the summary above, then ask the agent to explain what happened if the task still matters.'
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved detail toggles that expose full-record jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved detail toggles that expose full-record jargon', {
+    files: {
       'src/app/features/detail/ContextEvidenceList.tsx': `
 export function ContextEvidenceList() {
   return <details><summary>Show full record</summary><p>Open the full record only when checking an unexpected result.</p><p>Full record details were saved but could not be shown safely.</p></details>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'context-evidence-full-record-copy',
-          location: 'src/app/features/detail/ContextEvidenceList.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'context-evidence-full-record-copy',
+        location: 'src/app/features/detail/ContextEvidenceList.tsx:3',
+      },
+    ],
   })
 
-  it('accepts saved detail toggles that use beginner-facing wording', () => {
-    const cwd = fixture({
-      'src/app/features/detail/ContextEvidenceList.tsx': `
+  acceptsCopy('accepts saved detail toggles that use beginner-facing wording', {
+    'src/app/features/detail/ContextEvidenceList.tsx': `
 export function ContextEvidenceList() {
   return <details><summary>Show saved details</summary><p>Open saved details only when checking an unexpected result.</p></details>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved detail empty values that leave beginners at unavailable or retry copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved detail empty values that leave beginners at unavailable or retry copy', {
+    files: {
       'src/app/features/detail/ContextEvidenceList.tsx': `
 function formatSavedDetails() {
   return 'No saved details were available. Check the summary above, then retry if needed.'
@@ -11532,28 +9990,21 @@ function savedDetailValue() {
   return 'not available'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'context-evidence-empty-detail-copy',
-          location: 'src/app/features/detail/ContextEvidenceList.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'context-evidence-empty-detail-copy',
-          location: 'src/app/features/detail/ContextEvidenceList.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'context-evidence-empty-detail-copy',
+        location: 'src/app/features/detail/ContextEvidenceList.tsx:3',
+      },
+      {
+        type: 'context-evidence-empty-detail-copy',
+        location: 'src/app/features/detail/ContextEvidenceList.tsx:6',
+      },
+    ],
   })
 
-  it('accepts saved detail empty values that explain what users can do next', () => {
-    const cwd = fixture({
-      'src/app/features/detail/ContextEvidenceList.tsx': `
+  acceptsCopy('accepts saved detail empty values that explain what users can do next', {
+    'src/app/features/detail/ContextEvidenceList.tsx': `
 function formatSavedDetails() {
   return 'The summary above is all that was saved for this item. Ask the agent to explain the result if something looks wrong.'
 }
@@ -11561,13 +10012,10 @@ function savedDetailValue() {
   return 'not saved for this item'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags chat unavailable copy without a setup or send step', () => {
-    const cwd = fixture({
+  flagsCopy('flags chat unavailable copy without a setup or send step', {
+    files: {
       'src/app/features/chat/ChatView.tsx': `
 function ChatView() {
   return 'This agent is offline. Start it before sending a message.'
@@ -11590,44 +10038,37 @@ function agentInstructionPlaceholder() {
   return 'Reconnect or start this agent before sending an instruction.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'chat-offline-copy',
-          location: 'src/app/features/chat/ChatView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'chat-offline-copy',
-          location: 'src/app/features/chat/ChatView.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'chat-offline-copy',
-          location: 'src/app/features/chat/ChatView.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'chat-offline-copy',
-          location: 'src/app/features/chat/ChatComposer.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'chat-offline-copy',
-          location: 'src/app/features/chat/ChatComposer.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'chat-offline-copy',
-          location: 'src/app/features/chat/ChatComposer.tsx:9',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'chat-offline-copy',
+        location: 'src/app/features/chat/ChatView.tsx:3',
+      },
+      {
+        type: 'chat-offline-copy',
+        location: 'src/app/features/chat/ChatView.tsx:6',
+      },
+      {
+        type: 'chat-offline-copy',
+        location: 'src/app/features/chat/ChatView.tsx:9',
+      },
+      {
+        type: 'chat-offline-copy',
+        location: 'src/app/features/chat/ChatComposer.tsx:3',
+      },
+      {
+        type: 'chat-offline-copy',
+        location: 'src/app/features/chat/ChatComposer.tsx:6',
+      },
+      {
+        type: 'chat-offline-copy',
+        location: 'src/app/features/chat/ChatComposer.tsx:9',
+      },
+    ],
   })
 
-  it('accepts chat unavailable copy that points to setup or the send step', () => {
-    const cwd = fixture({
-      'src/app/features/chat/ChatView.tsx': `
+  acceptsCopy('accepts chat unavailable copy that points to setup or the send step', {
+    'src/app/features/chat/ChatView.tsx': `
 function ChatView() {
   return 'Open AI service settings, choose Check connection for this service, then return to Agents and choose this agent again before sending a message.'
 }
@@ -11635,7 +10076,7 @@ function loadingMessage() {
   return 'Wait for earlier messages to finish loading, then send your message from this chat.'
 }
 `,
-      'src/app/features/chat/ChatComposer.tsx': `
+    'src/app/features/chat/ChatComposer.tsx': `
 function ChatComposer() {
   return 'This agent is not ready. Open Agents, start or reconnect it, then return here when it shows Ready.'
 }
@@ -11646,13 +10087,10 @@ function servicePlaceholder() {
   return 'Check this AI service before sending a message.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags chat stream errors that start with the failure before the resend action', () => {
-    const cwd = fixture({
+  flagsCopy('flags chat stream errors that start with the failure before the resend action', {
+    files: {
       'src/app/features/chat/useChatStream.ts': `
 function chatStreamEventErrorMessage() {
   return 'The agent could not finish this reply. Resend the message. If it still fails, ask an owner or admin to check chat setup.'
@@ -11676,48 +10114,41 @@ function chatStreamNoBodyMessage() {
   return 'The agent did not send a reply. Refresh this agent and try again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'chat-stream-error-copy',
-          location: 'src/app/features/chat/useChatStream.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'chat-stream-error-copy',
-          location: 'src/app/features/chat/useChatStream.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'chat-stream-error-copy',
-          location: 'src/app/features/chat/useChatStream.ts:9',
-        }),
-        expect.objectContaining({
-          type: 'chat-stream-error-copy',
-          location: 'src/app/features/chat/useChatStream.ts:12',
-        }),
-        expect.objectContaining({
-          type: 'chat-stream-error-copy',
-          location: 'src/app/features/chat/useChatStream.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'chat-stream-error-copy',
-          location: 'src/app/features/chat/useChatStream.ts:18',
-        }),
-        expect.objectContaining({
-          type: 'chat-stream-error-copy',
-          location: 'src/app/features/chat/useChatStream.ts:21',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'chat-stream-error-copy',
+        location: 'src/app/features/chat/useChatStream.ts:3',
+      },
+      {
+        type: 'chat-stream-error-copy',
+        location: 'src/app/features/chat/useChatStream.ts:6',
+      },
+      {
+        type: 'chat-stream-error-copy',
+        location: 'src/app/features/chat/useChatStream.ts:9',
+      },
+      {
+        type: 'chat-stream-error-copy',
+        location: 'src/app/features/chat/useChatStream.ts:12',
+      },
+      {
+        type: 'chat-stream-error-copy',
+        location: 'src/app/features/chat/useChatStream.ts:15',
+      },
+      {
+        type: 'chat-stream-error-copy',
+        location: 'src/app/features/chat/useChatStream.ts:18',
+      },
+      {
+        type: 'chat-stream-error-copy',
+        location: 'src/app/features/chat/useChatStream.ts:21',
+      },
+    ],
   })
 
-  it('accepts chat stream errors that start with the resend action', () => {
-    const cwd = fixture({
-      'src/app/features/chat/useChatStream.ts': `
+  acceptsCopy('accepts chat stream errors that start with the resend action', {
+    'src/app/features/chat/useChatStream.ts': `
 function chatStreamEventErrorMessage() {
   return 'Resend the message. The agent could not finish this reply. If it still fails, ask an owner or admin to check this agent chat.'
 }
@@ -11740,13 +10171,10 @@ function chatStreamNoBodyMessage() {
   return 'Go back to Agents, choose this agent again, then open Chat and resend the message.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags app health status copy that does not tell users to check now', () => {
-    const cwd = fixture({
+  flagsCopy('flags app health status copy that does not tell users to check now', {
+    files: {
       'src/app/features/admin/SystemHealth.tsx': `
 type ServiceStatus = 'ready' | 'unknown'
 
@@ -11755,45 +10183,34 @@ function serviceStatusText(status: ServiceStatus): string {
   return 'Not checked'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'system-health-status-copy',
         location: 'src/app/features/admin/SystemHealth.tsx:6',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags app health labels that say check soon without the next action', () => {
-    const cwd = fixture({
+  flagsCopy('flags app health labels that say check soon without the next action', {
+    files: {
       'src/app/features/admin/SystemHealth.tsx': `
 function StatusBadge() {
   return 'Check soon'
 }
 const helper = 'If it still shows Check soon, ask an owner or admin.'
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'system-health-status-copy',
-          sample: expect.stringContaining('Check soon'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'system-health-status-copy',
+        sample: expect.stringContaining('Check soon'),
+      },
+    ],
   })
 
-  it('accepts app health status copy that tells users to check now', () => {
-    const cwd = fixture({
-      'src/app/features/admin/SystemHealth.tsx': `
+  acceptsCopy('accepts app health status copy that tells users to check now', {
+    'src/app/features/admin/SystemHealth.tsx': `
 type ServiceStatus = 'ready' | 'unknown'
 
 function serviceStatusText(status: ServiceStatus): string {
@@ -11801,13 +10218,10 @@ function serviceStatusText(status: ServiceStatus): string {
   return 'Choose Check now to confirm'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags app health issue notes that use owner/admin slash jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags app health issue notes that use owner/admin slash jargon', {
+    files: {
       'src/app/features/admin/SystemHealth.tsx': `
 function ServiceRow() {
   return <p>Owner/admin note: check the service logs.</p>
@@ -11821,82 +10235,62 @@ function ConfigNote() {
   return <p>Ask an owner or admin to check System health in Admin, then choose Check now.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'system-health-helper-note-copy',
-          sample: expect.stringContaining('Owner/admin note'),
-        }),
-        expect.objectContaining({
-          type: 'system-health-helper-note-copy',
-          sample: expect.stringContaining('Setup helper note'),
-        }),
-        expect.objectContaining({
-          type: 'system-health-helper-note-copy',
-          sample: expect.stringContaining('System health in Admin'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'system-health-helper-note-copy',
+        sample: expect.stringContaining('Owner/admin note'),
+      },
+      {
+        type: 'system-health-helper-note-copy',
+        sample: expect.stringContaining('Setup helper note'),
+      },
+      {
+        type: 'system-health-helper-note-copy',
+        sample: expect.stringContaining('System health in Admin'),
+      },
+    ],
   })
 
-  it('accepts app health issue notes that say what to check next', () => {
-    const cwd = fixture({
-      'src/app/features/admin/SystemHealth.tsx': `
+  acceptsCopy('accepts app health issue notes that say what to check next', {
+    'src/app/features/admin/SystemHealth.tsx': `
 function ServiceRow() {
   return <p>What to check next: ask an owner or admin to check App health in Admin, then choose Check now.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags app health live update copy that exposes event wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags app health live update copy that exposes event wording', {
+    files: {
       'src/app/features/admin/SystemHealth.tsx': `
 const SERVICE_DEFINITIONS = [
   { description: 'Moves events from running agents into the browser in near real time.' },
   { action: 'Ask an owner or admin to check live updates, then refresh and look for new progress.' },
 ]
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'system-health-live-update-copy',
-          location: 'src/app/features/admin/SystemHealth.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'system-health-live-update-copy',
-          location: 'src/app/features/admin/SystemHealth.tsx:4',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'system-health-live-update-copy',
+        location: 'src/app/features/admin/SystemHealth.tsx:3',
+      },
+      {
+        type: 'system-health-live-update-copy',
+        location: 'src/app/features/admin/SystemHealth.tsx:4',
+      },
+    ],
   })
 
-  it('accepts app health live update copy that describes visible progress', () => {
-    const cwd = fixture({
-      'src/app/features/admin/SystemHealth.tsx': `
+  acceptsCopy('accepts app health live update copy that describes visible progress', {
+    'src/app/features/admin/SystemHealth.tsx': `
 const SERVICE_DEFINITIONS = [
   { description: 'Shows progress from running agents in the browser in near real time.' },
 ]
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags Admin navigation copy that still says system health or user management', () => {
-    const cwd = fixture({
+  flagsCopy('flags Admin navigation copy that still says system health or user management', {
+    files: {
       'src/app/layouts/AppLayout.tsx': `
 const PAGE_META = {
   '/admin': { title: 'Admin', subtitle: 'System health and user management' },
@@ -11921,98 +10315,80 @@ export function controlPlaneErrorMessage() {
   return 'Open Admin and choose Control Plane, then choose Check again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'admin-nav-copy',
-          sample: expect.stringContaining('System health and user management'),
-        }),
-        expect.objectContaining({
-          type: 'admin-nav-copy',
-          sample: expect.stringContaining('users, and system health'),
-        }),
-        expect.objectContaining({
-          type: 'admin-nav-copy',
-          sample: expect.stringContaining('App setup'),
-        }),
-        expect.objectContaining({
-          type: 'admin-nav-copy',
-          sample: expect.stringContaining('Control Plane'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'admin-nav-copy',
+        sample: expect.stringContaining('System health and user management'),
+      },
+      {
+        type: 'admin-nav-copy',
+        sample: expect.stringContaining('users, and system health'),
+      },
+      {
+        type: 'admin-nav-copy',
+        sample: expect.stringContaining('App setup'),
+      },
+      {
+        type: 'admin-nav-copy',
+        sample: expect.stringContaining('Control Plane'),
+      },
+    ],
   })
 
-  it('accepts Admin navigation copy that says app health and people', () => {
-    const cwd = fixture({
-      'src/app/layouts/AppLayout.tsx': `
+  acceptsCopy('accepts Admin navigation copy that says app health and people', {
+    'src/app/layouts/AppLayout.tsx': `
 const PAGE_META = {
   '/admin': { title: 'Admin', subtitle: 'Check app health and manage people' },
 }
 `,
-      'src/app/layouts/sidebar/SidebarNav.tsx': `
+    'src/app/layouts/sidebar/SidebarNav.tsx': `
 const item = { description: 'manage team spaces, people, and app health' }
 `,
-      'src/app/features/admin/AdminLayout.tsx': `
+    'src/app/features/admin/AdminLayout.tsx': `
 const SECTIONS = [
   { id: 'health', label: 'App health', group: 'App checks' },
   { id: 'control-plane', label: 'Agent coordination', group: 'App checks' },
 ]
 `,
-      'src/app/features/admin/ControlPlanePanel.tsx': `
+    'src/app/features/admin/ControlPlanePanel.tsx': `
 export function ControlPlanePanel() {
   return <h2>Agent coordination check</h2>
 }
 `,
-      'src/app/features/admin/controlPlaneErrorMessage.ts': `
+    'src/app/features/admin/controlPlaneErrorMessage.ts': `
 export function controlPlaneErrorMessage() {
   return 'Open Admin and choose Agent coordination, then choose Check again.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags Admin coordination status copy that only says needs attention', () => {
-    const cwd = fixture({
+  flagsCopy('flags Admin coordination status copy that only says needs attention', {
+    files: {
       'src/app/features/admin/ControlPlanePanel.tsx': `
 export function SignalRow() {
   return <span aria-label="Agents not checking in: 1, needs attention">1</span>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'admin-coordination-status-copy',
         location: 'src/app/features/admin/ControlPlanePanel.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts Admin coordination status copy that names the next check', () => {
-    const cwd = fixture({
-      'src/app/features/admin/ControlPlanePanel.tsx': `
+  acceptsCopy('accepts Admin coordination status copy that names the next check', {
+    'src/app/features/admin/ControlPlanePanel.tsx': `
 export function SignalRow() {
   return <span aria-label="Agents not checking in: 1, check this value">1</span>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags shared Admin translations that still use system and management jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags shared Admin translations that still use system and management jargon', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   admin: {
@@ -12045,36 +10421,29 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'admin-locale-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'admin-locale-copy',
-          sample: expect.stringContaining('System Metrics'),
-        }),
-        expect.objectContaining({
-          type: 'admin-locale-copy',
-          sample: expect.stringContaining('事件/分钟'),
-        }),
-        expect.objectContaining({
-          type: 'admin-locale-copy',
-          sample: expect.stringContaining('无活跃警报'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'admin-locale-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:4',
+      },
+      {
+        type: 'admin-locale-copy',
+        sample: expect.stringContaining('System Metrics'),
+      },
+      {
+        type: 'admin-locale-copy',
+        sample: expect.stringContaining('事件/分钟'),
+      },
+      {
+        type: 'admin-locale-copy',
+        sample: expect.stringContaining('无活跃警报'),
+      },
+    ],
   })
 
-  it('accepts shared Admin translations that explain app health, people, and activity', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts shared Admin translations that explain app health, people, and activity', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   admin: {
     title: 'Admin',
@@ -12094,7 +10463,7 @@ export const en = {
   },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   admin: {
     title: '管理',
@@ -12106,52 +10475,39 @@ export const zh = {
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags app health error copy that starts with the failure summary', () => {
-    const cwd = fixture({
+  flagsCopy('flags app health error copy that starts with the failure summary', {
+    files: {
       'src/app/features/admin/systemHealthErrorMessage.ts': `
 export function systemHealthErrorMessage() {
   const base = 'Forge could not check app health.'
   return 'Refresh Admin, then choose Check now. Forge could not check app health.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'system-health-error-copy',
-          location: 'src/app/features/admin/systemHealthErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'system-health-error-copy',
-          location: 'src/app/features/admin/systemHealthErrorMessage.ts:4',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'system-health-error-copy',
+        location: 'src/app/features/admin/systemHealthErrorMessage.ts:3',
+      },
+      {
+        type: 'system-health-error-copy',
+        location: 'src/app/features/admin/systemHealthErrorMessage.ts:4',
+      },
+    ],
   })
 
-  it('accepts app health error copy that starts with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/admin/systemHealthErrorMessage.ts': `
+  acceptsCopy('accepts app health error copy that starts with the next step', {
+    'src/app/features/admin/systemHealthErrorMessage.ts': `
 export function systemHealthErrorMessage() {
   return 'Open Admin and choose App health, then choose Check now. Forge could not check app health.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved instruction source labels that still say workspace', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved instruction source labels that still say workspace', {
+    files: {
       'src/app/features/skills/SkillCard.tsx': `
 export function SkillCard() {
   return 'Saved in Workspace saved instructions by Platform team'
@@ -12167,104 +10523,78 @@ function normalizeSkill() {
   return { plugin: 'Workspace skills' }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'saved-instruction-source-label-copy',
-          location: 'src/app/features/skills/SkillCard.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-source-label-copy',
-          location: 'src/app/features/skills/SkillDetailModal.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-source-label-copy',
-          location: 'src/app/entities/skill/model/skills.store.ts:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'saved-instruction-source-label-copy',
+        location: 'src/app/features/skills/SkillCard.tsx:3',
+      },
+      {
+        type: 'saved-instruction-source-label-copy',
+        location: 'src/app/features/skills/SkillDetailModal.tsx:3',
+      },
+      {
+        type: 'saved-instruction-source-label-copy',
+        location: 'src/app/entities/skill/model/skills.store.ts:3',
+      },
+    ],
   })
 
-  it('accepts saved instruction source labels that say team space', () => {
-    const cwd = fixture({
-      'src/app/features/skills/SkillCard.tsx': `
+  acceptsCopy('accepts saved instruction source labels that say team space', {
+    'src/app/features/skills/SkillCard.tsx': `
 export function SkillCard() {
   return 'Saved for this team space by Platform team'
 }
 `,
-      'src/app/features/skills/SkillDetailModal.tsx': `
+    'src/app/features/skills/SkillDetailModal.tsx': `
 export function SkillDetailModal() {
   return 'Team space saved instructions'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved instruction card copy that exposes the source label', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved instruction card copy that exposes the source label', {
+    files: {
       'src/app/features/skills/SkillCard.tsx': `
 export function SkillCard() {
   return 'Saved in Team space saved instructions by Platform team'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'saved-instruction-source-label-copy',
-          location: 'src/app/features/skills/SkillCard.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'saved-instruction-source-label-copy',
+        location: 'src/app/features/skills/SkillCard.tsx:3',
+      },
+    ],
   })
 
-  it('flags saved instruction publishing copy that still says workspace', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved instruction publishing copy that still says workspace', {
+    files: {
       'src/app/features/detail/SkillDraftModal.tsx': `
 export function SkillDraftModal() {
   return 'Review what should repeat before saving it for the workspace.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'saved-instruction-workspace-copy',
-          location: 'src/app/features/detail/SkillDraftModal.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'saved-instruction-workspace-copy',
+        location: 'src/app/features/detail/SkillDraftModal.tsx:3',
+      },
+    ],
   })
 
-  it('accepts saved instruction publishing copy that says team space', () => {
-    const cwd = fixture({
-      'src/app/features/detail/SkillDraftModal.tsx': `
+  acceptsCopy('accepts saved instruction publishing copy that says team space', {
+    'src/app/features/detail/SkillDraftModal.tsx': `
 export function SkillDraftModal() {
   return 'Check what should repeat before saving it for your team space.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved instruction draft copy that does not tell beginners the next action', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved instruction draft copy that does not tell beginners the next action', {
+    files: {
       'src/app/features/detail/SkillDraftModal.tsx': `
 export function SkillDraftModal() {
   const error = 'Keep or rewrite the reusable instructions before publishing.'
@@ -12273,48 +10603,38 @@ export function SkillDraftModal() {
   return 'Review what should repeat before saving it for your team space.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'saved-instruction-draft-copy',
-          location: 'src/app/features/detail/SkillDraftModal.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-draft-copy',
-          location: 'src/app/features/detail/SkillDraftModal.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-draft-copy',
-          location: 'src/app/features/detail/SkillDraftModal.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-draft-copy',
-          location: 'src/app/features/detail/SkillDraftModal.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'saved-instruction-draft-copy',
+        location: 'src/app/features/detail/SkillDraftModal.tsx:3',
+      },
+      {
+        type: 'saved-instruction-draft-copy',
+        location: 'src/app/features/detail/SkillDraftModal.tsx:4',
+      },
+      {
+        type: 'saved-instruction-draft-copy',
+        location: 'src/app/features/detail/SkillDraftModal.tsx:5',
+      },
+      {
+        type: 'saved-instruction-draft-copy',
+        location: 'src/app/features/detail/SkillDraftModal.tsx:6',
+      },
+    ],
   })
 
-  it('accepts saved instruction draft copy that names the field and check step', () => {
-    const cwd = fixture({
-      'src/app/features/detail/SkillDraftModal.tsx': `
+  acceptsCopy('accepts saved instruction draft copy that names the field and check step', {
+    'src/app/features/detail/SkillDraftModal.tsx': `
 export function SkillDraftModal() {
   const error = 'Add the repeatable steps, or keep the suggested steps, before publishing.'
   return 'Find this instruction, then check the reusable steps before agents use them.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved instruction availability labels that still say workspace', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved instruction availability labels that still say workspace', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   skills: { detail: { availabilityWorkspace: 'This workspace' } }
@@ -12325,44 +10645,34 @@ export const zh = {
   skills: { detail: { availabilityWorkspace: '当前工作区' } }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'saved-instruction-availability-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-availability-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'saved-instruction-availability-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:3',
+      },
+      {
+        type: 'saved-instruction-availability-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:3',
+      },
+    ],
   })
 
-  it('accepts saved instruction availability labels that say team space', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts saved instruction availability labels that say team space', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   skills: { detail: { availabilityWorkspace: 'This team space' } }
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   skills: { detail: { availabilityWorkspace: '当前团队空间' } }
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags vague app health attention copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags vague app health attention copy', {
+    files: {
       'src/app/features/admin/SystemHealth.tsx': `
 function StatusBadge({ status }) {
   return status === 'degraded' ? 'Needs attention' : 'Ready'
@@ -12376,31 +10686,25 @@ function SystemHealth() {
   return 'Start with anything marked Fix first, then items marked Needs attention.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'system-health-status-copy',
-          sample: expect.stringContaining('Needs attention'),
-        }),
-        expect.objectContaining({
-          type: 'system-health-status-copy',
-          sample: expect.stringContaining('Some areas need attention'),
-        }),
-        expect.objectContaining({
-          type: 'system-health-status-copy',
-          sample: expect.stringContaining('items marked Needs attention'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'system-health-status-copy',
+        sample: expect.stringContaining('Needs attention'),
+      },
+      {
+        type: 'system-health-status-copy',
+        sample: expect.stringContaining('Some areas need attention'),
+      },
+      {
+        type: 'system-health-status-copy',
+        sample: expect.stringContaining('items marked Needs attention'),
+      },
+    ],
   })
 
-  it('flags saved-data health copy that exposes run and evidence jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved-data health copy that exposes run and evidence jargon', {
+    files: {
       'src/app/features/admin/SystemHealth.tsx': `
 const SERVICE_DEFINITIONS = [
   {
@@ -12409,21 +10713,17 @@ const SERVICE_DEFINITIONS = [
   },
 ]
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'system-health-status-copy',
         sample: expect.stringContaining('runs, evidence'),
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags app health helper text that exposes page visibility mechanics', () => {
-    const cwd = fixture({
+  flagsCopy('flags app health helper text that exposes page visibility mechanics', {
+    files: {
       'src/app/features/admin/SystemHealth.tsx': `
 function SystemHealth() {
   return (
@@ -12436,63 +10736,49 @@ function SystemHealth() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'system-health-status-copy',
-          sample: expect.stringContaining('refreshes every 30 seconds'),
-        }),
-        expect.objectContaining({
-          type: 'system-health-status-copy',
-          sample: expect.stringContaining('while this page is visible'),
-        }),
-        expect.objectContaining({
-          type: 'system-health-status-copy',
-          sample: expect.stringContaining('Checking...'),
-        }),
-        expect.objectContaining({
-          type: 'system-health-status-copy',
-          sample: expect.stringContaining('responds in 12 ms'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'system-health-status-copy',
+        sample: expect.stringContaining('refreshes every 30 seconds'),
+      },
+      {
+        type: 'system-health-status-copy',
+        sample: expect.stringContaining('while this page is visible'),
+      },
+      {
+        type: 'system-health-status-copy',
+        sample: expect.stringContaining('Checking...'),
+      },
+      {
+        type: 'system-health-status-copy',
+        sample: expect.stringContaining('responds in 12 ms'),
+      },
+    ],
   })
 
-  it('flags app health timing copy that exposes raw milliseconds', () => {
-    const cwd = fixture({
+  flagsCopy('flags app health timing copy that exposes raw milliseconds', {
+    files: {
       'src/app/features/admin/SystemHealth.tsx': `
 function ServiceRow({ health }) {
   return <span>{\`Last check took \${health.latencyMs} ms\`}</span>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'system-health-status-copy',
         sample: expect.stringContaining('Last check took'),
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts app health timing copy that explains the completed check', () => {
-    const cwd = fixture({
-      'src/app/features/admin/SystemHealth.tsx': `
+  acceptsCopy('accepts app health timing copy that explains the completed check', {
+    'src/app/features/admin/SystemHealth.tsx': `
 function ServiceRow() {
   return <span>Last check finished in under 1 second</span>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
   it('flags saved instruction load copy that hides the retry action', () => {
@@ -12536,8 +10822,9 @@ function skillAccessErrorMessage() {
     )
   })
 
-  it('accepts saved instruction load copy that points to opening Saved instructions again', () => {
-    const cwd = fixture({
+  acceptsCopy(
+    'accepts saved instruction load copy that points to opening Saved instructions again',
+    {
       'src/app/features/skills/SkillsView.tsx': `
 function savedInstructionsLoadErrorMessage(error) {
   return RAW_LOAD_ERROR_PATTERN.test(error) ? 'Saved instructions need a refresh.' : error
@@ -12553,14 +10840,14 @@ function skillAccessErrorMessage() {
   return 'Ask an owner or admin to update your team space access, then open Saved instructions again. You do not have access to saved instructions for this team space.'
 }
 `,
-    })
+    }
+  )
 
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
-  })
-
-  it('flags saved instruction creation errors that start with the failure instead of the next step', () => {
-    const cwd = fixture({
-      'src/app/features/skills/model/createSkillErrorMessage.ts': `
+  flagsCopy(
+    'flags saved instruction creation errors that start with the failure instead of the next step',
+    {
+      files: {
+        'src/app/features/skills/model/createSkillErrorMessage.ts': `
 function network() {
   return 'Forge could not connect while creating this instruction. Check your connection, then try again.'
 }
@@ -12574,7 +10861,7 @@ function conflict() {
   return 'An instruction with this name or trigger may already exist. Review the existing instructions, then try again.'
 }
 `,
-      'src/app/features/detail/model/skillDraftErrorMessage.ts': `
+        'src/app/features/detail/model/skillDraftErrorMessage.ts': `
 function publish() {
   return 'Instruction was not published. Review the draft and try again.'
 }
@@ -12588,7 +10875,7 @@ function reviewFirst() {
   return 'Review the draft, then publish again. Instruction was not published.'
 }
 `,
-      'src/app/entities/skill/model/skills.store.ts': `
+        'src/app/entities/skill/model/skills.store.ts': `
 function busy() {
   return 'Instruction setup is busy. Wait a moment, then create the instruction.'
 }
@@ -12599,64 +10886,58 @@ function fallback() {
   return 'The instruction could not be created. Review the fields and try again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'saved-instruction-create-copy',
           location: 'src/app/features/skills/model/createSkillErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-create-copy',
           location: 'src/app/features/skills/model/createSkillErrorMessage.ts:6',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-create-copy',
           location: 'src/app/features/skills/model/createSkillErrorMessage.ts:9',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-create-copy',
           location: 'src/app/features/skills/model/createSkillErrorMessage.ts:12',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-create-copy',
           location: 'src/app/features/detail/model/skillDraftErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-create-copy',
           location: 'src/app/features/detail/model/skillDraftErrorMessage.ts:6',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-create-copy',
           location: 'src/app/features/detail/model/skillDraftErrorMessage.ts:9',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-create-copy',
           location: 'src/app/features/detail/model/skillDraftErrorMessage.ts:12',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-create-copy',
           location: 'src/app/entities/skill/model/skills.store.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-create-copy',
           location: 'src/app/entities/skill/model/skills.store.ts:6',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-create-copy',
           location: 'src/app/entities/skill/model/skills.store.ts:9',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('accepts saved instruction creation errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/skills/model/createSkillErrorMessage.ts': `
+  acceptsCopy('accepts saved instruction creation errors that start with the next step', {
+    'src/app/features/skills/model/createSkillErrorMessage.ts': `
 function network() {
   return 'Check your connection, then create the instruction again. Forge could not connect while creating it.'
 }
@@ -12667,7 +10948,7 @@ function service() {
   return 'Open Saved instructions again, then create the instruction again. If it still fails, ask an owner or admin to check Saved instructions access.'
 }
 `,
-      'src/app/features/detail/model/skillDraftErrorMessage.ts': `
+    'src/app/features/detail/model/skillDraftErrorMessage.ts': `
 function publish() {
   return 'Check the draft, then publish again. Instruction was not published.'
 }
@@ -12678,7 +10959,7 @@ function service() {
   return 'Wait a few minutes, then publish again. Forge could not publish this instruction right now.'
 }
 `,
-      'src/app/entities/skill/model/skills.store.ts': `
+    'src/app/entities/skill/model/skills.store.ts': `
 function fallback() {
   return 'Check the required fields, then create the instruction again.'
 }
@@ -12686,37 +10967,30 @@ function busy() {
   return 'Wait a moment, then create the instruction again. Instruction setup is busy right now.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved instruction creation recovery copy that starts with review', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved instruction creation recovery copy that starts with review', {
+    files: {
       'src/app/entities/skill/model/skills.store.ts': `
 const createConflictMessage =
   'Review the existing instructions, then change the name or matching words and create the instruction again.'
 const createDefaultMessage = 'Review the fields, then create the instruction again.'
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'saved-instruction-create-copy',
         location: 'src/app/entities/skill/model/skills.store.ts:3',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'saved-instruction-create-copy',
         location: 'src/app/entities/skill/model/skills.store.ts:4',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags saved instruction templates that expose PR and CI status jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved instruction templates that expose PR and CI status jargon', {
+    files: {
       'src/app/features/skills/CreateSkillModal.tsx': `
 const skillTemplates = [{
   id: 'ci-status',
@@ -12726,43 +11000,33 @@ const skillTemplates = [{
   }
 }]
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'saved-instruction-template-copy',
-          location: 'src/app/features/skills/CreateSkillModal.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'saved-instruction-template-copy',
+        location: 'src/app/features/skills/CreateSkillModal.tsx:3',
+      },
+    ],
   })
 
-  it('flags saved instruction templates that tell users to link evidence', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved instruction templates that tell users to link evidence', {
+    files: {
       'src/app/features/skills/CreateSkillModal.tsx': `
 const skillTemplates = [{
   content: 'Check what changed. Keep the answer short and link evidence when available.'
 }]
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'saved-instruction-template-copy',
         sample: expect.stringContaining('link evidence'),
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags saved instruction template cards that expose review and handoff jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved instruction template cards that expose review and handoff jargon', {
+    files: {
       'src/app/features/skills/CreateSkillModal.tsx': `
 const skillTemplates = [{
   label: 'Review checklist',
@@ -12773,40 +11037,33 @@ const skillTemplates = [{
   }
 }]
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'saved-instruction-template-copy',
-          sample: expect.stringContaining('Review checklist'),
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-template-copy',
-          sample: expect.stringContaining('Review before handoff'),
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-template-copy',
-          sample: expect.stringContaining('before handoff'),
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-template-copy',
-          sample: expect.stringContaining('Summarize review'),
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-template-copy',
-          sample: expect.stringContaining('review page'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'saved-instruction-template-copy',
+        sample: expect.stringContaining('Review checklist'),
+      },
+      {
+        type: 'saved-instruction-template-copy',
+        sample: expect.stringContaining('Review before handoff'),
+      },
+      {
+        type: 'saved-instruction-template-copy',
+        sample: expect.stringContaining('before handoff'),
+      },
+      {
+        type: 'saved-instruction-template-copy',
+        sample: expect.stringContaining('Summarize review'),
+      },
+      {
+        type: 'saved-instruction-template-copy',
+        sample: expect.stringContaining('review page'),
+      },
+    ],
   })
 
-  it('accepts saved instruction templates that use plain status result language', () => {
-    const cwd = fixture({
-      'src/app/features/skills/CreateSkillModal.tsx': `
+  acceptsCopy('accepts saved instruction templates that use plain status result language', {
+    'src/app/features/skills/CreateSkillModal.tsx': `
 const skillTemplates = [{
   id: 'work-status',
   form: {
@@ -12815,13 +11072,10 @@ const skillTemplates = [{
   }
 }]
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent instruction templates that expose evidence or root-cause jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent instruction templates that expose evidence or root-cause jargon', {
+    files: {
       'src/app/features/agents/CreateAgentModal.tsx': `
 const AGENT_STARTER_TEMPLATES = [{
   systemPrompt: 'You investigate unclear failures by gathering evidence first. You review work before the team uses it.'
@@ -12832,70 +11086,56 @@ const PROMPT_TEMPLATES = [{
   value: 'Separate symptoms from root cause and leave a next action when more evidence is needed.'
 }]
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-instruction-template-copy',
-          sample: expect.stringContaining('gathering evidence first'),
-        }),
-        expect.objectContaining({
-          type: 'agent-instruction-template-copy',
-          sample: expect.stringContaining('review work before the team uses it'),
-        }),
-        expect.objectContaining({
-          type: 'agent-instruction-template-copy',
-          sample: expect.stringContaining('root cause'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-instruction-template-copy',
+        sample: expect.stringContaining('gathering evidence first'),
+      },
+      {
+        type: 'agent-instruction-template-copy',
+        sample: expect.stringContaining('review work before the team uses it'),
+      },
+      {
+        type: 'agent-instruction-template-copy',
+        sample: expect.stringContaining('root cause'),
+      },
+    ],
   })
 
-  it('flags access key last-used copy that does not explain tool use', () => {
-    const cwd = fixture({
+  flagsCopy('flags access key last-used copy that does not explain tool use', {
+    files: {
       'src/app/features/settings/KeysSection.tsx': `
 function KeyRow() {
   return <><span>Not used yet</span><span>Use this key from a trusted tool first</span></>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'access-key-last-used-copy',
-          sample: expect.stringContaining('Not used yet'),
-        }),
-        expect.objectContaining({
-          type: 'access-key-last-used-copy',
-          sample: expect.stringContaining('Use this key'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'access-key-last-used-copy',
+        sample: expect.stringContaining('Not used yet'),
+      },
+      {
+        type: 'access-key-last-used-copy',
+        sample: expect.stringContaining('Use this key'),
+      },
+    ],
   })
 
-  it('accepts access key last-used copy that explains trusted tool use', () => {
-    const cwd = fixture({
-      'src/app/features/settings/KeysSection.tsx': `
+  acceptsCopy('accepts access key last-used copy that explains trusted tool use', {
+    'src/app/features/settings/KeysSection.tsx': `
 function KeyRow() {
   return <span>Use this access key from a trusted outside tool first</span>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags outside tool access value copy that hides the one-time save action behind key jargon', () => {
-    const cwd = fixture({
-      'src/app/features/settings/KeysSection.tsx': `
+  flagsCopy(
+    'flags outside tool access value copy that hides the one-time save action behind key jargon',
+    {
+      files: {
+        'src/app/features/settings/KeysSection.tsx': `
 function NewKeyBanner() {
   return (
     <section>
@@ -12913,60 +11153,54 @@ function NewKeyBanner() {
 const ACCESS_KEY_EMPTY_STEPS = ['Copy the new key into a password manager before closing this message.']
 const OLD_ACCESS_KEY_EMPTY_STEPS = ['Name it after the exact tool or job that will use it.']
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'access-key-secret-value-copy',
           sample: expect.stringContaining('full key'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'access-key-secret-value-copy',
           sample: expect.stringContaining('Copy key'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'access-key-secret-value-copy',
           sample: expect.stringContaining('Which tool will use this key'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'access-key-secret-value-copy',
           sample: expect.stringContaining('Keep key'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'access-key-secret-value-copy',
           sample: expect.stringContaining('Removing this key'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'access-key-secret-value-copy',
           sample: expect.stringContaining('Select the key text'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'access-key-secret-value-copy',
           sample: expect.stringContaining('Saved key starts with'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'access-key-secret-value-copy',
           sample: expect.stringContaining('Key preview'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'access-key-secret-value-copy',
           sample: expect.stringContaining('Copy the new key'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'access-key-secret-value-copy',
           sample: expect.stringContaining('exact tool or job'),
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('accepts outside tool access value copy that tells beginners what to save', () => {
-    const cwd = fixture({
-      'src/app/features/settings/KeysSection.tsx': `
+  acceptsCopy('accepts outside tool access value copy that tells beginners what to save', {
+    'src/app/features/settings/KeysSection.tsx': `
 function NewKeyBanner() {
   return (
     <section>
@@ -12983,47 +11217,34 @@ function NewKeyBanner() {
 const ACCESS_KEY_EMPTY_STEPS = ['Save the new access value in a password manager before closing this message.']
 const TRUSTED_TOOL_STEP = 'Name it so teammates know which trusted tool uses it.'
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags code access setup copy that starts with a vague key', () => {
-    const cwd = fixture({
+  flagsCopy('flags code access setup copy that starts with a vague key', {
+    files: {
       'src/app/features/settings/GitCredentialsSection.tsx': `
 function AddCredentialForm() {
   return <><p>Paste the key from GitHub or GitLab. Those sites may call it a personal access token.</p><p>Paste the code link from GitHub here.</p></>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'code-access-key-copy',
-          location: 'src/app/features/settings/GitCredentialsSection.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'code-access-key-copy',
+        location: 'src/app/features/settings/GitCredentialsSection.tsx:3',
+      },
+    ],
   })
 
-  it('accepts code access setup copy that names the key before provider token wording', () => {
-    const cwd = fixture({
-      'src/app/features/settings/GitCredentialsSection.tsx': `
+  acceptsCopy('accepts code access setup copy that names the key before provider token wording', {
+    'src/app/features/settings/GitCredentialsSection.tsx': `
 function AddCredentialForm() {
   return <p>This is not the project code link. Paste the code access key from GitHub or GitLab. If that page says personal access token, use that value here.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags code access address copy that uses cloud or Git address jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags code access address copy that uses cloud or Git address jargon', {
+    files: {
       'src/app/features/settings/GitCredentialsSection.tsx': `
 const GIT_CREDENTIAL_SETUP_STEPS = [
   { label: 'Use the normal website by default', value: 'Add one only if your company uses its own GitHub or GitLab website.' },
@@ -13047,56 +11268,49 @@ function settingsActionErrorMessage() {
   return 'Check the GitHub or GitLab address. Leave it blank for github.com or gitlab.com, then save again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'code-access-address-copy',
-          sample: expect.stringContaining('Leave address blank for cloud'),
-        }),
-        expect.objectContaining({
-          type: 'code-access-address-copy',
-          sample: expect.stringContaining('Only enter an address'),
-        }),
-        expect.objectContaining({
-          type: 'code-access-address-copy',
-          sample: expect.stringContaining('Default cloud address'),
-        }),
-        expect.objectContaining({
-          type: 'code-access-address-copy',
-          sample: expect.stringContaining('Git service'),
-        }),
-        expect.objectContaining({
-          type: 'code-access-address-copy',
-          sample: expect.stringContaining('company-hosted Git service'),
-        }),
-        expect.objectContaining({
-          type: 'code-access-address-copy',
-          sample: expect.stringContaining('GitHub or GitLab address'),
-        }),
-        expect.objectContaining({
-          type: 'code-access-address-copy',
-          sample: expect.stringContaining('Git address'),
-        }),
-        expect.objectContaining({
-          type: 'code-access-address-copy',
-          location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'code-access-address-copy',
-          location: 'src/app/entities/settings/model/settings.store.ts:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'code-access-address-copy',
+        sample: expect.stringContaining('Leave address blank for cloud'),
+      },
+      {
+        type: 'code-access-address-copy',
+        sample: expect.stringContaining('Only enter an address'),
+      },
+      {
+        type: 'code-access-address-copy',
+        sample: expect.stringContaining('Default cloud address'),
+      },
+      {
+        type: 'code-access-address-copy',
+        sample: expect.stringContaining('Git service'),
+      },
+      {
+        type: 'code-access-address-copy',
+        sample: expect.stringContaining('company-hosted Git service'),
+      },
+      {
+        type: 'code-access-address-copy',
+        sample: expect.stringContaining('GitHub or GitLab address'),
+      },
+      {
+        type: 'code-access-address-copy',
+        sample: expect.stringContaining('Git address'),
+      },
+      {
+        type: 'code-access-address-copy',
+        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:3',
+      },
+      {
+        type: 'code-access-address-copy',
+        location: 'src/app/entities/settings/model/settings.store.ts:3',
+      },
+    ],
   })
 
-  it('accepts code access address copy that tells beginners when to leave it empty', () => {
-    const cwd = fixture({
-      'src/app/features/settings/GitCredentialsSection.tsx': `
+  acceptsCopy('accepts code access address copy that tells beginners when to leave it empty', {
+    'src/app/features/settings/GitCredentialsSection.tsx': `
 const GIT_CREDENTIAL_SETUP_STEPS = [
   { label: 'Leave the address empty for normal sites', value: 'Use the website address field only when your company has its own GitHub or GitLab website.' },
 ]
@@ -13108,23 +11322,20 @@ function AddCredentialForm() {
 }
 const tableHeaders = [{ label: 'Code website' }, { label: 'Website address' }]
 `,
-      'src/app/features/settings/gitCredentialsErrorMessage.ts': `
+    'src/app/features/settings/gitCredentialsErrorMessage.ts': `
 function validationGuidance() {
   return 'Check the code website address. Leave it blank for github.com or gitlab.com, then save again.'
 }
 `,
-      'src/app/entities/settings/model/settings.store.ts': `
+    'src/app/entities/settings/model/settings.store.ts': `
 function settingsActionErrorMessage() {
   return 'Check the code website address. Leave it blank for github.com or gitlab.com, then save again.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags HTTPS code access setup copy that falls back to repository wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags HTTPS code access setup copy that falls back to repository wording', {
+    files: {
       'src/app/features/settings/GitCredentialsSection.tsx': `
 function AddCredentialForm() {
   return <p>Choose the site that owns the repository.</p>
@@ -13136,52 +11347,41 @@ function EmptyState() {
   return <p>Use this for links such as https://github.com/team/project.git.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'code-access-repository-copy',
-          sample: expect.stringContaining('owns the repository'),
-        }),
-        expect.objectContaining({
-          type: 'code-access-repository-copy',
-          sample: expect.stringContaining('private repository link'),
-        }),
-        expect.objectContaining({
-          type: 'code-access-repository-copy',
-          sample: expect.stringContaining('team/project.git'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'code-access-repository-copy',
+        sample: expect.stringContaining('owns the repository'),
+      },
+      {
+        type: 'code-access-repository-copy',
+        sample: expect.stringContaining('private repository link'),
+      },
+      {
+        type: 'code-access-repository-copy',
+        sample: expect.stringContaining('team/project.git'),
+      },
+    ],
   })
 
-  it('flags HTTPS code access empty copy that only names the capability', () => {
-    const cwd = fixture({
+  flagsCopy('flags HTTPS code access empty copy that only names the capability', {
+    files: {
       'src/app/features/settings/GitCredentialsSection.tsx': `
 function EmptyState() {
   return <p>Let agents open private HTTPS code links</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'code-access-empty-copy',
         location: 'src/app/features/settings/GitCredentialsSection.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts HTTPS code access setup copy that talks about code links', () => {
-    const cwd = fixture({
-      'src/app/features/settings/GitCredentialsSection.tsx': `
+  acceptsCopy('accepts HTTPS code access setup copy that talks about code links', {
+    'src/app/features/settings/GitCredentialsSection.tsx': `
 function EmptyState() {
   return <p>Prepare HTTPS code access for private code links</p>
 }
@@ -13195,13 +11395,10 @@ function Example() {
   return <p>Use this for private GitHub or GitLab code links that start with https://.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags SSH code access setup copy that uses public-line and key-type jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags SSH code access setup copy that uses public-line and key-type jargon', {
+    files: {
       'src/app/features/settings/SshKeysSection.tsx': `
 function describeKeyType(keyType) {
   if (keyType === 'ssh-ed25519') return 'Modern key type'
@@ -13241,92 +11438,85 @@ export function settingsActionErrorMessage() {
   return 'Add a name for this access, paste the shareable public key line, then save again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('Modern key type'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('RSA key type'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('Ask an admin to check this SSH key'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('Name where it is used'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('Paste the shareable public key line'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('Keep the private key secret'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('Paste the public line'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('one-line .pub key'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('Shareable public key line'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('Paste the shareable public key line'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('Safety check'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('Key type'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('Saved key check code'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('read the repository'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('Paste the shareable public key line that starts'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('This shareable public key line'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('access name and shareable public key line'),
-        }),
-        expect.objectContaining({
-          type: 'ssh-code-access-jargon-copy',
-          sample: expect.stringContaining('paste the shareable public key line'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('Modern key type'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('RSA key type'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('Ask an admin to check this SSH key'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('Name where it is used'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('Paste the shareable public key line'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('Keep the private key secret'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('Paste the public line'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('one-line .pub key'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('Shareable public key line'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('Paste the shareable public key line'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('Safety check'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('Key type'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('Saved key check code'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('read the repository'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('Paste the shareable public key line that starts'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('This shareable public key line'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('access name and shareable public key line'),
+      },
+      {
+        type: 'ssh-code-access-jargon-copy',
+        sample: expect.stringContaining('paste the shareable public key line'),
+      },
+    ],
   })
 
-  it('accepts SSH code access setup copy that explains the safe public key line', () => {
-    const cwd = fixture({
-      'src/app/features/settings/SshKeysSection.tsx': `
+  acceptsCopy('accepts SSH code access setup copy that explains the safe public key line', {
+    'src/app/features/settings/SshKeysSection.tsx': `
 function describeKeyType(keyType) {
   if (keyType === 'ssh-ed25519') return 'Recommended for new access'
   if (keyType === 'ssh-rsa') return 'Works, but older'
@@ -13348,7 +11538,7 @@ function savedMessage() {
 }
 const tableHeaders = [{ label: 'Saved key check text' }, { label: 'Accepted by Forge' }]
 `,
-      'src/app/features/settings/sshKeysErrorMessage.ts': `
+    'src/app/features/settings/sshKeysErrorMessage.ts': `
 export function sshKeysErrorMessage() {
   return 'Paste the safe public key line from the .pub file, then save again.'
 }
@@ -13359,18 +11549,15 @@ export function requiredMessage() {
   return 'Check the access name and safe public key line, then try again.'
 }
 `,
-      'src/app/entities/settings/model/settings.store.ts': `
+    'src/app/entities/settings/model/settings.store.ts': `
 export function settingsActionErrorMessage() {
   return 'Add a name for this access, paste the safe public key line, then save again.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags date fallback copy that does not tell users which list to refresh', () => {
-    const cwd = fixture({
+  flagsCopy('flags date fallback copy that does not tell users which list to refresh', {
+    files: {
       'src/app/features/settings/GitCredentialsSection.tsx': `
 function CredentialRow() {
   return 'Added date not reported'
@@ -13396,123 +11583,101 @@ function OrgRow() {
   return 'Created date needs review'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'date-fallback-copy',
-          location: 'src/app/features/settings/GitCredentialsSection.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'date-fallback-copy',
-          location: 'src/app/features/settings/SshKeysSection.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'date-fallback-copy',
-          location: 'src/app/features/settings/KeysSection.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'date-fallback-copy',
-          location: 'src/app/features/admin/UserManagement.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'date-fallback-copy',
-          location: 'src/app/features/admin/OrganizationsPanel.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'date-fallback-copy',
+        location: 'src/app/features/settings/GitCredentialsSection.tsx:3',
+      },
+      {
+        type: 'date-fallback-copy',
+        location: 'src/app/features/settings/SshKeysSection.tsx:3',
+      },
+      {
+        type: 'date-fallback-copy',
+        location: 'src/app/features/settings/KeysSection.tsx:3',
+      },
+      {
+        type: 'date-fallback-copy',
+        location: 'src/app/features/admin/UserManagement.tsx:3',
+      },
+      {
+        type: 'date-fallback-copy',
+        location: 'src/app/features/admin/OrganizationsPanel.tsx:3',
+      },
+    ],
   })
 
-  it('accepts date fallback copy that points users to the right list', () => {
-    const cwd = fixture({
-      'src/app/features/settings/GitCredentialsSection.tsx': `
+  acceptsCopy('accepts date fallback copy that points users to the right list', {
+    'src/app/features/settings/GitCredentialsSection.tsx': `
 function CredentialRow() {
   return 'Open Code access again to load added date'
 }
 `,
-      'src/app/features/settings/SshKeysSection.tsx': `
+    'src/app/features/settings/SshKeysSection.tsx': `
 function SshKeyRow() {
   return 'Open SSH code access again to check added date'
 }
 `,
-      'src/app/features/settings/KeysSection.tsx': `
+    'src/app/features/settings/KeysSection.tsx': `
 function KeyRow() {
   return 'Open Outside tool access keys again to check created date'
 }
 `,
-      'src/app/features/admin/UserManagement.tsx': `
+    'src/app/features/admin/UserManagement.tsx': `
 function UserRow() {
   return 'Open User access again to check sign-in date'
 }
 `,
-      'src/app/features/admin/OrganizationsPanel.tsx': `
+    'src/app/features/admin/OrganizationsPanel.tsx': `
 function OrgRow() {
   return 'Open Team spaces again to check created date'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags account profile copy that does not tell users where to reload account data', () => {
-    const cwd = fixture({
+  flagsCopy('flags account profile copy that does not tell users where to reload account data', {
+    files: {
       'src/app/features/settings/AccountSection.tsx': `
 function ProfileRow() {
   return <span>Username not reported yet</span>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'account-profile-copy',
         location: 'src/app/features/settings/AccountSection.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags account profile copy that asks users to refresh the current page', () => {
-    const cwd = fixture({
+  flagsCopy('flags account profile copy that asks users to refresh the current page', {
+    files: {
       'src/app/features/settings/AccountSection.tsx': `
 function ProfileRow() {
   return <span>Refresh this page to load username</span>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'account-profile-copy',
         location: 'src/app/features/settings/AccountSection.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts account profile copy that points users to Account settings', () => {
-    const cwd = fixture({
-      'src/app/features/settings/AccountSection.tsx': `
+  acceptsCopy('accepts account profile copy that points users to Account settings', {
+    'src/app/features/settings/AccountSection.tsx': `
 function ProfileRow() {
   return <span>Open Account settings again to load username</span>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags Start guide jargon and old show-action copy that hide the visible result', () => {
-    const cwd = fixture({
+  flagsCopy('flags Start guide jargon and old show-action copy that hide the visible result', {
+    files: {
       'src/app/features/settings/AccountSection.tsx': `
 function GettingStartedGuideRow() {
   return <section><h3>Onboarding</h3><p>If Start is hidden, choose Show setup checklist. Start is already visible in the left menu, so there is nothing to restore. New sign-ins still open Tasks by default.</p><p>Setup checklist is back in the left menu. Choose Open setup checklist to review setup.</p><button>Reset Start guide</button><button>Reset setup checklist</button></section>
@@ -13528,43 +11693,33 @@ export const item = {
   description: 'Update profile, password, and the Start guide reset.',
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'start-guide-reset-copy',
-          location: 'src/app/features/settings/AccountSection.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'start-guide-reset-copy',
-          location: 'src/app/features/cmdk/CommandPalette.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'start-guide-reset-copy',
-          location: 'src/app/pages/settings/ui/SettingsLayout.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'start-guide-reset-copy',
+        location: 'src/app/features/settings/AccountSection.tsx:3',
+      },
+      {
+        type: 'start-guide-reset-copy',
+        location: 'src/app/features/cmdk/CommandPalette.tsx:3',
+      },
+      {
+        type: 'start-guide-reset-copy',
+        location: 'src/app/pages/settings/ui/SettingsLayout.tsx:3',
+      },
+    ],
   })
 
-  it('accepts setup checklist restore copy that explains the visible result', () => {
-    const cwd = fixture({
-      'src/app/features/settings/AccountSection.tsx': `
+  acceptsCopy('accepts setup checklist restore copy that explains the visible result', {
+    'src/app/features/settings/AccountSection.tsx': `
 function GettingStartedGuideRow() {
   return <section><p>It is hidden from the left menu, so new sign-ins open Tasks by default. Choose Reset setup checklist to add it back. Your projects, agents, and tasks stay the same.</p><p>It is available now. Choose Open setup checklist to check setup steps.</p><p>It is shown in the left menu. New sign-ins can open the setup checklist until you hide it again. Your projects, agents, and tasks stay the same.</p></section>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags Start and setup checklist errors that start with the failure', () => {
-    const cwd = fixture({
+  flagsCopy('flags Start and setup checklist errors that start with the failure', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   gettingStarted: {
@@ -13577,46 +11732,36 @@ function GettingStartedGuideRow() {
   return 'The setup checklist could not be shown. Check your connection, then try again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'start-guide-error-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'start-guide-error-copy',
-          location: 'src/app/features/settings/AccountSection.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'start-guide-error-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:4',
+      },
+      {
+        type: 'start-guide-error-copy',
+        location: 'src/app/features/settings/AccountSection.tsx:3',
+      },
+    ],
   })
 
-  it('accepts setup checklist errors that start with the next action', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts setup checklist errors that start with the next action', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   gettingStarted: {
     skipError: 'Check your connection, then choose Skip again. The setup checklist could not be hidden.',
   },
 }
 `,
-      'src/app/features/settings/AccountSection.tsx': `
+    'src/app/features/settings/AccountSection.tsx': `
 function GettingStartedGuideRow() {
   return 'Check your connection, then choose Reset setup checklist again. The setup checklist could not be shown.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags Start navigation copy that sounds like a launch button', () => {
-    const cwd = fixture({
+  flagsCopy('flags Start navigation copy that sounds like a launch button', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   nav: { start: 'Start' },
@@ -13634,36 +11779,29 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'start-nav-copy',
-          sample: expect.stringContaining("start: 'Start'"),
-        }),
-        expect.objectContaining({
-          type: 'start-nav-copy',
-          sample: expect.stringContaining('hides Start'),
-        }),
-        expect.objectContaining({
-          type: 'start-nav-copy',
-          sample: expect.stringContaining("start: '开始'"),
-        }),
-        expect.objectContaining({
-          type: 'start-nav-copy',
-          sample: expect.stringContaining('隐藏左侧菜单里的 Start'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'start-nav-copy',
+        sample: expect.stringContaining("start: 'Start'"),
+      },
+      {
+        type: 'start-nav-copy',
+        sample: expect.stringContaining('hides Start'),
+      },
+      {
+        type: 'start-nav-copy',
+        sample: expect.stringContaining("start: '开始'"),
+      },
+      {
+        type: 'start-nav-copy',
+        sample: expect.stringContaining('隐藏左侧菜单里的 Start'),
+      },
+    ],
   })
 
-  it('accepts setup checklist navigation copy', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts setup checklist navigation copy', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   nav: { start: 'Setup checklist' },
   gettingStarted: {
@@ -13672,7 +11810,7 @@ export const en = {
   },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   nav: { start: '设置清单' },
   gettingStarted: {
@@ -13680,16 +11818,13 @@ export const zh = {
   },
 }
 `,
-      'src/app/layouts/sidebar/SidebarNav.tsx': `
+    'src/app/layouts/sidebar/SidebarNav.tsx': `
 const item = { description: 'follow the setup checklist' }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags setup checklist eyebrow copy that still sounds like a first-run tutorial', () => {
-    const cwd = fixture({
+  flagsCopy('flags setup checklist eyebrow copy that still sounds like a first-run tutorial', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   gettingStarted: {
@@ -13704,112 +11839,86 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'start-setup-eyebrow-copy',
-          sample: expect.stringContaining("eyebrow: 'First run'"),
-        }),
-        expect.objectContaining({
-          type: 'start-setup-eyebrow-copy',
-          sample: expect.stringContaining("eyebrow: '首次使用'"),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'start-setup-eyebrow-copy',
+        sample: expect.stringContaining("eyebrow: 'First run'"),
+      },
+      {
+        type: 'start-setup-eyebrow-copy',
+        sample: expect.stringContaining("eyebrow: '首次使用'"),
+      },
+    ],
   })
 
-  it('accepts setup checklist eyebrow copy that matches the restored guide behavior', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts setup checklist eyebrow copy that matches the restored guide behavior', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   gettingStarted: {
     eyebrow: 'Setup checklist',
   },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   gettingStarted: {
     eyebrow: '设置清单',
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags icon rail agent navigation that does not explain the task action', () => {
-    const cwd = fixture({
+  flagsCopy('flags icon rail agent navigation that does not explain the task action', {
+    files: {
       'src/app/layouts/IconRail.tsx': `
 const NAV_ITEMS = [
   { id: 'agents', label: 'Managed agents', path: '/agents' },
 ]
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'icon-rail-agent-nav-copy',
         location: 'src/app/layouts/IconRail.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts icon rail agent navigation that tells beginners what agents do', () => {
-    const cwd = fixture({
-      'src/app/layouts/IconRail.tsx': `
+  acceptsCopy('accepts icon rail agent navigation that tells beginners what agents do', {
+    'src/app/layouts/IconRail.tsx': `
 const NAV_ITEMS = [
   { id: 'agents', label: 'Agents that handle tasks', path: '/agents' },
 ]
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags Start page metadata that still sounds like a launch button', () => {
-    const cwd = fixture({
+  flagsCopy('flags Start page metadata that still sounds like a launch button', {
+    files: {
       'src/app/layouts/AppLayout.tsx': `
 const PAGE_META = {
   '/start': { title: 'Start', subtitle: 'Set up Forge and send your first task' },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'start-page-title-copy',
         location: 'src/app/layouts/AppLayout.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts setup checklist page metadata', () => {
-    const cwd = fixture({
-      'src/app/layouts/AppLayout.tsx': `
+  acceptsCopy('accepts setup checklist page metadata', {
+    'src/app/layouts/AppLayout.tsx': `
 const PAGE_META = {
   '/start': { title: 'Setup checklist', subtitle: 'Set up Forge and send your first task' },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags navigation copy that says review for ordinary checks', () => {
-    const cwd = fixture({
+  flagsCopy('flags navigation copy that says review for ordinary checks', {
+    files: {
       'src/app/layouts/sidebar/SidebarNav.tsx': `
 const NAV_ITEMS = [
   { id: 'tasks', description: 'see tasks and review progress' },
@@ -13831,64 +11940,54 @@ const COMMAND_DISCOVERY_STEPS = ['Use Inbox to review updates that need a next s
 export const title = 'Checking saved notes review'
 export const detail = 'We are checking whether saved notes review is available here.'
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'navigation-action-copy',
-          sample: expect.stringContaining('see tasks and review progress'),
-        }),
-        expect.objectContaining({
-          type: 'navigation-action-copy',
-          sample: expect.stringContaining('Review history'),
-        }),
-        expect.objectContaining({
-          type: 'navigation-action-copy',
-          sample: expect.stringContaining('Review setup steps again'),
-        }),
-        expect.objectContaining({
-          type: 'navigation-action-copy',
-          sample: expect.stringContaining('Checking saved notes review'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'navigation-action-copy',
+        sample: expect.stringContaining('see tasks and review progress'),
+      },
+      {
+        type: 'navigation-action-copy',
+        sample: expect.stringContaining('Review history'),
+      },
+      {
+        type: 'navigation-action-copy',
+        sample: expect.stringContaining('Review setup steps again'),
+      },
+      {
+        type: 'navigation-action-copy',
+        sample: expect.stringContaining('Checking saved notes review'),
+      },
+    ],
   })
 
-  it('accepts navigation copy that uses check and open for ordinary actions', () => {
-    const cwd = fixture({
-      'src/app/layouts/sidebar/SidebarNav.tsx': `
+  acceptsCopy('accepts navigation copy that uses check and open for ordinary actions', {
+    'src/app/layouts/sidebar/SidebarNav.tsx': `
 const NAV_ITEMS = [
   { id: 'tasks', description: 'see tasks and check progress' },
   { id: 'context', description: 'check saved notes and instructions' },
 ]
 `,
-      'src/app/layouts/AppLayout.tsx': `
+    'src/app/layouts/AppLayout.tsx': `
 const PAGE_META = {
   '/context/audit': { title: 'Saved item history', subtitle: 'See what was checked or reused' },
   '/context': { title: 'Saved notes and instructions', subtitle: 'Check what agents may reuse later' },
 }
 `,
-      'src/app/features/cmdk/CommandPalette.tsx': `
+    'src/app/features/cmdk/CommandPalette.tsx': `
 const NAV_COMMANDS = [
   { id: 'nav:start', description: 'Open setup steps again when you want a guided checklist.' },
 ]
 const COMMAND_DISCOVERY_STEPS = ['Use Inbox to check updates that need a next step.']
 `,
-      'src/app/routes/context.tsx': `
+    'src/app/routes/context.tsx': `
 export const title = 'Checking context items'
 export const detail = 'We are checking whether context items are available here.'
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags sidebar layout wording in user-visible left-menu copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags sidebar layout wording in user-visible left-menu copy', {
+    files: {
       'src/app/layouts/AppLayout.tsx': `
 export function AppLayout() {
   return <button aria-label="Close sidebar" />
@@ -13909,35 +12008,29 @@ export function EditableTeamRow() {
   return <p>Projects in this team will also disappear from the sidebar.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'left-menu-copy',
-          location: 'src/app/layouts/AppLayout.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'left-menu-copy',
-          location: 'src/app/layouts/sidebar/SidebarHeader.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'left-menu-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'left-menu-copy',
-          location: 'src/app/features/manage-team/ui/EditableTeamRow.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'left-menu-copy',
+        location: 'src/app/layouts/AppLayout.tsx:3',
+      },
+      {
+        type: 'left-menu-copy',
+        location: 'src/app/layouts/sidebar/SidebarHeader.tsx:3',
+      },
+      {
+        type: 'left-menu-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
+      },
+      {
+        type: 'left-menu-copy',
+        location: 'src/app/features/manage-team/ui/EditableTeamRow.tsx:3',
+      },
+    ],
   })
 
-  it('flags workspace setup wording in beginner-facing recovery copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags workspace setup wording in beginner-facing recovery copy', {
+    files: {
       'src/app/routes/context.tsx': `
 export const detail = 'Saved notes review is available for this workspace. Ask an owner to check workspace setup.'
 `,
@@ -13968,117 +12061,100 @@ export function taskBlockedPreview() {
   return 'The workspace is busy. Retry later or ask an owner for help.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'workspace-setup-copy',
-          location: 'src/app/routes/context.tsx:2',
-        }),
-        expect.objectContaining({
-          type: 'workspace-setup-copy',
-          location: 'src/app/routes/context-audit.tsx:2',
-        }),
-        expect.objectContaining({
-          type: 'workspace-setup-copy',
-          location: 'src/app/features/settings/ResourcesSection.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'workspace-setup-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'workspace-setup-copy',
-          location: 'src/app/layouts/sidebar/SidebarNav.tsx:2',
-        }),
-        expect.objectContaining({
-          type: 'workspace-setup-copy',
-          location: 'src/app/layouts/sidebar/SidebarNav.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'workspace-setup-copy',
-          location: 'src/app/routes/__root.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'workspace-setup-copy',
-          location: 'src/app/shared/lib/taskFailureCopy.ts:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'workspace-setup-copy',
+        location: 'src/app/routes/context.tsx:2',
+      },
+      {
+        type: 'workspace-setup-copy',
+        location: 'src/app/routes/context-audit.tsx:2',
+      },
+      {
+        type: 'workspace-setup-copy',
+        location: 'src/app/features/settings/ResourcesSection.tsx:3',
+      },
+      {
+        type: 'workspace-setup-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
+      },
+      {
+        type: 'workspace-setup-copy',
+        location: 'src/app/layouts/sidebar/SidebarNav.tsx:2',
+      },
+      {
+        type: 'workspace-setup-copy',
+        location: 'src/app/layouts/sidebar/SidebarNav.tsx:3',
+      },
+      {
+        type: 'workspace-setup-copy',
+        location: 'src/app/routes/__root.tsx:3',
+      },
+      {
+        type: 'workspace-setup-copy',
+        location: 'src/app/shared/lib/taskFailureCopy.ts:3',
+      },
+    ],
   })
 
-  it('accepts concrete setup wording for beginner-facing recovery copy', () => {
-    const cwd = fixture({
-      'src/app/routes/context.tsx': `
+  acceptsCopy('accepts concrete setup wording for beginner-facing recovery copy', {
+    'src/app/routes/context.tsx': `
 export const detail = 'Context is available here. Open Context again or ask an owner to check Context access.'
 `,
-      'src/app/routes/context-audit.tsx': `
+    'src/app/routes/context-audit.tsx': `
 export const detail = 'Change history is available here. Open Change history again or ask an owner to check change history access.'
 `,
-      'src/app/features/settings/ResourcesSection.tsx': `
+    'src/app/features/settings/ResourcesSection.tsx': `
 export function ResourcesSection() {
   return <p>Ask an owner or admin to add agent sizes in Work limits.</p>
 }
 `,
-      'src/app/layouts/sidebar/ProjectTree.tsx': `
+    'src/app/layouts/sidebar/ProjectTree.tsx': `
 function renameErrorMessage() {
   return 'Open the left menu, choose the current project, then save this project name again. If it still fails, ask an owner or admin to check team and project settings.'
 }
 `,
-      'src/app/layouts/sidebar/SidebarNav.tsx': `
+    'src/app/layouts/sidebar/SidebarNav.tsx': `
 export const settings = { description: 'manage teams, agents, and access' }
 export const logout = { title: 'Logout: sign out of Forge' }
 `,
-      'src/app/routes/__root.tsx': `
+    'src/app/routes/__root.tsx': `
 export function AuthShellLoadingState() {
   return 'We are making sure you are signed in before opening your team space.'
 }
 `,
-      'src/app/shared/lib/taskFailureCopy.ts': `
+    'src/app/shared/lib/taskFailureCopy.ts': `
 export function taskBlockedPreview() {
   return 'Too much work is running right now. Wait a bit, then retry or ask an owner for help.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags retired surface names in user-visible copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags retired surface names in user-visible copy', {
+    files: {
       'src/app/features/skills/SkillsView.tsx': `
 export const title = 'Saved guidance'
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'retired-surface-name-copy',
         location: 'src/app/features/skills/SkillsView.tsx:2',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts current surface names and non-surface saved wording', () => {
-    const cwd = fixture({
-      'src/app/features/skills/SkillsView.tsx': `
+  acceptsCopy('accepts current surface names and non-surface saved wording', {
+    'src/app/features/skills/SkillsView.tsx': `
 export const title = 'Skills'
 export const searchText = 'saved instructions skills 保存指引 保存指令'
 export const confirmLeave = '不保存就离开吗？未保存的更改会丢失。'
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags route loading copy that tells beginners to refresh the page', () => {
-    const cwd = fixture({
+  flagsCopy('flags route loading copy that tells beginners to refresh the page', {
+    files: {
       'src/app/routes/context.tsx': `
 export const detail = 'If this takes more than a moment, refresh the page or ask an owner to check Context access.'
 `,
@@ -14090,89 +12166,69 @@ export function AuthShellLoadingState() {
   return 'If this takes more than a moment, refresh the page or sign in again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'route-loading-refresh-copy',
-          location: 'src/app/routes/context.tsx:2',
-        }),
-        expect.objectContaining({
-          type: 'route-loading-refresh-copy',
-          location: 'src/app/routes/context-audit.tsx:2',
-        }),
-        expect.objectContaining({
-          type: 'route-loading-refresh-copy',
-          location: 'src/app/routes/__root.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'route-loading-refresh-copy',
+        location: 'src/app/routes/context.tsx:2',
+      },
+      {
+        type: 'route-loading-refresh-copy',
+        location: 'src/app/routes/context-audit.tsx:2',
+      },
+      {
+        type: 'route-loading-refresh-copy',
+        location: 'src/app/routes/__root.tsx:3',
+      },
+    ],
   })
 
-  it('accepts route loading copy that names the page to open again', () => {
-    const cwd = fixture({
-      'src/app/routes/context.tsx': `
+  acceptsCopy('accepts route loading copy that names the page to open again', {
+    'src/app/routes/context.tsx': `
 export const detail = 'If this takes more than a moment, open Context again or ask an owner to check Context access.'
 `,
-      'src/app/routes/context-audit.tsx': `
+    'src/app/routes/context-audit.tsx': `
 export const detail = 'If this takes more than a moment, open Change history again or ask an owner to check change history access.'
 `,
-      'src/app/routes/__root.tsx': `
+    'src/app/routes/__root.tsx': `
 export function AuthShellLoadingState() {
   return 'If this takes more than a moment, open the sign-in page and sign in again.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent size load copy that tells beginners to reload', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent size load copy that tells beginners to reload', {
+    files: {
       'src/app/features/settings/ResourcesSection.tsx': `
 export function ResourcesSection() {
   return <p>Reload sizes to load agent sizes.</p>
   return <p>Reload this list before creating or changing agents that edit project files.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'resource-sizes-load-copy',
-          location: 'src/app/features/settings/ResourcesSection.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'resource-sizes-load-copy',
-          location: 'src/app/features/settings/ResourcesSection.tsx:4',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'resource-sizes-load-copy',
+        location: 'src/app/features/settings/ResourcesSection.tsx:3',
+      },
+      {
+        type: 'resource-sizes-load-copy',
+        location: 'src/app/features/settings/ResourcesSection.tsx:4',
+      },
+    ],
   })
 
-  it('accepts agent size load copy that uses a plain load-again step', () => {
-    const cwd = fixture({
-      'src/app/features/settings/ResourcesSection.tsx': `
+  acceptsCopy('accepts agent size load copy that uses a plain load-again step', {
+    'src/app/features/settings/ResourcesSection.tsx': `
 export function ResourcesSection() {
   return <p>Load agent sizes again.</p>
   return <p>Load this list again before creating or changing agents that edit project files.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags first-run guide copy that describes a path instead of the setup checklist', () => {
-    const cwd = fixture({
+  flagsCopy('flags first-run guide copy that describes a path instead of the setup checklist', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   gettingStarted: {
@@ -14189,28 +12245,21 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'start-guide-path-copy',
-          sample: expect.stringContaining('Start with one safe path'),
-        }),
-        expect.objectContaining({
-          type: 'start-guide-path-copy',
-          sample: expect.stringContaining('安全路径'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'start-guide-path-copy',
+        sample: expect.stringContaining('Start with one safe path'),
+      },
+      {
+        type: 'start-guide-path-copy',
+        sample: expect.stringContaining('安全路径'),
+      },
+    ],
   })
 
-  it('accepts first-run guide copy that uses setup checklist wording', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts first-run guide copy that uses setup checklist wording', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   gettingStarted: {
     title: 'Set up your first agent safely',
@@ -14218,7 +12267,7 @@ export const en = {
   },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   gettingStarted: {
 	    title: '按清单安全设置第一个智能体',
@@ -14226,109 +12275,82 @@ export const zh = {
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags bare 3D task view labels in the top bar', () => {
-    const cwd = fixture({
+  flagsCopy('flags bare 3D task view labels in the top bar', {
+    files: {
       'src/app/layouts/TopBar.tsx': `
 const VIEW_OPTIONS = [
   { id: '3d', label: '3D' },
 ]
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'task-view-label-copy',
         location: 'src/app/layouts/TopBar.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts map as the beginner-facing task view label', () => {
-    const cwd = fixture({
-      'src/app/layouts/TopBar.tsx': `
+  acceptsCopy('accepts map as the beginner-facing task view label', {
+    'src/app/layouts/TopBar.tsx': `
 const VIEW_OPTIONS = [
   { id: '3d', label: 'Map' },
 ]
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags manual plus task labels in the top bar', () => {
-    const cwd = fixture({
+  flagsCopy('flags manual plus task labels in the top bar', {
+    files: {
       'src/app/layouts/TopBar.tsx': `
 export function TopBar() {
   return <button>+ Task</button>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'top-bar-create-task-copy',
         location: 'src/app/layouts/TopBar.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts a clear new task label in the top bar', () => {
-    const cwd = fixture({
-      'src/app/layouts/TopBar.tsx': `
+  acceptsCopy('accepts a clear new task label in the top bar', {
+    'src/app/layouts/TopBar.tsx': `
 export function TopBar() {
   return <button><span>New task</span></button>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags top bar search copy that does not match the command palette language', () => {
-    const cwd = fixture({
+  flagsCopy('flags top bar search copy that does not match the command palette language', {
+    files: {
       'src/app/layouts/TopBar.tsx': `
 export function TopBar() {
   return <button aria-label="Search pages and actions" title="Search pages and actions">Search</button>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'top-bar-search-copy',
         location: 'src/app/layouts/TopBar.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts top bar search copy that matches the command palette language', () => {
-    const cwd = fixture({
-      'src/app/layouts/TopBar.tsx': `
+  acceptsCopy('accepts top bar search copy that matches the command palette language', {
+    'src/app/layouts/TopBar.tsx': `
 export function TopBar() {
   return <button aria-label="Search pages and things to do" title="Search pages and things to do">Search</button>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags unclear command palette task action copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags unclear command palette task action copy', {
+    files: {
       'src/app/features/cmdk/CommandPalette.tsx': `
 const ACTION_COMMANDS = [
   { id: 'action:create-task', label: 'Create task', description: 'Start a new piece of work.' },
@@ -14343,24 +12365,17 @@ function Heading() {
   return <p>Start an action</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'command-palette-create-task-copy',
-          location: 'src/app/features/cmdk/CommandPalette.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'command-palette-create-task-copy',
+        location: 'src/app/features/cmdk/CommandPalette.tsx:3',
+      },
+    ],
   })
 
-  it('accepts command palette task action copy that matches the top bar', () => {
-    const cwd = fixture({
-      'src/app/features/cmdk/CommandPalette.tsx': `
+  acceptsCopy('accepts command palette task action copy that matches the top bar', {
+    'src/app/features/cmdk/CommandPalette.tsx': `
 const ACTION_COMMANDS = [
   { id: 'action:create-task', label: 'New task', description: 'Create a task for an agent to finish.' },
 ]
@@ -14374,119 +12389,86 @@ function Heading() {
   return <p>Create or change something</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags project settings controls that use configuration wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags project settings controls that use configuration wording', {
+    files: {
       'src/app/layouts/sidebar/ProjectTree.tsx': `
 function ProjectTree() {
   return <button aria-label="Close project configuration" />
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'project-settings-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'project-settings-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
+      },
+    ],
   })
 
-  it('accepts project settings controls that use plain settings wording', () => {
-    const cwd = fixture({
-      'src/app/layouts/sidebar/ProjectTree.tsx': `
+  acceptsCopy('accepts project settings controls that use plain settings wording', {
+    'src/app/layouts/sidebar/ProjectTree.tsx': `
 function ProjectTree() {
   return <button aria-label="Close project settings" />
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags unclear project menu task action copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags unclear project menu task action copy', {
+    files: {
       'src/app/layouts/sidebar/ProjectTree.tsx': `
 function ProjectTree() {
   return <ProjectMenuItem label="Create task here" detail="Start work in this project" />
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'project-menu-create-task-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'project-menu-create-task-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'project-menu-create-task-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
+      },
+      {
+        type: 'project-menu-create-task-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
+      },
+    ],
   })
 
-  it('accepts project menu task action copy that explains the result', () => {
-    const cwd = fixture({
-      'src/app/layouts/sidebar/ProjectTree.tsx': `
+  acceptsCopy('accepts project menu task action copy that explains the result', {
+    'src/app/layouts/sidebar/ProjectTree.tsx': `
 function ProjectTree() {
   return <ProjectMenuItem label="New task for this project" detail="Open the task form with this project selected" />
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags unclear task form submit labels', () => {
-    const cwd = fixture({
+  flagsCopy('flags unclear task form submit labels', {
+    files: {
       'src/app/features/board/TaskFormModal.tsx': `
 function TaskFormModal() {
   return <button>{selectingProject ? 'Preparing Project...' : confirmIncompleteBrief ? 'Create Anyway' : 'Create Task'}</button>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-form-submit-label-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-form-submit-label-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:3',
+      },
+    ],
   })
 
-  it('accepts task form submit labels that keep the action explicit', () => {
-    const cwd = fixture({
-      'src/app/features/board/TaskFormModal.tsx': `
+  acceptsCopy('accepts task form submit labels that keep the action explicit', {
+    'src/app/features/board/TaskFormModal.tsx': `
 function TaskFormModal() {
   return <button>{selectingProject ? 'Preparing project...' : confirmIncompleteBrief ? 'Create task anyway' : 'Create task'}</button>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task form templates that use developer workflow labels', () => {
-    const cwd = fixture({
+  flagsCopy('flags task form templates that use developer workflow labels', {
+    files: {
       'src/app/features/board/TaskFormModal.tsx': `
 const TASK_TEMPLATES = [
   { label: 'Feature', summary: 'Build a contained change', title: 'Build a focused feature' },
@@ -14497,50 +12479,43 @@ const TASK_TEMPLATES = [
   { label: 'Check a change', description: 'Change to check:\\n- Name the change, request, files, screen, or behavior.\\n\\nChecks to run:\\n- Add tests, commands, or manual checks.\\n\\nAnswer format:\\n- Ask for a short verdict, issues, and final recommendation.' },
 ]
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-form-template-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:3',
-          sample:
-            "{ label: 'Feature', summary: 'Build a contained change', title: 'Build a focused feature' },",
-        }),
-        expect.objectContaining({
-          type: 'task-form-template-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:4',
-          sample:
-            "{ label: 'Bug', summary: 'Reproduce and fix', title: 'Fix a reproducible defect' },",
-        }),
-        expect.objectContaining({
-          type: 'task-form-template-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:5',
-          sample:
-            "{ label: 'Investigate', summary: 'Find the reason', title: 'Investigate an unclear issue' },",
-        }),
-        expect.objectContaining({
-          type: 'task-form-template-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'task-form-template-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'task-form-template-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:8',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-form-template-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:3',
+        sample:
+          "{ label: 'Feature', summary: 'Build a contained change', title: 'Build a focused feature' },",
+      },
+      {
+        type: 'task-form-template-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:4',
+        sample:
+          "{ label: 'Bug', summary: 'Reproduce and fix', title: 'Fix a reproducible defect' },",
+      },
+      {
+        type: 'task-form-template-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:5',
+        sample:
+          "{ label: 'Investigate', summary: 'Find the reason', title: 'Investigate an unclear issue' },",
+      },
+      {
+        type: 'task-form-template-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:6',
+      },
+      {
+        type: 'task-form-template-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:7',
+      },
+      {
+        type: 'task-form-template-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:8',
+      },
+    ],
   })
 
-  it('accepts task form templates that use result-oriented labels', () => {
-    const cwd = fixture({
-      'src/app/features/board/TaskFormModal.tsx': `
+  acceptsCopy('accepts task form templates that use result-oriented labels', {
+    'src/app/features/board/TaskFormModal.tsx': `
 const TASK_TEMPLATES = [
   { label: 'Add something', summary: 'Add one clear change', title: 'Add one focused change' },
   { label: 'Fix a problem', summary: 'Find what breaks and fix it', title: 'Fix a problem you can repeat' },
@@ -14548,77 +12523,61 @@ const TASK_TEMPLATES = [
   { label: 'Check a change', summary: 'Look for risks before using it', title: 'Check whether a change is safe to use', description: 'Change to check:\\n- Name the change.' },
 ]
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task form incomplete-brief confirmation that hides the consequence', () => {
-    const cwd = fixture({
+  flagsCopy('flags task form incomplete-brief confirmation that hides the consequence', {
+    files: {
       'src/app/features/board/TaskFormModal.tsx': `
 function TaskFormModal() {
   return <p>This task may be hard for an agent to finish. Add where to work, or choose Create task anyway if this is enough for now.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'task-form-incomplete-brief-copy',
         location: 'src/app/features/board/TaskFormModal.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts task form incomplete-brief confirmation that names the missing details and consequence', () => {
-    const cwd = fixture({
+  acceptsCopy(
+    'accepts task form incomplete-brief confirmation that names the missing details and consequence',
+    {
       'src/app/features/board/TaskFormModal.tsx': `
 function TaskFormModal() {
   return <p>Add missing details before this task starts. Missing: where to work and done when. You can still choose Create task anyway, but the agent may need to ask what to check or where to work.</p>
 }
 `,
-    })
+    }
+  )
 
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
-  })
-
-  it('flags task form no-project copy that leaves users in a dead end', () => {
-    const cwd = fixture({
+  flagsCopy('flags task form no-project copy that leaves users in a dead end', {
+    files: {
       'src/app/features/board/TaskFormModal.tsx': `
 function TaskFormModal() {
   return <span>No projects available. Create a project in Settings before creating tasks.</span>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'task-form-no-project-copy',
         location: 'src/app/features/board/TaskFormModal.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts task form no-project copy that explains the next setup action', () => {
-    const cwd = fixture({
-      'src/app/features/board/TaskFormModal.tsx': `
+  acceptsCopy('accepts task form no-project copy that explains the next setup action', {
+    'src/app/features/board/TaskFormModal.tsx': `
 function TaskFormModal() {
   return <div><p>Create a project before sending tasks</p><p>Projects keep each task, its files, and its activity history in one place.</p><button>Open project settings</button></div>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task form no-agent copy that leaves setup disconnected', () => {
-    const cwd = fixture({
+  flagsCopy('flags task form no-agent copy that leaves setup disconnected', {
+    files: {
       'src/app/features/board/TaskFormModal.tsx': `
 function TaskFormModal() {
   return (
@@ -14629,27 +12588,21 @@ function TaskFormModal() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-form-no-agent-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'task-form-no-agent-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-form-no-agent-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:5',
+      },
+      {
+        type: 'task-form-no-agent-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:6',
+      },
+    ],
   })
 
-  it('flags task form unavailable-agent copy that leaves setup disconnected', () => {
-    const cwd = fixture({
+  flagsCopy('flags task form unavailable-agent copy that leaves setup disconnected', {
+    files: {
       'src/app/features/board/TaskFormModal.tsx': `
 function TaskFormModal() {
   return (
@@ -14660,39 +12613,29 @@ function TaskFormModal() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-form-no-agent-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'task-form-no-agent-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-form-no-agent-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:5',
+      },
+      {
+        type: 'task-form-no-agent-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:6',
+      },
+    ],
   })
 
-  it('accepts task form no-agent copy that links to setup', () => {
-    const cwd = fixture({
-      'src/app/features/board/TaskFormModal.tsx': `
+  acceptsCopy('accepts task form no-agent copy that links to setup', {
+    'src/app/features/board/TaskFormModal.tsx': `
 function TaskFormModal() {
   return <div><p>Connect an agent before this task can start</p><p>Save the task now. It will wait here until an agent is ready. To start it sooner, open Agents.</p><button>Open Agents</button></div>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task form readiness and agent choice copy that uses internal status words', () => {
-    const cwd = fixture({
+  flagsCopy('flags task form readiness and agent choice copy that uses internal status words', {
+    files: {
       'src/app/features/board/TaskFormModal.tsx': `
 function TaskFormModal() {
   return (
@@ -14714,56 +12657,49 @@ function TaskFormModal() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-form-ready-state-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'task-form-ready-state-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'task-form-ready-state-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'task-form-ready-state-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:10',
-        }),
-        expect.objectContaining({
-          type: 'task-form-agent-choice-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:13',
-        }),
-        expect.objectContaining({
-          type: 'task-form-agent-choice-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:14',
-        }),
-        expect.objectContaining({
-          type: 'task-form-agent-choice-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:15',
-        }),
-        expect.objectContaining({
-          type: 'task-form-agent-choice-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:16',
-        }),
-        expect.objectContaining({
-          type: 'task-form-agent-choice-copy',
-          location: 'src/app/features/board/TaskFormModal.tsx:17',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-form-ready-state-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:5',
+      },
+      {
+        type: 'task-form-ready-state-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:6',
+      },
+      {
+        type: 'task-form-ready-state-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:9',
+      },
+      {
+        type: 'task-form-ready-state-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:10',
+      },
+      {
+        type: 'task-form-agent-choice-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:13',
+      },
+      {
+        type: 'task-form-agent-choice-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:14',
+      },
+      {
+        type: 'task-form-agent-choice-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:15',
+      },
+      {
+        type: 'task-form-agent-choice-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:16',
+      },
+      {
+        type: 'task-form-agent-choice-copy',
+        location: 'src/app/features/board/TaskFormModal.tsx:17',
+      },
+    ],
   })
 
-  it('accepts task form readiness and agent choice copy that uses next-action wording', () => {
-    const cwd = fixture({
-      'src/app/features/board/TaskFormModal.tsx': `
+  acceptsCopy('accepts task form readiness and agent choice copy that uses next-action wording', {
+    'src/app/features/board/TaskFormModal.tsx': `
 function TaskFormModal() {
   return (
     <div>
@@ -14779,13 +12715,10 @@ function TaskFormModal() {
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags board setup copy that leads with task queue jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags board setup copy that leads with task queue jargon', {
+    files: {
       'src/app/features/board/BoardView.tsx': `
 function BoardView() {
   return <><p>Create a task queue before sending work</p><p>A task queue gives new tasks a place to wait. Open task queues to create one.</p></>
@@ -14796,78 +12729,58 @@ function AgentGroupSelector() {
   return <option>Create a task queue first</option>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'board-waiting-place-copy',
-          location: 'src/app/features/board/BoardView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'board-waiting-place-copy',
-          location: 'src/app/features/board/AgentGroupSelector.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'board-waiting-place-copy',
+        location: 'src/app/features/board/BoardView.tsx:3',
+      },
+      {
+        type: 'board-waiting-place-copy',
+        location: 'src/app/features/board/AgentGroupSelector.tsx:3',
+      },
+    ],
   })
 
-  it('accepts board setup copy that starts with the setup action', () => {
-    const cwd = fixture({
-      'src/app/features/board/BoardView.tsx': `
+  acceptsCopy('accepts board setup copy that starts with the setup action', {
+    'src/app/features/board/BoardView.tsx': `
 function BoardView() {
   return <><p>Set up a task queue before sending work</p><p>New tasks need a queue before an agent starts them.</p></>
 }
 `,
-      'src/app/features/board/AgentGroupSelector.tsx': `
+    'src/app/features/board/AgentGroupSelector.tsx': `
 function AgentGroupSelector() {
   return <option>Set up a task queue first</option>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags assignment status metrics that use expert status or review wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags assignment status metrics that use expert status or review wording', {
+    files: {
       'src/app/features/board/AssignmentReadinessPanel.tsx': `
 function AssignmentReadinessPanel() {
   return <><span>In flight</span><MetricPill label="Review" /><p>1 completed task ready for review.</p></>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'assignment-readiness-status-copy',
-          location: 'src/app/features/board/AssignmentReadinessPanel.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'assignment-readiness-status-copy',
+        location: 'src/app/features/board/AssignmentReadinessPanel.tsx:3',
+      },
+    ],
   })
 
-  it('accepts assignment status metrics that say being worked on and ready to check', () => {
-    const cwd = fixture({
-      'src/app/features/board/AssignmentReadinessPanel.tsx': `
+  acceptsCopy('accepts assignment status metrics that say being worked on and ready to check', {
+    'src/app/features/board/AssignmentReadinessPanel.tsx': `
 function AssignmentReadinessPanel() {
   return <><span>Being worked on</span><MetricPill label="Ready to check" /><p>1 completed task ready to check.</p></>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags quick task creation copy that uses draft or queue-state jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags quick task creation copy that uses draft or queue-state jargon', {
+    files: {
       'src/app/features/board/QuickCreate.tsx': `
 function QuickCreate() {
   return <button>Add Draft Task</button>
@@ -14880,84 +12793,66 @@ function KanbanColumn() {
   return <p>Add a draft task below with the result you want.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'quick-create-draft-task-copy',
-          location: 'src/app/features/board/QuickCreate.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'quick-create-draft-task-copy',
-          location: 'src/app/features/board/QuickCreate.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'quick-create-draft-task-copy',
-          location: 'src/app/features/board/QuickCreate.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'quick-create-draft-task-copy',
-          location: 'src/app/features/board/KanbanColumn.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'quick-create-draft-task-copy',
+        location: 'src/app/features/board/QuickCreate.tsx:3',
+      },
+      {
+        type: 'quick-create-draft-task-copy',
+        location: 'src/app/features/board/QuickCreate.tsx:4',
+      },
+      {
+        type: 'quick-create-draft-task-copy',
+        location: 'src/app/features/board/QuickCreate.tsx:5',
+      },
+      {
+        type: 'quick-create-draft-task-copy',
+        location: 'src/app/features/board/KanbanColumn.tsx:3',
+      },
+    ],
   })
 
-  it('accepts quick task creation copy that explains the unsent state', () => {
-    const cwd = fixture({
-      'src/app/features/board/QuickCreate.tsx': `
+  acceptsCopy('accepts quick task creation copy that explains the unsent state', {
+    'src/app/features/board/QuickCreate.tsx': `
 function QuickCreate() {
   return <div><button>Add Task</button><button>Save Task</button><p>This saves the idea first. Next: open the card, add where to work and done when, then choose who should start it.</p></div>
 }
 `,
-      'src/app/features/board/KanbanColumn.tsx': `
+    'src/app/features/board/KanbanColumn.tsx': `
 function KanbanColumn() {
   return <p>Add a task below with the result you want.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags done-column empty copy that uses review wording for finished work', () => {
-    const cwd = fixture({
+  flagsCopy('flags done-column empty copy that uses review wording for finished work', {
+    files: {
       'src/app/features/board/KanbanColumn.tsx': `
 function KanbanColumn() {
   return <p>Finished work appears here for review</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'kanban-done-empty-copy',
         location: 'src/app/features/board/KanbanColumn.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts done-column empty copy that tells people to check finished work first', () => {
-    const cwd = fixture({
-      'src/app/features/board/KanbanColumn.tsx': `
+  acceptsCopy('accepts done-column empty copy that tells people to check finished work first', {
+    'src/app/features/board/KanbanColumn.tsx': `
 function KanbanColumn() {
   return <p>Finished work appears here to check before using</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags board column empty copy that only says work will appear later', () => {
-    const cwd = fixture({
+  flagsCopy('flags board column empty copy that only says work will appear later', {
+    files: {
       'src/app/features/board/KanbanColumn.tsx': `
 const COLUMN_EMPTY_STATE = {
   working: { title: 'Running work appears here', detail: 'Running work appears here once an agent starts the task.' },
@@ -14969,36 +12864,29 @@ function fallback() {
   return 'Tasks will appear here when they reach this board step.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'kanban-column-empty-copy',
-          location: 'src/app/features/board/KanbanColumn.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'kanban-column-empty-copy',
-          location: 'src/app/features/board/KanbanColumn.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'kanban-column-empty-copy',
-          location: 'src/app/features/board/KanbanColumn.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'kanban-column-empty-copy',
-          location: 'src/app/features/board/KanbanColumn.tsx:9',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'kanban-column-empty-copy',
+        location: 'src/app/features/board/KanbanColumn.tsx:3',
+      },
+      {
+        type: 'kanban-column-empty-copy',
+        location: 'src/app/features/board/KanbanColumn.tsx:4',
+      },
+      {
+        type: 'kanban-column-empty-copy',
+        location: 'src/app/features/board/KanbanColumn.tsx:5',
+      },
+      {
+        type: 'kanban-column-empty-copy',
+        location: 'src/app/features/board/KanbanColumn.tsx:9',
+      },
+    ],
   })
 
-  it('accepts board column empty copy that gives a visible next action', () => {
-    const cwd = fixture({
-      'src/app/features/board/KanbanColumn.tsx': `
+  acceptsCopy('accepts board column empty copy that gives a visible next action', {
+    'src/app/features/board/KanbanColumn.tsx': `
 const COLUMN_EMPTY_STATE = {
   working: { title: 'Start a waiting task to show live work', detail: 'Open a task in Waiting to start, choose an agent, then choose Preview and send.' },
   blocked: { title: 'Answer help requests from this column', detail: 'When a task needs details, open its card here, read what the agent needs, then choose Allow and continue.' },
@@ -15009,82 +12897,63 @@ function fallback() {
   return 'When a task reaches this board step, open its card to see what to do next.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags quick task examples that say check or review setup', () => {
-    const cwd = fixture({
+  flagsCopy('flags quick task examples that say check or review setup', {
+    files: {
       'src/app/features/board/QuickCreate.tsx': `
 const QUICK_TASK_EXAMPLES = [
   'Check setup and list the next safe step',
   'Review setup and list the next safe step',
 ]
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'quick-create-example-copy',
         location: 'src/app/features/board/QuickCreate.tsx:3',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'quick-create-example-copy',
         location: 'src/app/features/board/QuickCreate.tsx:4',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts quick task examples that say what to check', () => {
-    const cwd = fixture({
-      'src/app/features/board/QuickCreate.tsx': `
+  acceptsCopy('accepts quick task examples that say what to check', {
+    'src/app/features/board/QuickCreate.tsx': `
 const QUICK_TASK_EXAMPLES = [
   'Check what is ready and list the next safe step',
 ]
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags title-case task queue submit labels', () => {
-    const cwd = fixture({
+  flagsCopy('flags title-case task queue submit labels', {
+    files: {
       'src/app/features/agents/AgentGroupsPanel.tsx': `
 function AgentGroupsPanel() {
   return <button>{saving ? 'Creating…' : 'Create Task Queue'}</button>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'agent-task-queue-submit-label-copy',
         location: 'src/app/features/agents/AgentGroupsPanel.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts sentence-case task queue submit labels', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentGroupsPanel.tsx': `
+  acceptsCopy('accepts sentence-case task queue submit labels', {
+    'src/app/features/agents/AgentGroupsPanel.tsx': `
 function AgentGroupsPanel() {
   return <button>{saving ? 'Creating…' : 'Create task queue'}</button>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task queue overview copy that describes implementation behavior first', () => {
-    const cwd = fixture({
+  flagsCopy('flags task queue overview copy that describes implementation behavior first', {
+    files: {
       'src/app/features/agents/AgentGroupsPanel.tsx': `
 function AgentGroupsPanel() {
   return <p>Task queues are simple places agents check for tasks. Create a queue, add agents, then send tasks to it.</p>
@@ -15095,39 +12964,29 @@ function ProjectTree() {
   return <p>Projects hold tasks, agents, and task queues for the team.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-task-queue-overview-copy',
-          location: 'src/app/features/agents/AgentGroupsPanel.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-task-queue-overview-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-task-queue-overview-copy',
+        location: 'src/app/features/agents/AgentGroupsPanel.tsx:3',
+      },
+      {
+        type: 'agent-task-queue-overview-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
+      },
+    ],
   })
 
-  it('accepts task queue overview copy that explains where new tasks wait', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentGroupsPanel.tsx': `
+  acceptsCopy('accepts task queue overview copy that explains where new tasks wait', {
+    'src/app/features/agents/AgentGroupsPanel.tsx': `
 function AgentGroupsPanel() {
   return <p>Task queues are shared lists where new tasks wait for an available agent.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task queue empty states that start with no-results copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags task queue empty states that start with no-results copy', {
+    files: {
       'src/app/features/agents/AgentGroupsPanel.tsx': `
 function AgentGroupsPanel() {
   return (
@@ -15138,26 +12997,21 @@ function AgentGroupsPanel() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'agent-task-queue-empty-copy',
         location: 'src/app/features/agents/AgentGroupsPanel.tsx:5',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'agent-task-queue-empty-copy',
         location: 'src/app/features/agents/AgentGroupsPanel.tsx:6',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts task queue empty states that start with the next action', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentGroupsPanel.tsx': `
+  acceptsCopy('accepts task queue empty states that start with the next action', {
+    'src/app/features/agents/AgentGroupsPanel.tsx': `
 function AgentGroupsPanel() {
   return (
     <section>
@@ -15167,13 +13021,10 @@ function AgentGroupsPanel() {
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task queue errors that start with the failure before the next action', () => {
-    const cwd = fixture({
+  flagsCopy('flags task queue errors that start with the failure before the next action', {
+    files: {
       'src/app/features/agents/model/agentGroupErrorMessage.ts': `
 export function agentGroupErrorMessage() {
   return 'Task queue was not created. Ask an owner or admin to let you create and manage task queues in this project.'
@@ -15191,55 +13042,45 @@ export function missingGroupMessage() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-task-queue-error-copy',
-          location: 'src/app/features/agents/model/agentGroupErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-task-queue-error-copy',
-          location: 'src/app/features/agents/model/createAgentWorkLaneErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-task-queue-error-copy',
-          location: 'src/app/entities/navigation/agent-group/api/agentGroupApi.ts:4',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-task-queue-error-copy',
+        location: 'src/app/features/agents/model/agentGroupErrorMessage.ts:3',
+      },
+      {
+        type: 'agent-task-queue-error-copy',
+        location: 'src/app/features/agents/model/createAgentWorkLaneErrorMessage.ts:3',
+      },
+      {
+        type: 'agent-task-queue-error-copy',
+        location: 'src/app/entities/navigation/agent-group/api/agentGroupApi.ts:4',
+      },
+    ],
   })
 
-  it('accepts task queue errors that start with the next action', () => {
-    const cwd = fixture({
-      'src/app/features/agents/model/agentGroupErrorMessage.ts': `
+  acceptsCopy('accepts task queue errors that start with the next action', {
+    'src/app/features/agents/model/agentGroupErrorMessage.ts': `
 export function agentGroupErrorMessage() {
   return 'Ask an owner or admin to let you create and manage task queues in this project. Task queue was not created.'
 }
 `,
-      'src/app/features/agents/model/createAgentWorkLaneErrorMessage.ts': `
+    'src/app/features/agents/model/createAgentWorkLaneErrorMessage.ts': `
 export function createAgentWorkLaneErrorMessage() {
   return 'Check your connection, then try creating the task queue again. Forge could not connect while creating the task queue.'
 }
 `,
-      'src/app/entities/navigation/agent-group/api/agentGroupApi.ts': `
+    'src/app/entities/navigation/agent-group/api/agentGroupApi.ts': `
 export function missingGroupMessage() {
   throw new Error(
     'Check the task queue name and project, then create the queue again. Task queue was not created.'
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task queue recovery copy that only tells users to refresh project state', () => {
-    const cwd = fixture({
+  flagsCopy('flags task queue recovery copy that only tells users to refresh project state', {
+    files: {
       'src/app/features/agents/model/agentGroupErrorMessage.ts': `
 export function agentGroupErrorMessage() {
   return 'Refresh this page, then choose the project again. The waiting place was not created.'
@@ -15253,32 +13094,28 @@ export function createAgentWorkLaneErrorMessage() {
   return 'Refresh the project, then choose the existing waiting place. A starter waiting place may already exist.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-task-queue-error-copy',
-          location: 'src/app/features/agents/model/agentGroupErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-task-queue-error-copy',
-          location: 'src/app/features/agents/model/createAgentWorkLaneErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-task-queue-error-copy',
-          location: 'src/app/features/agents/model/agentGroupErrorMessage.ts:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-task-queue-error-copy',
+        location: 'src/app/features/agents/model/agentGroupErrorMessage.ts:3',
+      },
+      {
+        type: 'agent-task-queue-error-copy',
+        location: 'src/app/features/agents/model/createAgentWorkLaneErrorMessage.ts:3',
+      },
+      {
+        type: 'agent-task-queue-error-copy',
+        location: 'src/app/features/agents/model/agentGroupErrorMessage.ts:6',
+      },
+    ],
   })
 
-  it('flags saved instruction maintainer fallback copy that does not tell users where to reopen saved instructions', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  flagsCopy(
+    'flags saved instruction maintainer fallback copy that does not tell users where to reopen saved instructions',
+    {
+      files: {
+        'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   skills: {
     detail: {
@@ -15289,7 +13126,7 @@ export const en = {
   },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+        'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   skills: {
     detail: {
@@ -15300,43 +13137,38 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'skill-maintainer-fallback-copy',
           location: 'src/app/shared/i18n/locales/en.ts:5',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'skill-maintainer-fallback-copy',
           location: 'src/app/shared/i18n/locales/en.ts:6',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'skill-maintainer-fallback-copy',
           location: 'src/app/shared/i18n/locales/zh.ts:5',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'skill-maintainer-fallback-copy',
           location: 'src/app/shared/i18n/locales/zh.ts:6',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'skill-maintainer-fallback-copy',
           location: 'src/app/shared/i18n/locales/en.ts:7',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'skill-maintainer-fallback-copy',
           location: 'src/app/shared/i18n/locales/zh.ts:7',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('flags create-agent optional context labels that sound like missing setup', () => {
-    const cwd = fixture({
+  flagsCopy('flags create-agent optional context labels that sound like missing setup', {
+    files: {
       'src/app/features/agents/CreateAgentModal.tsx': `
 export function CreateAgentModal() {
   return (
@@ -15348,29 +13180,26 @@ export function CreateAgentModal() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'create-agent-optional-context-copy',
         location: 'src/app/features/agents/CreateAgentModal.tsx:5',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'create-agent-optional-context-copy',
         location: 'src/app/features/agents/CreateAgentModal.tsx:6',
-      }),
-      expect.objectContaining({
+      },
+      {
         type: 'create-agent-optional-context-copy',
         location: 'src/app/features/agents/CreateAgentModal.tsx:7',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts saved instruction maintainer fallback copy that tells users where to reopen saved instructions', () => {
-    const cwd = fixture({
+  acceptsCopy(
+    'accepts saved instruction maintainer fallback copy that tells users where to reopen saved instructions',
+    {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   skills: {
@@ -15389,13 +13218,11 @@ export const zh = {
   },
 }
 `,
-    })
+    }
+  )
 
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
-  })
-
-  it('flags saved instruction summary fallbacks that only say a summary is missing', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved instruction summary fallbacks that only say a summary is missing', {
+    files: {
       'src/app/features/skills/SkillCard.tsx': `
 export function SkillCard() {
   return 'No summary yet. Open details before using this saved instruction.'
@@ -15420,58 +13247,49 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'saved-instruction-summary-fallback-copy',
-          location: 'src/app/features/skills/SkillCard.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-summary-fallback-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-summary-fallback-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:5',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'saved-instruction-summary-fallback-copy',
+        location: 'src/app/features/skills/SkillCard.tsx:3',
+      },
+      {
+        type: 'saved-instruction-summary-fallback-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:6',
+      },
+      {
+        type: 'saved-instruction-summary-fallback-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:5',
+      },
+    ],
   })
 
-  it('flags saved instruction card fallbacks that say open details without naming saved instruction details', () => {
-    const cwd = fixture({
-      'src/app/features/skills/SkillCard.tsx': `
+  flagsCopy(
+    'flags saved instruction card fallbacks that say open details without naming saved instruction details',
+    {
+      files: {
+        'src/app/features/skills/SkillCard.tsx': `
 export function SkillCard() {
   return 'Open details to check the reusable instructions before using this saved instruction.'
   return 'Open saved instruction details to review the reusable instructions before using it.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'saved-instruction-summary-fallback-copy',
           location: 'src/app/features/skills/SkillCard.tsx:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-summary-fallback-copy',
           location: 'src/app/features/skills/SkillCard.tsx:4',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('flags saved instruction work-tool tooltips that do not say where to check setup', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved instruction work-tool tooltips that do not say where to check setup', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   skills: {
@@ -15492,41 +13310,34 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'saved-instruction-tool-tooltip-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-tool-tooltip-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-tool-tooltip-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-tool-tooltip-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'saved-instruction-tool-tooltip-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:5',
+      },
+      {
+        type: 'saved-instruction-tool-tooltip-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:6',
+      },
+      {
+        type: 'saved-instruction-tool-tooltip-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:5',
+      },
+      {
+        type: 'saved-instruction-tool-tooltip-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:6',
+      },
+    ],
   })
 
-  it('accepts saved instruction fallback copy that starts with the check action', () => {
-    const cwd = fixture({
-      'src/app/features/skills/SkillCard.tsx': `
+  acceptsCopy('accepts saved instruction fallback copy that starts with the check action', {
+    'src/app/features/skills/SkillCard.tsx': `
 export function SkillCard() {
   return 'Open saved instruction details to check the reusable instructions before using it.'
 }
 `,
-      'src/app/shared/i18n/locales/en.ts': `
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   skills: {
     detail: {
@@ -15538,7 +13349,7 @@ export const en = {
   },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   skills: {
     detail: {
@@ -15548,14 +13359,13 @@ export const zh = {
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved instruction detail helper copy that explains agent internals instead of next steps', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  flagsCopy(
+    'flags saved instruction detail helper copy that explains agent internals instead of next steps',
+    {
+      files: {
+        'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   skills: {
     detail: {
@@ -15569,7 +13379,7 @@ export const en = {
   },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+        'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   skills: {
     detail: {
@@ -15580,43 +13390,39 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'saved-instruction-detail-helper-copy',
           location: 'src/app/shared/i18n/locales/en.ts:6',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-detail-helper-copy',
           location: 'src/app/shared/i18n/locales/en.ts:8',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-detail-helper-copy',
           location: 'src/app/shared/i18n/locales/en.ts:10',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-detail-helper-copy',
           location: 'src/app/shared/i18n/locales/zh.ts:5',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-detail-helper-copy',
           location: 'src/app/shared/i18n/locales/zh.ts:6',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-detail-helper-copy',
           location: 'src/app/shared/i18n/locales/zh.ts:7',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('accepts saved instruction detail helper copy that names the use and review actions', () => {
-    const cwd = fixture({
+  acceptsCopy(
+    'accepts saved instruction detail helper copy that names the use and review actions',
+    {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   skills: {
@@ -15640,13 +13446,11 @@ export const zh = {
   },
 }
 `,
-    })
+    }
+  )
 
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
-  })
-
-  it('flags saved instruction empty-state examples that use review or release jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved instruction empty-state examples that use review or release jargon', {
+    files: {
       'src/app/features/skills/SkillsView.tsx': `
 export function getEmptyState() {
   return {
@@ -15655,23 +13459,18 @@ export function getEmptyState() {
   }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'saved-instruction-empty-copy',
-          location: 'src/app/features/skills/SkillsView.tsx:5',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'saved-instruction-empty-copy',
+        location: 'src/app/features/skills/SkillsView.tsx:5',
+      },
+    ],
   })
 
-  it('accepts saved instruction empty-state examples that describe ordinary work outcomes', () => {
-    const cwd = fixture({
+  acceptsCopy(
+    'accepts saved instruction empty-state examples that describe ordinary work outcomes',
+    {
       'src/app/features/skills/SkillsView.tsx': `
 export function getEmptyState() {
   return {
@@ -15681,14 +13480,14 @@ export function getEmptyState() {
   }
 }
 `,
-    })
+    }
+  )
 
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
-  })
-
-  it('flags saved instruction list and create-field copy that uses install or agent-instruction jargon', () => {
-    const cwd = fixture({
-      'src/app/features/skills/SkillsView.tsx': `
+  flagsCopy(
+    'flags saved instruction list and create-field copy that uses install or agent-instruction jargon',
+    {
+      files: {
+        'src/app/features/skills/SkillsView.tsx': `
 const SKILL_FILTER_LABELS = {
   installed: 'Installed',
   available: 'Available',
@@ -15704,18 +13503,18 @@ export function SkillsView() {
   </>
 }
 `,
-      'src/app/features/skills/SkillCard.tsx': `
+        'src/app/features/skills/SkillCard.tsx': `
 export function SkillCard() {
   return 'Needs setup before use'
 }
 `,
-      'src/app/shared/i18n/locales/en.ts': `
+        'src/app/shared/i18n/locales/en.ts': `
 export const en = { skills: { detail: { statusNeedsInstall: 'Needs setup before use' } } }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+        'src/app/shared/i18n/locales/zh.ts': `
 export const zh = { skills: { detail: { statusNeedsInstall: '需要先完成设置' } } }
 `,
-      'src/app/features/skills/CreateSkillModal.tsx': `
+        'src/app/features/skills/CreateSkillModal.tsx': `
 const SKILL_REVIEW_POINTS = [
   { label: 'Agent ready', value: 'Write steps an agent can follow without extra context.' },
 ]
@@ -15727,79 +13526,75 @@ export function CreateSkillModal() {
   </>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'saved-instruction-list-status-copy',
           location: 'src/app/features/skills/SkillsView.tsx:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-list-status-copy',
           location: 'src/app/features/skills/SkillsView.tsx:4',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-list-status-copy',
           location: 'src/app/features/skills/SkillsView.tsx:8',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-list-status-copy',
           location: 'src/app/features/skills/SkillsView.tsx:9',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-list-status-copy',
           location: 'src/app/features/skills/SkillsView.tsx:10',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-list-status-copy',
           location: 'src/app/features/skills/SkillsView.tsx:11',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-list-status-copy',
           location: 'src/app/features/skills/SkillsView.tsx:12',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-list-status-copy',
           location: 'src/app/features/skills/SkillsView.tsx:13',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-list-status-copy',
           location: 'src/app/features/skills/SkillCard.tsx:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-list-status-copy',
           location: 'src/app/shared/i18n/locales/en.ts:2',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-list-status-copy',
           location: 'src/app/shared/i18n/locales/zh.ts:2',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-create-field-copy',
           location: 'src/app/features/skills/CreateSkillModal.tsx:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-create-field-copy',
           location: 'src/app/features/skills/CreateSkillModal.tsx:7',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-create-field-copy',
           location: 'src/app/features/skills/CreateSkillModal.tsx:8',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'saved-instruction-create-field-copy',
           location: 'src/app/features/skills/CreateSkillModal.tsx:9',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('accepts saved instruction list and create-field copy that uses beginner action wording', () => {
-    const cwd = fixture({
+  acceptsCopy(
+    'accepts saved instruction list and create-field copy that uses beginner action wording',
+    {
       'src/app/features/skills/SkillsView.tsx': `
 const SKILL_FILTER_LABELS = {
   installed: 'Ready to use',
@@ -15838,13 +13633,11 @@ export function CreateSkillModal() {
   </>
 }
 `,
-    })
+    }
+  )
 
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
-  })
-
-  it('flags saved instruction review points that use secrets or one-time path jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved instruction review points that use secrets or one-time path jargon', {
+    files: {
       'src/app/features/detail/SkillDraftModal.tsx': `
 const SKILL_REVIEW_POINTS = [
   { label: 'No secrets', value: 'Remove secret keys, customer data, one-time paths, and private notes.' },
@@ -15855,44 +13648,34 @@ const SKILL_REVIEW_POINTS = [
   { label: 'Safe to share', value: 'Leave out secret keys, private notes, and one-time project details.' },
 ]
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'saved-instruction-private-detail-copy',
-          location: 'src/app/features/detail/SkillDraftModal.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'saved-instruction-private-detail-copy',
-          location: 'src/app/features/skills/CreateSkillModal.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'saved-instruction-private-detail-copy',
+        location: 'src/app/features/detail/SkillDraftModal.tsx:3',
+      },
+      {
+        type: 'saved-instruction-private-detail-copy',
+        location: 'src/app/features/skills/CreateSkillModal.tsx:3',
+      },
+    ],
   })
 
-  it('accepts saved instruction review points that name private details plainly', () => {
-    const cwd = fixture({
-      'src/app/features/detail/SkillDraftModal.tsx': `
+  acceptsCopy('accepts saved instruction review points that name private details plainly', {
+    'src/app/features/detail/SkillDraftModal.tsx': `
 const SKILL_REVIEW_POINTS = [
   { label: 'Keep private details out', value: 'Remove passwords, access keys, customer data, temporary file locations, and private notes.' },
 ]
 `,
-      'src/app/features/skills/CreateSkillModal.tsx': `
+    'src/app/features/skills/CreateSkillModal.tsx': `
 const SKILL_REVIEW_POINTS = [
   { label: 'Keep private details out', value: 'Leave out passwords, access keys, private notes, and temporary project details.' },
 ]
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags governance audit fallbacks that leave beginners without a field to check', () => {
-    const cwd = fixture({
+  flagsCopy('flags governance audit fallbacks that leave beginners without a field to check', {
+    files: {
       'src/app/features/governance/AuditLogView.tsx': `
 function auditEventLabel(eventType) {
   return readableCodeLabel(eventType, { fallback: 'Change not listed' })
@@ -15910,36 +13693,29 @@ function tamperStatusLabel() {
   return { label: 'Not checked' }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'governance-audit-fallback-copy',
-          location: 'src/app/features/governance/AuditLogView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-fallback-copy',
-          location: 'src/app/features/governance/AuditLogView.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-fallback-copy',
-          location: 'src/app/features/governance/AuditLogView.tsx:11',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-fallback-copy',
-          location: 'src/app/features/governance/AuditLogView.tsx:15',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'governance-audit-fallback-copy',
+        location: 'src/app/features/governance/AuditLogView.tsx:3',
+      },
+      {
+        type: 'governance-audit-fallback-copy',
+        location: 'src/app/features/governance/AuditLogView.tsx:7',
+      },
+      {
+        type: 'governance-audit-fallback-copy',
+        location: 'src/app/features/governance/AuditLogView.tsx:11',
+      },
+      {
+        type: 'governance-audit-fallback-copy',
+        location: 'src/app/features/governance/AuditLogView.tsx:15',
+      },
+    ],
   })
 
-  it('accepts governance audit fallbacks that tell beginners which field to check', () => {
-    const cwd = fixture({
-      'src/app/features/governance/AuditLogView.tsx': `
+  acceptsCopy('accepts governance audit fallbacks that tell beginners which field to check', {
+    'src/app/features/governance/AuditLogView.tsx': `
 function auditEventLabel(eventType) {
   return readableCodeLabel(eventType, { fallback: 'Check change' })
 }
@@ -15952,13 +13728,10 @@ function resourceTypeLabel(value) {
   return readableCodeLabel(value, { fallback: 'Check record type' })
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags governance audit errors that start with the failure instead of the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags governance audit errors that start with the failure instead of the next step', {
+    files: {
       'src/app/features/governance/governanceAuditErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   exportAudit: 'The audit export did not finish. Keep secrets hidden, refresh the audit view, then try the export again.',
@@ -15980,48 +13753,41 @@ function permission() {
   return 'You do not have permission to view or export audit history. Ask an owner or admin to update your team space access.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'governance-audit-error-copy',
-          location: 'src/app/features/governance/governanceAuditErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-error-copy',
-          location: 'src/app/features/governance/governanceAuditErrorMessages.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-error-copy',
-          location: 'src/app/features/governance/governanceAuditErrorMessages.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-error-copy',
-          location: 'src/app/features/governance/governanceAuditErrorMessages.ts:10',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-error-copy',
-          location: 'src/app/features/governance/governanceAuditErrorMessages.ts:13',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-error-copy',
-          location: 'src/app/features/governance/governanceAuditErrorMessages.ts:16',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-error-copy',
-          location: 'src/app/features/governance/governanceAuditErrorMessages.ts:19',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'governance-audit-error-copy',
+        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:3',
+      },
+      {
+        type: 'governance-audit-error-copy',
+        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:4',
+      },
+      {
+        type: 'governance-audit-error-copy',
+        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:7',
+      },
+      {
+        type: 'governance-audit-error-copy',
+        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:10',
+      },
+      {
+        type: 'governance-audit-error-copy',
+        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:13',
+      },
+      {
+        type: 'governance-audit-error-copy',
+        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:16',
+      },
+      {
+        type: 'governance-audit-error-copy',
+        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:19',
+      },
+    ],
   })
 
-  it('accepts governance audit errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/governance/governanceAuditErrorMessages.ts': `
+  acceptsCopy('accepts governance audit errors that start with the next step', {
+    'src/app/features/governance/governanceAuditErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   exportAudit: 'Keep secrets hidden, choose Refresh change history, then export again.',
   loadAudit: 'Choose Refresh change history, then show changes again.',
@@ -16042,13 +13808,10 @@ function permission() {
   return 'Ask an owner or admin to update your team space access, then retry this change-history action. You do not have permission to view or export change history.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags governance recovery copy that uses refresh page or view shorthand', () => {
-    const cwd = fixture({
+  flagsCopy('flags governance recovery copy that uses refresh page or view shorthand', {
+    files: {
       'src/app/features/governance/AuditLogView.tsx': `
 function emptyState() {
   return 'Save a useful instruction, then refresh this view.'
@@ -16064,35 +13827,29 @@ function load() {
   return 'Refresh change history, then apply the filters again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'governance-audit-recovery-copy',
-          location: 'src/app/features/governance/AuditLogView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-recovery-copy',
-          location: 'src/app/features/governance/AuditLogView.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-recovery-copy',
-          location: 'src/app/features/governance/governanceAuditErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-recovery-copy',
-          location: 'src/app/features/governance/governanceAuditErrorMessages.ts:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'governance-audit-recovery-copy',
+        location: 'src/app/features/governance/AuditLogView.tsx:3',
+      },
+      {
+        type: 'governance-audit-recovery-copy',
+        location: 'src/app/features/governance/AuditLogView.tsx:6',
+      },
+      {
+        type: 'governance-audit-recovery-copy',
+        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:3',
+      },
+      {
+        type: 'governance-audit-recovery-copy',
+        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:6',
+      },
+    ],
   })
 
-  it('flags governance history copy that exposes audit and event jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags governance history copy that exposes audit and event jargon', {
+    files: {
       'src/app/features/governance/AuditLogView.tsx': `
 function AuditLogView() {
   return <section aria-label="Common audit views">
@@ -16122,72 +13879,65 @@ function message() {
   return 'Your sign-in expired. Sign in again, then retry this audit action.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'governance-audit-jargon-copy',
-          location: 'src/app/features/governance/AuditLogView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-jargon-copy',
-          location: 'src/app/features/governance/AuditLogView.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-jargon-copy',
-          location: 'src/app/features/governance/AuditLogView.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-jargon-copy',
-          location: 'src/app/features/governance/AuditLogView.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-jargon-copy',
-          location: 'src/app/features/governance/AuditLogView.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-jargon-copy',
-          location: 'src/app/features/governance/AuditLogView.tsx:8',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-jargon-copy',
-          location: 'src/app/features/governance/AuditLogView.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-jargon-copy',
-          sample: '<button>Apply filters</button>',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-jargon-copy',
-          location: 'src/app/features/governance/governanceAuditErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-jargon-copy',
-          sample: '<Metric label="Hidden review-note rows" />',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-jargon-copy',
-          sample: '<p>Saved instruction approved for reuse</p>',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-jargon-copy',
-          sample: '<span>Review notes hidden</span>',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-jargon-copy',
-          sample: '<button>Show review notes</button>',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'governance-audit-jargon-copy',
+        location: 'src/app/features/governance/AuditLogView.tsx:3',
+      },
+      {
+        type: 'governance-audit-jargon-copy',
+        location: 'src/app/features/governance/AuditLogView.tsx:4',
+      },
+      {
+        type: 'governance-audit-jargon-copy',
+        location: 'src/app/features/governance/AuditLogView.tsx:5',
+      },
+      {
+        type: 'governance-audit-jargon-copy',
+        location: 'src/app/features/governance/AuditLogView.tsx:6',
+      },
+      {
+        type: 'governance-audit-jargon-copy',
+        location: 'src/app/features/governance/AuditLogView.tsx:7',
+      },
+      {
+        type: 'governance-audit-jargon-copy',
+        location: 'src/app/features/governance/AuditLogView.tsx:8',
+      },
+      {
+        type: 'governance-audit-jargon-copy',
+        location: 'src/app/features/governance/AuditLogView.tsx:9',
+      },
+      {
+        type: 'governance-audit-jargon-copy',
+        sample: '<button>Apply filters</button>',
+      },
+      {
+        type: 'governance-audit-jargon-copy',
+        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:3',
+      },
+      {
+        type: 'governance-audit-jargon-copy',
+        sample: '<Metric label="Hidden review-note rows" />',
+      },
+      {
+        type: 'governance-audit-jargon-copy',
+        sample: '<p>Saved instruction approved for reuse</p>',
+      },
+      {
+        type: 'governance-audit-jargon-copy',
+        sample: '<span>Review notes hidden</span>',
+      },
+      {
+        type: 'governance-audit-jargon-copy',
+        sample: '<button>Show review notes</button>',
+      },
+    ],
   })
 
-  it('accepts governance history copy that uses change-history wording', () => {
-    const cwd = fixture({
-      'src/app/features/governance/AuditLogView.tsx': `
+  acceptsCopy('accepts governance history copy that uses change-history wording', {
+    'src/app/features/governance/AuditLogView.tsx': `
 function AuditLogView() {
   return <section aria-label="Common change views">
     <p>Pick a common change view, then narrow it.</p>
@@ -16206,52 +13956,39 @@ function AuditLogView() {
   </section>
 }
 `,
-      'src/app/features/governance/governanceAuditErrorMessages.ts': `
+    'src/app/features/governance/governanceAuditErrorMessages.ts': `
 function message() {
   return 'Your sign-in expired. Sign in again, then retry this change-history action.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags governance history copy that shows bare person references', () => {
-    const cwd = fixture({
+  flagsCopy('flags governance history copy that shows bare person references', {
+    files: {
       'src/app/features/governance/AuditLogView.tsx': `
 function AuditRow({ entry }) {
   return <span>{entry.actorUserId ? shortId(entry.actorUserId) : 'System'}</span>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'governance-audit-actor-copy',
-          location: 'src/app/features/governance/AuditLogView.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'governance-audit-actor-copy',
+        location: 'src/app/features/governance/AuditLogView.tsx:3',
+      },
+    ],
   })
 
-  it('accepts governance history copy that explains person references', () => {
-    const cwd = fixture({
-      'src/app/features/governance/AuditLogView.tsx': `
+  acceptsCopy('accepts governance history copy that explains person references', {
+    'src/app/features/governance/AuditLogView.tsx': `
 function auditActorLabel(actorUserId) {
   return actorUserId ? \`Team member \${shortId(actorUserId)}\` : 'System'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags governance history references that use item, area, person, or exact-code copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags governance history references that use item, area, person, or exact-code copy', {
+    files: {
       'src/app/features/governance/AuditLogView.tsx': `
 function AuditRow({ entry }) {
   return <>
@@ -16270,57 +14007,51 @@ function auditActorLabel(actorUserId) {
   return actorUserId ? \`Person code \${shortId(actorUserId)}\` : 'System'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'governance-audit-reference-copy',
-          sample: '<Metric label="Hidden item codes" />',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-reference-copy',
-          sample: '<SubjectLine label="Visible item code" />',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-reference-copy',
-          sample: '<SubjectLine label="Hidden item code" />',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-reference-copy',
-          sample:
-            "<span>{entry.scopeId ? `Area code ${shortId(entry.scopeId)}` : 'Area code hidden'}</span>",
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-reference-copy',
-          sample: '<p>Paste an exact change area only when needed</p>',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-reference-copy',
-          sample:
-            '<input placeholder="Paste the exact team space, work area, team, or project code from Settings" />',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-reference-copy',
-          sample: '<input placeholder="Paste the exact person code only when needed" />',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-reference-copy',
-          sample: 'if (actorUserId) return `Person reference ${shortId(actorUserId)}`',
-        }),
-        expect.objectContaining({
-          type: 'governance-audit-reference-copy',
-          sample: "return actorUserId ? `Person code ${shortId(actorUserId)}` : 'System'",
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'governance-audit-reference-copy',
+        sample: '<Metric label="Hidden item codes" />',
+      },
+      {
+        type: 'governance-audit-reference-copy',
+        sample: '<SubjectLine label="Visible item code" />',
+      },
+      {
+        type: 'governance-audit-reference-copy',
+        sample: '<SubjectLine label="Hidden item code" />',
+      },
+      {
+        type: 'governance-audit-reference-copy',
+        sample:
+          "<span>{entry.scopeId ? `Area code ${shortId(entry.scopeId)}` : 'Area code hidden'}</span>",
+      },
+      {
+        type: 'governance-audit-reference-copy',
+        sample: '<p>Paste an exact change area only when needed</p>',
+      },
+      {
+        type: 'governance-audit-reference-copy',
+        sample:
+          '<input placeholder="Paste the exact team space, work area, team, or project code from Settings" />',
+      },
+      {
+        type: 'governance-audit-reference-copy',
+        sample: '<input placeholder="Paste the exact person code only when needed" />',
+      },
+      {
+        type: 'governance-audit-reference-copy',
+        sample: 'if (actorUserId) return `Person reference ${shortId(actorUserId)}`',
+      },
+      {
+        type: 'governance-audit-reference-copy',
+        sample: "return actorUserId ? `Person code ${shortId(actorUserId)}` : 'System'",
+      },
+    ],
   })
 
-  it('flags recovery copy that repeats the same refresh step', () => {
-    const cwd = fixture({
+  flagsCopy('flags recovery copy that repeats the same refresh step', {
+    files: {
       'src/app/features/board/boardErrorMessages.ts': `
 function serviceRecoveryMessage(action) {
   return 'The task board could not load. Refresh the board, then try again. Forge could not load the board right now. Refresh the board, then try again. If it still fails, ask an owner or admin to check task board setup.'
@@ -16344,59 +14075,49 @@ function serviceRecoveryMessage() {
   return 'Forge could not load workspace navigation right now. Refresh the sidebar, then try again. If it still fails, ask an owner or admin to check workspace navigation.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'duplicate-recovery-copy',
-          location: 'src/app/features/board/boardErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'duplicate-recovery-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'duplicate-recovery-copy',
-          location: 'src/app/features/context/approvalQueueErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'duplicate-recovery-copy',
-          location: 'src/app/entities/navigation/model/navigation.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'duplicate-recovery-copy',
-          location: 'src/app/entities/navigation/model/navigation.store.ts:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'duplicate-recovery-copy',
+        location: 'src/app/features/board/boardErrorMessages.ts:3',
+      },
+      {
+        type: 'duplicate-recovery-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:3',
+      },
+      {
+        type: 'duplicate-recovery-copy',
+        location: 'src/app/features/context/approvalQueueErrorMessages.ts:3',
+      },
+      {
+        type: 'duplicate-recovery-copy',
+        location: 'src/app/entities/navigation/model/navigation.store.ts:3',
+      },
+      {
+        type: 'duplicate-recovery-copy',
+        location: 'src/app/entities/navigation/model/navigation.store.ts:6',
+      },
+    ],
   })
 
-  it('flags recovery copy that tells owners to check setup instead of a concrete area', () => {
-    const cwd = fixture({
+  flagsCopy('flags recovery copy that tells owners to check setup instead of a concrete area', {
+    files: {
       'src/app/features/chat/useChatStream.ts': `
 function chatStreamEventErrorMessage() {
   return 'Resend the message. If it still fails, ask an owner or admin to check chat setup.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'vague-setup-recovery-copy',
         location: 'src/app/features/chat/useChatStream.ts:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags navigation permission errors that start with the failure', () => {
-    const cwd = fixture({
+  flagsCopy('flags navigation permission errors that start with the failure', {
+    files: {
       'src/app/entities/navigation/model/navigation.store.ts': `
 function navigationActionErrorMessage(actionPhrase) {
   return \`You do not have permission to \${actionPhrase}. Ask an owner or admin to update your team space access.\`
@@ -16408,43 +14129,33 @@ function busyNavigationRetryMessage(actionPhrase) {
   return \`The left menu is busy. Wait a moment, then try to \${actionPhrase} again.\`
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'navigation-error-copy',
-          location: 'src/app/entities/navigation/model/navigation.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'navigation-error-copy',
-          location: 'src/app/entities/navigation/model/navigation.store.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'navigation-error-copy',
-          location: 'src/app/entities/navigation/model/navigation.store.ts:9',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'navigation-error-copy',
+        location: 'src/app/entities/navigation/model/navigation.store.ts:3',
+      },
+      {
+        type: 'navigation-error-copy',
+        location: 'src/app/entities/navigation/model/navigation.store.ts:6',
+      },
+      {
+        type: 'navigation-error-copy',
+        location: 'src/app/entities/navigation/model/navigation.store.ts:9',
+      },
+    ],
   })
 
-  it('accepts navigation permission errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/entities/navigation/model/navigation.store.ts': `
+  acceptsCopy('accepts navigation permission errors that start with the next step', {
+    'src/app/entities/navigation/model/navigation.store.ts': `
 function navigationActionErrorMessage(actionPhrase) {
   return \`Ask an owner or admin to update your team space access, then open the left menu and \${actionPhrase}. You do not have permission to \${actionPhrase}.\`
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task detail load copy that starts with the failure instead of the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags task detail load copy that starts with the failure instead of the next step', {
+    files: {
       'src/app/features/detail/taskDetailErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   loadAgents: 'Available agents could not load. Refresh this task before assigning it.',
@@ -16468,56 +14179,49 @@ function busyMessage() {
   return 'Task actions are busy. Wait a moment, then try again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-detail-load-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-load-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-load-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-load-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-load-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:9',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-load-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:12',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-load-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-load-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:18',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-load-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:21',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-detail-load-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:3',
+      },
+      {
+        type: 'task-detail-load-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:4',
+      },
+      {
+        type: 'task-detail-load-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:5',
+      },
+      {
+        type: 'task-detail-load-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:6',
+      },
+      {
+        type: 'task-detail-load-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:9',
+      },
+      {
+        type: 'task-detail-load-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:12',
+      },
+      {
+        type: 'task-detail-load-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:15',
+      },
+      {
+        type: 'task-detail-load-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:18',
+      },
+      {
+        type: 'task-detail-load-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:21',
+      },
+    ],
   })
 
-  it('accepts task detail load copy that starts with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/detail/taskDetailErrorMessages.ts': `
+  acceptsCopy('accepts task detail load copy that starts with the next step', {
+    'src/app/features/detail/taskDetailErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   loadAgents: 'Open this task again from the Tasks page before choosing an agent.',
   loadContext: 'Open this task again from the Tasks page to load saved notes and work history.',
@@ -16540,13 +14244,10 @@ function busyMessage() {
   return 'Wait a moment, then try again. Task actions are busy.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task detail action copy that starts with the failure instead of the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags task detail action copy that starts with the failure instead of the next step', {
+    files: {
       'src/app/features/detail/taskDetailErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   approveTask: 'The task was not approved. Check that the task is still waiting for approval, then try again.',
@@ -16565,52 +14266,45 @@ function busyTaskActionMessage() {
   return 'Wait a moment before choosing the action again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-detail-action-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-action-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-action-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-action-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-action-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-action-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:10',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-action-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:13',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-action-copy',
-          location: 'src/app/features/detail/taskDetailErrorMessages.ts:16',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-detail-action-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:3',
+      },
+      {
+        type: 'task-detail-action-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:4',
+      },
+      {
+        type: 'task-detail-action-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:5',
+      },
+      {
+        type: 'task-detail-action-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:6',
+      },
+      {
+        type: 'task-detail-action-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:7',
+      },
+      {
+        type: 'task-detail-action-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:10',
+      },
+      {
+        type: 'task-detail-action-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:13',
+      },
+      {
+        type: 'task-detail-action-copy',
+        location: 'src/app/features/detail/taskDetailErrorMessages.ts:16',
+      },
+    ],
   })
 
-  it('accepts task detail action copy that starts with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/detail/taskDetailErrorMessages.ts': `
+  acceptsCopy('accepts task detail action copy that starts with the next step', {
+    'src/app/features/detail/taskDetailErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   approveTask: 'Check that the task is still waiting for approval, then choose Approve again. The task was not approved.',
   blockTask: 'Open this task again from the Tasks page, then choose Needs help again. The task was not marked as needing help.',
@@ -16619,13 +14313,10 @@ const ACTION_FALLBACKS = {
   retryTask: 'Open this task again from the Tasks page, then choose Retry task again. The task was not retried.',
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task handoff agent capability copy that exposes raw capability labels', () => {
-    const cwd = fixture({
+  flagsCopy('flags task handoff agent capability copy that exposes raw capability labels', {
+    files: {
       'src/app/pages/task-detail/index.tsx': `
 function AgentChoice({ participant }) {
   return <span>{participant.capabilities.join(', ')}</span>
@@ -16636,39 +14327,29 @@ function ParticipantChip({ participant }) {
   return <span>{participant.capabilities.join(', ')}</span>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-agent-capability-copy',
-          location: 'src/app/pages/task-detail/index.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-agent-capability-copy',
-          location: 'src/app/features/board/AssignmentReadinessPanel.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-agent-capability-copy',
+        location: 'src/app/pages/task-detail/index.tsx:3',
+      },
+      {
+        type: 'task-agent-capability-copy',
+        location: 'src/app/features/board/AssignmentReadinessPanel.tsx:3',
+      },
+    ],
   })
 
-  it('accepts task handoff agent capability copy that explains the action', () => {
-    const cwd = fixture({
-      'src/app/pages/task-detail/index.tsx': `
+  acceptsCopy('accepts task handoff agent capability copy that explains the action', {
+    'src/app/pages/task-detail/index.tsx': `
 function AgentChoice() {
   return <span>Can build the task and check the result</span>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags board load copy that starts with the failure instead of the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags board load copy that starts with the failure instead of the next step', {
+    files: {
       'src/app/features/board/boardErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   loadReadiness: 'Agent status could not load. Refresh the board before sending work.',
@@ -16685,44 +14366,37 @@ function networkRecoveryMessage() {
   return 'Forge could not connect while loading the board. Check your connection, then refresh the page.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'board-load-copy',
-          location: 'src/app/features/board/boardErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'board-load-copy',
-          location: 'src/app/features/board/boardErrorMessages.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'board-load-copy',
-          location: 'src/app/features/board/boardErrorMessages.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'board-load-copy',
-          location: 'src/app/features/board/boardErrorMessages.ts:8',
-        }),
-        expect.objectContaining({
-          type: 'board-load-copy',
-          location: 'src/app/features/board/boardErrorMessages.ts:11',
-        }),
-        expect.objectContaining({
-          type: 'board-load-copy',
-          location: 'src/app/features/board/boardErrorMessages.ts:14',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'board-load-copy',
+        location: 'src/app/features/board/boardErrorMessages.ts:3',
+      },
+      {
+        type: 'board-load-copy',
+        location: 'src/app/features/board/boardErrorMessages.ts:4',
+      },
+      {
+        type: 'board-load-copy',
+        location: 'src/app/features/board/boardErrorMessages.ts:5',
+      },
+      {
+        type: 'board-load-copy',
+        location: 'src/app/features/board/boardErrorMessages.ts:8',
+      },
+      {
+        type: 'board-load-copy',
+        location: 'src/app/features/board/boardErrorMessages.ts:11',
+      },
+      {
+        type: 'board-load-copy',
+        location: 'src/app/features/board/boardErrorMessages.ts:14',
+      },
+    ],
   })
 
-  it('accepts board load copy that starts with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/board/boardErrorMessages.ts': `
+  acceptsCopy('accepts board load copy that starts with the next step', {
+    'src/app/features/board/boardErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   loadReadiness: 'Choose Check agent status before sending work.',
   loadTasks: 'Choose Refresh tasks to load tasks.',
@@ -16738,13 +14412,10 @@ function networkRecoveryMessage() {
   return 'If it still does not load, check your connection, then choose Refresh tasks.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags board action copy that starts with the failure instead of the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags board action copy that starts with the failure instead of the next step', {
+    files: {
       'src/app/features/board/boardErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   createTask: 'The task was not created. Check the project, task queue, and result, then try again.',
@@ -16758,40 +14429,33 @@ function QuickCreate() {
   return 'The task was not saved. Check the board message, then try again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'board-action-error-copy',
-          location: 'src/app/features/board/boardErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'board-action-error-copy',
-          location: 'src/app/features/board/boardErrorMessages.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'board-action-error-copy',
-          location: 'src/app/features/board/boardErrorMessages.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'board-action-error-copy',
-          location: 'src/app/features/board/boardErrorMessages.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'board-action-error-copy',
-          location: 'src/app/features/board/QuickCreate.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'board-action-error-copy',
+        location: 'src/app/features/board/boardErrorMessages.ts:3',
+      },
+      {
+        type: 'board-action-error-copy',
+        location: 'src/app/features/board/boardErrorMessages.ts:4',
+      },
+      {
+        type: 'board-action-error-copy',
+        location: 'src/app/features/board/boardErrorMessages.ts:5',
+      },
+      {
+        type: 'board-action-error-copy',
+        location: 'src/app/features/board/boardErrorMessages.ts:6',
+      },
+      {
+        type: 'board-action-error-copy',
+        location: 'src/app/features/board/QuickCreate.tsx:3',
+      },
+    ],
   })
 
-  it('accepts board action copy that starts with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/board/boardErrorMessages.ts': `
+  acceptsCopy('accepts board action copy that starts with the next step', {
+    'src/app/features/board/boardErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   createTask: 'Check the project, task queue, and result, then create the task again. The task was not created.',
   moveTask: 'Refresh the board, then move the task again. The task was moved back because the board change was not saved.',
@@ -16799,18 +14463,15 @@ const ACTION_FALLBACKS = {
   selectProject: 'Choose the project again, then create the task. The project was not selected.',
 }
 `,
-      'src/app/features/board/QuickCreate.tsx': `
+    'src/app/features/board/QuickCreate.tsx': `
 function QuickCreate() {
   return 'Check the board message, then save the task again. The task was not saved.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags board no-agent preview copy that does not point users to agent setup', () => {
-    const cwd = fixture({
+  flagsCopy('flags board no-agent preview copy that does not point users to agent setup', {
+    files: {
       'src/app/features/board/boardErrorMessages.ts': `
 function noAgentPreview() {
   return 'No agent is available for saved item preview. Start an agent or wait for one to finish, then try again.'
@@ -16827,41 +14488,34 @@ function ParticipantChip() {
   return 'No recent activity'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'board-agent-setup-copy',
-          location: 'src/app/features/board/boardErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'board-agent-setup-copy',
-          location: 'src/app/features/board/AssignmentReadinessPanel.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'board-agent-setup-copy',
-          location: 'src/app/features/board/AssignmentReadinessPanel.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'board-agent-setup-copy',
-          location: 'src/app/features/board/AssignmentReadinessPanel.tsx:9',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'board-agent-setup-copy',
+        location: 'src/app/features/board/boardErrorMessages.ts:3',
+      },
+      {
+        type: 'board-agent-setup-copy',
+        location: 'src/app/features/board/AssignmentReadinessPanel.tsx:3',
+      },
+      {
+        type: 'board-agent-setup-copy',
+        location: 'src/app/features/board/AssignmentReadinessPanel.tsx:6',
+      },
+      {
+        type: 'board-agent-setup-copy',
+        location: 'src/app/features/board/AssignmentReadinessPanel.tsx:9',
+      },
+    ],
   })
 
-  it('accepts board no-agent preview copy that points users to agent setup', () => {
-    const cwd = fixture({
-      'src/app/features/board/boardErrorMessages.ts': `
+  acceptsCopy('accepts board no-agent preview copy that points users to agent setup', {
+    'src/app/features/board/boardErrorMessages.ts': `
 function noAgentPreview() {
   return 'No agent can prepare the context item preview right now. Open Agents to start or connect an agent, then open the Tasks page and check context items again.'
 }
 `,
-      'src/app/features/board/AssignmentReadinessPanel.tsx': `
+    'src/app/features/board/AssignmentReadinessPanel.tsx': `
 function AssignmentReadinessPanel() {
   return 'Open Agents to start or connect an agent, or wait for one to finish.'
 }
@@ -16872,47 +14526,34 @@ function ParticipantChip() {
   return 'Open Agents to reconnect'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags board clear-state copy that does not tell users what to do next', () => {
-    const cwd = fixture({
+  flagsCopy('flags board clear-state copy that does not tell users what to do next', {
+    files: {
       'src/app/features/board/AssignmentReadinessPanel.tsx': `
 function summarizeHandoff() {
   return 'Task queue is clear.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'board-clear-copy',
-          location: 'src/app/features/board/AssignmentReadinessPanel.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'board-clear-copy',
+        location: 'src/app/features/board/AssignmentReadinessPanel.tsx:3',
+      },
+    ],
   })
 
-  it('accepts board clear-state copy that tells users to create a task', () => {
-    const cwd = fixture({
-      'src/app/features/board/AssignmentReadinessPanel.tsx': `
+  acceptsCopy('accepts board clear-state copy that tells users to create a task', {
+    'src/app/features/board/AssignmentReadinessPanel.tsx': `
 function summarizeHandoff() {
   return 'Create a task when you have work to send.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags authentication errors that start with the failure instead of recovery', () => {
-    const cwd = fixture({
+  flagsCopy('flags authentication errors that start with the failure instead of recovery', {
+    files: {
       'src/app/features/auth/AuthPage.ts': `
 function authLoginErrorMessage() {
   return 'We could not sign you in right now. Try again in a minute. If it still fails, ask an owner or admin to check sign-in setup.'
@@ -16933,44 +14574,37 @@ function authRecoveryErrorMessage(action) {
   return 'Verification email could not be sent. Check that this is the email you used to create the account, then try again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'auth-error-copy',
-          location: 'src/app/features/auth/AuthPage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'auth-error-copy',
-          location: 'src/app/features/auth/AuthPage.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'auth-error-copy',
-          location: 'src/app/features/auth/AuthPage.ts:9',
-        }),
-        expect.objectContaining({
-          type: 'auth-error-copy',
-          location: 'src/app/features/auth/AuthPage.ts:13',
-        }),
-        expect.objectContaining({
-          type: 'auth-error-copy',
-          location: 'src/app/features/auth/AuthPage.ts:16',
-        }),
-        expect.objectContaining({
-          type: 'auth-error-copy',
-          location: 'src/app/features/auth/AuthPage.ts:18',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'auth-error-copy',
+        location: 'src/app/features/auth/AuthPage.ts:3',
+      },
+      {
+        type: 'auth-error-copy',
+        location: 'src/app/features/auth/AuthPage.ts:6',
+      },
+      {
+        type: 'auth-error-copy',
+        location: 'src/app/features/auth/AuthPage.ts:9',
+      },
+      {
+        type: 'auth-error-copy',
+        location: 'src/app/features/auth/AuthPage.ts:13',
+      },
+      {
+        type: 'auth-error-copy',
+        location: 'src/app/features/auth/AuthPage.ts:16',
+      },
+      {
+        type: 'auth-error-copy',
+        location: 'src/app/features/auth/AuthPage.ts:18',
+      },
+    ],
   })
 
-  it('accepts authentication errors that start with recovery', () => {
-    const cwd = fixture({
-      'src/app/features/auth/AuthPage.ts': `
+  acceptsCopy('accepts authentication errors that start with recovery', {
+    'src/app/features/auth/AuthPage.ts': `
 function authLoginErrorMessage() {
   return 'Try signing in again in a minute. If it still fails, ask an owner or admin to check the sign-in option for this page.'
 }
@@ -16990,13 +14624,10 @@ function authRecoveryErrorMessage(action) {
   return 'Check that this is the email you used to create the account, then send the verification email again.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags auth recovery copy that says setup instead of the exact recovery step', () => {
-    const cwd = fixture({
+  flagsCopy('flags auth recovery copy that says setup instead of the exact recovery step', {
+    files: {
       'src/app/features/auth/AuthPage.ts': `
 function authLoginErrorMessage() {
   return 'Try signing in again in a minute. If it still fails, ask an owner or admin to check sign-in setup.'
@@ -17005,72 +14636,57 @@ function authLoginErrorMessage() {
       'src/app/shared/auth/AuthManager.ts': `
 const REGISTER_FALLBACK = 'Check the account details, then create the account again. Forge could not finish account setup.'
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'auth-setup-copy',
-          location: 'src/app/features/auth/AuthPage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'vague-setup-recovery-copy',
-          location: 'src/app/features/auth/AuthPage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'auth-setup-copy',
-          location: 'src/app/shared/auth/AuthManager.ts:2',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'auth-setup-copy',
+        location: 'src/app/features/auth/AuthPage.ts:3',
+      },
+      {
+        type: 'vague-setup-recovery-copy',
+        location: 'src/app/features/auth/AuthPage.ts:3',
+      },
+      {
+        type: 'auth-setup-copy',
+        location: 'src/app/shared/auth/AuthManager.ts:2',
+      },
+    ],
   })
 
-  it('flags sign-in orientation that exposes evidence jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags sign-in orientation that exposes evidence jargon', {
+    files: {
       'src/app/features/auth/AuthPage.ts': `
 function render() {
   return 'Sign in to manage agents, tasks, evidence, and team settings from one team space.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'auth-intro-copy',
         location: 'src/app/features/auth/AuthPage.ts:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags sign-in orientation that mentions workspace-admin invitations', () => {
-    const cwd = fixture({
+  flagsCopy('flags sign-in orientation that mentions workspace-admin invitations', {
+    files: {
       'src/app/features/auth/AuthPage.ts': `
 function renderLoginForm() {
   return 'Use the email your workspace admin invited. After sign in, you will land on your task board.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'auth-intro-copy',
         location: 'src/app/features/auth/AuthPage.ts:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts sign-in orientation that explains saved work records and invitation email', () => {
-    const cwd = fixture({
-      'src/app/features/auth/AuthPage.ts': `
+  acceptsCopy('accepts sign-in orientation that explains saved work records and invitation email', {
+    'src/app/features/auth/AuthPage.ts': `
 function render() {
   return 'Sign in to manage agents, tasks, saved work records, and team settings from one team space.'
 }
@@ -17078,13 +14694,10 @@ function renderLoginForm() {
   return 'Use the email address from your invitation. After sign in, you will land on your task board.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags authentication emoji and symbol icons in visible copy', () => {
-    const cwd = fixture({
+  flagsCopy('flags authentication emoji and symbol icons in visible copy', {
+    files: {
       'src/app/features/auth/AuthPage.ts': `
 function getSsoIcon() {
   return 'icon'
@@ -17094,39 +14707,29 @@ export function render() {
   return '<div class="auth-logo">&#9881;</div><div class="auth-form-icon">&#x1F4E7;</div>'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'auth-visible-symbol-copy',
-          location: 'src/app/features/auth/AuthPage.ts:2',
-        }),
-        expect.objectContaining({
-          type: 'auth-visible-symbol-copy',
-          location: 'src/app/features/auth/AuthPage.ts:7',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'auth-visible-symbol-copy',
+        location: 'src/app/features/auth/AuthPage.ts:2',
+      },
+      {
+        type: 'auth-visible-symbol-copy',
+        location: 'src/app/features/auth/AuthPage.ts:7',
+      },
+    ],
   })
 
-  it('accepts authentication sign-in copy without visible symbol icons', () => {
-    const cwd = fixture({
-      'src/app/features/auth/AuthPage.ts': `
+  acceptsCopy('accepts authentication sign-in copy without visible symbol icons', {
+    'src/app/features/auth/AuthPage.ts': `
 export function render() {
   return '<div class="auth-logo" aria-hidden="true">WF</div><span>Continue with GitHub</span>'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags getting started setup labels that still say workspace', () => {
-    const cwd = fixture({
+  flagsCopy('flags getting started setup labels that still say workspace', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   gettingStarted: {
@@ -17153,43 +14756,37 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'getting-started-team-project-copy',
-          sample: expect.stringContaining('Workspace'),
-        }),
-        expect.objectContaining({
-          type: 'getting-started-team-project-copy',
-          sample: expect.stringContaining('Create workspace'),
-        }),
-        expect.objectContaining({
-          type: 'getting-started-team-project-copy',
-          sample: expect.stringContaining('Review workspace'),
-        }),
-        expect.objectContaining({
-          type: 'getting-started-team-project-copy',
-          sample: expect.stringContaining('工作区'),
-        }),
-        expect.objectContaining({
-          type: 'getting-started-team-project-copy',
-          sample: expect.stringContaining('创建工作区'),
-        }),
-        expect.objectContaining({
-          type: 'getting-started-team-project-copy',
-          sample: expect.stringContaining('查看工作区'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'getting-started-team-project-copy',
+        sample: expect.stringContaining('Workspace'),
+      },
+      {
+        type: 'getting-started-team-project-copy',
+        sample: expect.stringContaining('Create workspace'),
+      },
+      {
+        type: 'getting-started-team-project-copy',
+        sample: expect.stringContaining('Review workspace'),
+      },
+      {
+        type: 'getting-started-team-project-copy',
+        sample: expect.stringContaining('工作区'),
+      },
+      {
+        type: 'getting-started-team-project-copy',
+        sample: expect.stringContaining('创建工作区'),
+      },
+      {
+        type: 'getting-started-team-project-copy',
+        sample: expect.stringContaining('查看工作区'),
+      },
+    ],
   })
 
-  it('flags getting started action labels that use review for ordinary checks', () => {
-    const cwd = fixture({
+  flagsCopy('flags getting started action labels that use review for ordinary checks', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   gettingStarted: {
@@ -17203,44 +14800,37 @@ export const en = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'getting-started-action-copy',
-          sample: expect.stringContaining('Review team and project'),
-        }),
-        expect.objectContaining({
-          type: 'getting-started-action-copy',
-          sample: expect.stringContaining('Review work location'),
-        }),
-        expect.objectContaining({
-          type: 'getting-started-action-copy',
-          sample: expect.stringContaining('Review AI services'),
-        }),
-        expect.objectContaining({
-          type: 'getting-started-action-copy',
-          sample: expect.stringContaining('Review agents'),
-        }),
-        expect.objectContaining({
-          type: 'getting-started-action-copy',
-          sample: expect.stringContaining('Review waiting places'),
-        }),
-        expect.objectContaining({
-          type: 'getting-started-action-copy',
-          sample: expect.stringContaining('Review progress from the board'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'getting-started-action-copy',
+        sample: expect.stringContaining('Review team and project'),
+      },
+      {
+        type: 'getting-started-action-copy',
+        sample: expect.stringContaining('Review work location'),
+      },
+      {
+        type: 'getting-started-action-copy',
+        sample: expect.stringContaining('Review AI services'),
+      },
+      {
+        type: 'getting-started-action-copy',
+        sample: expect.stringContaining('Review agents'),
+      },
+      {
+        type: 'getting-started-action-copy',
+        sample: expect.stringContaining('Review waiting places'),
+      },
+      {
+        type: 'getting-started-action-copy',
+        sample: expect.stringContaining('Review progress from the board'),
+      },
+    ],
   })
 
-  it('accepts getting started setup labels that name team and project', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts getting started setup labels that name team and project', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   gettingStarted: {
     steps: {
@@ -17257,7 +14847,7 @@ export const en = {
   },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   gettingStarted: {
     steps: {
@@ -17270,13 +14860,10 @@ export const zh = {
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags legal privacy copy that exposes evidence jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags legal privacy copy that exposes evidence jargon', {
+    files: {
       'src/app/shared/ui/legal/LegalPage.ts': `
 function renderPrivacy() {
   return [
@@ -17296,84 +14883,77 @@ function renderPrivacy() {
   ].join('')
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('evidence updates'),
-        }),
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('rate limiting'),
-        }),
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('audit logs'),
-        }),
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('event history'),
-        }),
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('configuration settings'),
-        }),
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('managed AI agents'),
-        }),
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('managed agents'),
-        }),
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('Sign-in provider identifiers'),
-        }),
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('authenticate your identity'),
-        }),
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('authorize access to protected resources'),
-        }),
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('essential login cookies'),
-        }),
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('authentication and security purposes'),
-        }),
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('workspace controls'),
-        }),
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('workspace functionality'),
-        }),
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('workspace data'),
-        }),
-        expect.objectContaining({
-          type: 'legal-privacy-copy',
-          sample: expect.stringContaining('Visual workspace preferences'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('evidence updates'),
+      },
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('rate limiting'),
+      },
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('audit logs'),
+      },
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('event history'),
+      },
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('configuration settings'),
+      },
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('managed AI agents'),
+      },
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('managed agents'),
+      },
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('Sign-in provider identifiers'),
+      },
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('authenticate your identity'),
+      },
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('authorize access to protected resources'),
+      },
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('essential login cookies'),
+      },
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('authentication and security purposes'),
+      },
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('workspace controls'),
+      },
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('workspace functionality'),
+      },
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('workspace data'),
+      },
+      {
+        type: 'legal-privacy-copy',
+        sample: expect.stringContaining('Visual workspace preferences'),
+      },
+    ],
   })
 
-  it('accepts legal privacy copy that explains saved work updates plainly', () => {
-    const cwd = fixture({
-      'src/app/shared/ui/legal/LegalPage.ts': `
+  acceptsCopy('accepts legal privacy copy that explains saved work updates plainly', {
+    'src/app/shared/ui/legal/LegalPage.ts': `
 function renderPrivacy() {
   return [
     '<li>To show live task, agent, and saved work updates in the product interface</li>',
@@ -17392,13 +14972,10 @@ function renderPrivacy() {
   ].join('')
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags inbox and agent setup copy that exposes triage jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags inbox and agent setup copy that exposes triage jargon', {
+    files: {
       'src/app/features/inbox/InboxView.tsx': `
 function renderInboxPath() {
   return 'Inbox triage path'
@@ -17417,61 +14994,54 @@ function groupTemplate() {
   return [{ id: 'review', label: 'Review', name: 'Review Tasks', summary: 'Check before release', description: 'Review completed work before release.' }]
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'beginner-sorting-copy',
-          sample: expect.stringContaining('Inbox triage path'),
-        }),
-        expect.objectContaining({
-          type: 'beginner-sorting-copy',
-          sample: expect.stringContaining('triage agent'),
-        }),
-        expect.objectContaining({
-          type: 'beginner-sorting-copy',
-          sample: expect.stringContaining('reported behavior'),
-        }),
-        expect.objectContaining({
-          type: 'beginner-sorting-copy',
-          sample: expect.stringContaining('code review agent'),
-        }),
-        expect.objectContaining({
-          type: 'beginner-sorting-copy',
-          sample: expect.stringContaining('review work carefully'),
-        }),
-        expect.objectContaining({
-          type: 'beginner-sorting-copy',
-          sample: expect.stringContaining("id: 'review'"),
-        }),
-        expect.objectContaining({
-          type: 'beginner-sorting-copy',
-          sample: expect.stringContaining("label: 'Review'"),
-        }),
-        expect.objectContaining({
-          type: 'beginner-sorting-copy',
-          sample: expect.stringContaining('Review Tasks'),
-        }),
-        expect.objectContaining({
-          type: 'beginner-sorting-copy',
-          sample: expect.stringContaining('Review completed work'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'beginner-sorting-copy',
+        sample: expect.stringContaining('Inbox triage path'),
+      },
+      {
+        type: 'beginner-sorting-copy',
+        sample: expect.stringContaining('triage agent'),
+      },
+      {
+        type: 'beginner-sorting-copy',
+        sample: expect.stringContaining('reported behavior'),
+      },
+      {
+        type: 'beginner-sorting-copy',
+        sample: expect.stringContaining('code review agent'),
+      },
+      {
+        type: 'beginner-sorting-copy',
+        sample: expect.stringContaining('review work carefully'),
+      },
+      {
+        type: 'beginner-sorting-copy',
+        sample: expect.stringContaining("id: 'review'"),
+      },
+      {
+        type: 'beginner-sorting-copy',
+        sample: expect.stringContaining("label: 'Review'"),
+      },
+      {
+        type: 'beginner-sorting-copy',
+        sample: expect.stringContaining('Review Tasks'),
+      },
+      {
+        type: 'beginner-sorting-copy',
+        sample: expect.stringContaining('Review completed work'),
+      },
+    ],
   })
 
-  it('accepts inbox and agent setup copy that describes sorting work plainly', () => {
-    const cwd = fixture({
-      'src/app/features/inbox/InboxView.tsx': `
+  acceptsCopy('accepts inbox and agent setup copy that describes sorting work plainly', {
+    'src/app/features/inbox/InboxView.tsx': `
 function renderInboxPath() {
   return 'Inbox action order'
 }
 `,
-      'src/app/features/agents/AgentConfigTab.tsx': `
+    'src/app/features/agents/AgentConfigTab.tsx': `
 function promptTemplate() {
   return [
     "You help sort incoming work. Try the steps the user described, explain what happened in plain language, suggest the smallest safe next step, and ask for more information when it's needed.",
@@ -17479,18 +15049,15 @@ function promptTemplate() {
   ].join(' ')
 }
 `,
-      'src/app/features/agents/AgentGroupsPanel.tsx': `
+    'src/app/features/agents/AgentGroupsPanel.tsx': `
 function groupTemplate() {
   return [{ id: 'sort-work', label: 'Sort work', name: 'Intake Tasks' }, { id: 'result-check', label: 'Check results', name: 'Result Check Tasks' }]
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent instruction template buttons that only say review', () => {
-    const cwd = fixture({
+  flagsCopy('flags agent instruction template buttons that only say review', {
+    files: {
       'src/app/features/agents/AgentConfigTab.tsx': `
 const PROMPT_TEMPLATES = [{
   id: 'result-check',
@@ -17498,37 +15065,27 @@ const PROMPT_TEMPLATES = [{
   value: 'You check work before the team uses it.'
 }]
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-config-template-copy',
-          location: 'src/app/features/agents/AgentConfigTab.tsx:4',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-config-template-copy',
+        location: 'src/app/features/agents/AgentConfigTab.tsx:4',
+      },
+    ],
   })
 
-  it('accepts agent instruction template buttons that describe the action', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentConfigTab.tsx': `
+  acceptsCopy('accepts agent instruction template buttons that describe the action', {
+    'src/app/features/agents/AgentConfigTab.tsx': `
 const PROMPT_TEMPLATES = [{
   id: 'result-check',
   label: 'Check results',
   value: 'You check work before the team uses it.'
 }]
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags Getting Started review copy that exposes evidence jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags Getting Started review copy that exposes evidence jargon', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   gettingStarted: {
@@ -17543,48 +15100,38 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'getting-started-review-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'getting-started-review-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:4',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'getting-started-review-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:4',
+      },
+      {
+        type: 'getting-started-review-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:4',
+      },
+    ],
   })
 
-  it('accepts Getting Started review copy that explains result files plainly', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts Getting Started review copy that explains result files plainly', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   gettingStarted: {
     steps: { review: { title: 'Check the result', ready: '1 completed task ready to check.', why: 'Checking the result helps you decide whether the agent returned useful output you can trust.', success: 'A task has completed output or result files you can open.' } },
   },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   gettingStarted: {
     steps: { review: { title: '检查结果', ready: '1 个已完成任务可以检查。', why: '检查结果能帮你判断智能体是否返回了可以使用的输出。', success: '任务已经完成，并且能看到输出或结果文件。' } },
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task result review copy that exposes evidence jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags task result review copy that exposes evidence jargon', {
+    files: {
       'src/app/features/detail/document/TaskDocumentBody.tsx': `
 function TaskDocumentBody() {
   return <>
@@ -17642,101 +15189,94 @@ function agentNextStep() {
   return 'You can decide whether to reuse the agent, review evidence, or assign another task.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/detail/document/TaskDocumentBody.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/detail/document/TaskDocumentBody.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/detail/document/TaskDocumentBody.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/detail/document/TaskDocumentBody.tsx:7',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/detail/document/TaskDocumentBody.tsx:8',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/detail/document/TaskDocumentBody.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/detail/document/TaskDocumentBody.tsx:10',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/detail/document/TaskDocumentBody.tsx:11',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/pages/task-detail/index.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/pages/task-detail/index.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:12',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/detail/TaskMetadata.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/detail/TaskMetadata.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/list/ListView.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/features/list/ListView.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-result-review-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/detail/document/TaskDocumentBody.tsx:4',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/detail/document/TaskDocumentBody.tsx:5',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/detail/document/TaskDocumentBody.tsx:6',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/detail/document/TaskDocumentBody.tsx:7',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/detail/document/TaskDocumentBody.tsx:8',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/detail/document/TaskDocumentBody.tsx:9',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/detail/document/TaskDocumentBody.tsx:10',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/detail/document/TaskDocumentBody.tsx:11',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/pages/task-detail/index.tsx:4',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/pages/task-detail/index.tsx:5',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:3',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:6',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:9',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:12',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/detail/TaskMetadata.tsx:3',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/detail/TaskMetadata.tsx:6',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/list/ListView.tsx:4',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/features/list/ListView.tsx:5',
+      },
+      {
+        type: 'task-detail-result-review-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
+      },
+    ],
   })
 
-  it('accepts task result review copy that describes result files plainly', () => {
-    const cwd = fixture({
-      'src/app/features/detail/document/TaskDocumentBody.tsx': `
+  acceptsCopy('accepts task result review copy that describes result files plainly', {
+    'src/app/features/detail/document/TaskDocumentBody.tsx': `
 function TaskDocumentBody() {
   return <ReviewSection title="Result files" />
 }
 `,
-      'src/app/pages/task-detail/index.tsx': `
+    'src/app/pages/task-detail/index.tsx': `
 function ResultReviewGuide() {
   return [
     'Use this result to decide whether the task is done.',
@@ -17744,7 +15284,7 @@ function ResultReviewGuide() {
   ]
 }
 `,
-      'src/app/features/list/ListView.tsx': `
+    'src/app/features/list/ListView.tsx': `
 function listNextStep() {
   return {
     detail: 'Open completed tasks to check the result, result files, and anything worth reusing.',
@@ -17752,18 +15292,15 @@ function listNextStep() {
   }
 }
 `,
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+    'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function agentNextStep() {
   return 'You can decide whether to reuse the agent, check result files, or send another task.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task list review wording for next-step summaries and row actions', () => {
-    const cwd = fixture({
+  flagsCopy('flags task list review wording for next-step summaries and row actions', {
+    files: {
       'src/app/features/list/ListView.tsx': `
 function listNextStep() {
   return {
@@ -17773,32 +15310,25 @@ function listNextStep() {
   }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-list-review-action-copy',
-          location: 'src/app/features/list/ListView.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'task-list-review-action-copy',
-          location: 'src/app/features/list/ListView.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'task-list-review-action-copy',
-          location: 'src/app/features/list/ListView.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-list-review-action-copy',
+        location: 'src/app/features/list/ListView.tsx:4',
+      },
+      {
+        type: 'task-list-review-action-copy',
+        location: 'src/app/features/list/ListView.tsx:5',
+      },
+      {
+        type: 'task-list-review-action-copy',
+        location: 'src/app/features/list/ListView.tsx:6',
+      },
+    ],
   })
 
-  it('accepts task list next-step summaries and row actions that use check wording', () => {
-    const cwd = fixture({
-      'src/app/features/list/ListView.tsx': `
+  acceptsCopy('accepts task list next-step summaries and row actions that use check wording', {
+    'src/app/features/list/ListView.tsx': `
 function listNextStep() {
   return {
     active: 'Check 2 tasks that are waiting or running.',
@@ -17807,13 +15337,10 @@ function listNextStep() {
   }
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags generic agent detail headings that do not name the useful content', () => {
-    const cwd = fixture({
+  flagsCopy('flags generic agent detail headings that do not name the useful content', {
+    files: {
       'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function AgentDetailView() {
   return <><span>Details</span><DetailRow label="Status" /><DetailRow label="Connection" /></>
@@ -17831,72 +15358,64 @@ export const zh = {
   feed: { viewDetails: '查看详情' },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'agent-detail-heading-copy',
-          location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-detail-heading-copy',
-          sample: expect.stringContaining('Status'),
-        }),
-        expect.objectContaining({
-          type: 'agent-detail-heading-copy',
-          sample: expect.stringContaining('Connection'),
-        }),
-        expect.objectContaining({
-          type: 'agent-detail-heading-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-detail-heading-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'agent-detail-heading-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'agent-detail-heading-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:4',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'agent-detail-heading-copy',
+        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
+      },
+      {
+        type: 'agent-detail-heading-copy',
+        sample: expect.stringContaining('Status'),
+      },
+      {
+        type: 'agent-detail-heading-copy',
+        sample: expect.stringContaining('Connection'),
+      },
+      {
+        type: 'agent-detail-heading-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:3',
+      },
+      {
+        type: 'agent-detail-heading-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:4',
+      },
+      {
+        type: 'agent-detail-heading-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:3',
+      },
+      {
+        type: 'agent-detail-heading-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:4',
+      },
+    ],
   })
 
-  it('accepts agent overview and update labels that name the useful content', () => {
-    const cwd = fixture({
-      'src/app/widgets/agent-detail/AgentDetailView.tsx': `
+  acceptsCopy('accepts agent overview and update labels that name the useful content', {
+    'src/app/widgets/agent-detail/AgentDetailView.tsx': `
 function AgentDetailView() {
   return <><span>Agent overview</span><DetailRow label="Can take work" /><DetailRow label="How it connects" /></>
 }
 `,
-      'src/app/shared/i18n/locales/en.ts': `
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   agents: { agentDetails: 'Agent overview' },
   feed: { viewDetails: 'View update' },
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
 	  agents: { agentDetails: '智能体概览' },
   feed: { viewDetails: '查看这条更新' },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags authentication network copy that starts with the failure instead of the next step', () => {
-    const cwd = fixture({
-      'src/app/features/auth/AuthPage.ts': `
+  flagsCopy(
+    'flags authentication network copy that starts with the failure instead of the next step',
+    {
+      files: {
+        'src/app/features/auth/AuthPage.ts': `
 function authLoginErrorMessage() {
   return 'Sign-in could not finish. Forge could not connect while signing you in. Check your connection, then try again.'
 }
@@ -17907,171 +15426,165 @@ function authRecoveryErrorMessage() {
   return 'Verification email could not be sent. Forge could not connect while sending it. Check your connection, then try again.'
 }
 `,
-      'src/app/shared/auth/AuthManager.ts': `
+        'src/app/shared/auth/AuthManager.ts': `
 const AUTH_NETWORK_ERROR = 'Forge could not connect. Check your connection, then try again.'
 `,
-      'src/app/shared/api/legacy/AgentAPI.ts': `
+        'src/app/shared/api/legacy/AgentAPI.ts': `
 const LEGACY_API_NETWORK_ERROR = 'Forge could not connect. Check your connection, then try again.'
 `,
-      'src/app/features/agents/AgentControlPanel.tsx': `
+        'src/app/features/agents/AgentControlPanel.tsx': `
 function agentControlErrorMessage() {
   return 'Forge could not connect while changing this agent. Check your connection, refresh this agent, then try again.'
 }
 `,
-      'src/app/features/chat/useChatStream.ts': `
+        'src/app/features/chat/useChatStream.ts': `
 function chatStreamRequestErrorMessage() {
   return 'Forge could not connect while sending this message. Check your connection, then resend it.'
 }
 `,
-      'src/app/features/chat/model/chat.errors.ts': `
+        'src/app/features/chat/model/chat.errors.ts': `
 function networkRecoveryMessage(action) {
   return action === 'load'
     ? 'Forge could not connect while loading this conversation. Check your connection, then try again.'
     : 'Forge could not connect while clearing this chat. Check your connection, then try again.'
 }
 `,
-      'src/app/entities/context/model/feedbackErrorMessage.ts': `
+        'src/app/entities/context/model/feedbackErrorMessage.ts': `
 function feedbackErrorMessage() {
   return 'Feedback could not be saved. Forge could not connect while saving it. Check your connection, then try again.'
 }
 `,
-      'src/app/layouts/sidebar/ProjectTree.tsx': `
+        'src/app/layouts/sidebar/ProjectTree.tsx': `
 function renameErrorMessage() {
   return 'Team name could not be saved. Forge could not connect while saving it. Check your connection, then save again.'
 }
 `,
-      'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts': `
+        'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts': `
 function connectionMessage() {
   return 'The project was not created. Forge could not connect while creating this project. Check your connection, then try again.'
 }
 `,
-      'src/app/entities/settings/model/settings.store.ts': `
+        'src/app/entities/settings/model/settings.store.ts': `
 function settingsConnectionMessage() {
   return 'Settings could not load AI service settings. Forge could not connect while loading Settings. Check your connection, then try again.'
 }
 `,
-      'src/app/features/settings/providerSettingsErrorMessage.ts': `
+        'src/app/features/settings/providerSettingsErrorMessage.ts': `
 function providerSettingsErrorMessage() {
   return 'AI service could not be saved. Forge could not connect while opening AI service settings. Check your connection, then try again.'
 }
 `,
-      'src/app/features/settings/platformKeyErrorMessage.ts': `
+        'src/app/features/settings/platformKeyErrorMessage.ts': `
 function platformKeyErrorMessage() {
   return 'Outside tool access key could not be created. Forge could not connect while opening outside tool access settings. Check your connection, then try again.'
 }
 `,
-      'src/app/features/settings/gitCredentialsErrorMessage.ts': `
+        'src/app/features/settings/gitCredentialsErrorMessage.ts': `
 function gitCredentialsErrorMessage() {
   return 'Repository access could not be saved. Forge could not connect while opening repository access. Check your connection, then try again.'
 }
 `,
-      'src/app/features/settings/sshKeysErrorMessage.ts': `
+        'src/app/features/settings/sshKeysErrorMessage.ts': `
 function sshKeysErrorMessage() {
   return 'Repository SSH access could not be saved. Forge could not connect while opening repository SSH access. Check your connection, then try again.'
 }
 `,
-      'src/app/features/settings/accountErrorMessages.ts': `
+        'src/app/features/settings/accountErrorMessages.ts': `
 function accountErrorMessage() {
   return 'Password could not be changed. Forge could not connect while opening password settings. Check your connection, then try again.'
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+        'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   errors: {
     network: 'Forge 暂时连不上。请检查网络后重试。',
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'network-copy',
           location: 'src/app/features/auth/AuthPage.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/features/auth/AuthPage.ts:6',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/features/auth/AuthPage.ts:9',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/shared/auth/AuthManager.ts:2',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/shared/api/legacy/AgentAPI.ts:2',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/features/agents/AgentControlPanel.tsx:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/features/chat/useChatStream.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/features/chat/model/chat.errors.ts:4',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/features/chat/model/chat.errors.ts:5',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/entities/context/model/feedbackErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/entities/settings/model/settings.store.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/features/settings/providerSettingsErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/features/settings/platformKeyErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/features/settings/sshKeysErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/features/settings/accountErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'network-copy',
           location: 'src/app/shared/i18n/locales/zh.ts:4',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('accepts authentication network copy that starts with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/auth/AuthPage.ts': `
+  acceptsCopy('accepts authentication network copy that starts with the next step', {
+    'src/app/features/auth/AuthPage.ts': `
 function authLoginErrorMessage() {
   return 'Check your connection, then try signing in again. Forge could not reach sign-in.'
 }
@@ -18079,90 +15592,89 @@ function authRecoveryErrorMessage() {
   return 'Check your connection, then send the verification email again. Forge could not reach email delivery.'
 }
 `,
-      'src/app/shared/auth/AuthManager.ts': `
+    'src/app/shared/auth/AuthManager.ts': `
 const AUTH_LOGIN_NETWORK_ERROR = 'Check your connection, then try signing in again. Forge could not connect.'
 const AUTH_REGISTER_NETWORK_ERROR = 'Check your connection, then create the account again. Forge could not connect.'
 `,
-      'src/app/shared/api/legacy/AgentAPI.ts': `
+    'src/app/shared/api/legacy/AgentAPI.ts': `
 const LEGACY_API_NETWORK_ERROR = 'Check your connection, then try again. Forge could not connect.'
 `,
-      'src/app/features/agents/AgentControlPanel.tsx': `
+    'src/app/features/agents/AgentControlPanel.tsx': `
 function agentControlErrorMessage() {
   return 'Check your connection, then open Agents and choose this agent again. Forge could not connect while changing this agent.'
 }
 `,
-      'src/app/features/chat/useChatStream.ts': `
+    'src/app/features/chat/useChatStream.ts': `
 function chatStreamRequestErrorMessage() {
   return 'Check your connection, then resend the message. Forge could not connect while sending this message.'
 }
 `,
-      'src/app/features/chat/model/chat.errors.ts': `
+    'src/app/features/chat/model/chat.errors.ts': `
 function networkRecoveryMessage(action) {
   return action === 'load'
     ? 'Check your connection, then choose Retry conversation again. Forge could not connect while loading this conversation.'
     : 'Check your connection, then clear chat again. Forge could not connect while clearing this chat.'
 }
 `,
-      'src/app/entities/context/model/feedbackErrorMessage.ts': `
+    'src/app/entities/context/model/feedbackErrorMessage.ts': `
 function feedbackErrorMessage() {
   return 'Check your connection, then save this feedback again. Forge could not connect while saving it.'
 }
 `,
-      'src/app/layouts/sidebar/ProjectTree.tsx': `
+    'src/app/layouts/sidebar/ProjectTree.tsx': `
 function renameErrorMessage() {
   return 'Check your connection, then save this team name again. Forge could not connect while saving it.'
 }
 `,
-      'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts': `
+    'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts': `
 function connectionMessage() {
   return 'Check your connection, then create this project again. Forge could not connect while creating it.'
 }
 `,
-      'src/app/entities/settings/model/settings.store.ts': `
+    'src/app/entities/settings/model/settings.store.ts': `
 function settingsConnectionMessage() {
   return 'Check your connection, then open Settings and AI services again. Forge could not connect while loading Settings.'
 }
 `,
-      'src/app/features/settings/providerSettingsErrorMessage.ts': `
+    'src/app/features/settings/providerSettingsErrorMessage.ts': `
 function providerSettingsErrorMessage() {
   return 'Check your connection, then save this AI service again. Forge could not connect while opening AI service settings.'
 }
 `,
-      'src/app/features/settings/platformKeyErrorMessage.ts': `
+    'src/app/features/settings/platformKeyErrorMessage.ts': `
 function platformKeyErrorMessage() {
   return 'Check your connection, then create this outside tool access key again. Forge could not connect while opening outside tool access settings.'
 }
 `,
-      'src/app/features/settings/gitCredentialsErrorMessage.ts': `
+    'src/app/features/settings/gitCredentialsErrorMessage.ts': `
 function gitCredentialsErrorMessage() {
   return 'Check your connection, then save repository access again. Forge could not connect while opening repository access.'
 }
 `,
-      'src/app/features/settings/sshKeysErrorMessage.ts': `
+    'src/app/features/settings/sshKeysErrorMessage.ts': `
 function sshKeysErrorMessage() {
   return 'Check your connection, then save this repository SSH access again. Forge could not connect while opening repository SSH access.'
 }
 `,
-      'src/app/features/settings/accountErrorMessages.ts': `
+    'src/app/features/settings/accountErrorMessages.ts': `
 function accountErrorMessage() {
   return 'Check your connection, then change your password again. Forge could not connect while opening password settings.'
 }
 `,
-      'src/app/shared/i18n/locales/zh.ts': `
+    'src/app/shared/i18n/locales/zh.ts': `
 export const zh = {
   errors: {
     network: '请检查网络，然后重试。Forge 暂时无法连接。',
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags agent control errors that start with the failure or expose internal fallback copy', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentControlPanel.tsx': `
+  flagsCopy(
+    'flags agent control errors that start with the failure or expose internal fallback copy',
+    {
+      files: {
+        'src/app/features/agents/AgentControlPanel.tsx': `
 function agentControlErrorMessage() {
   return 'You do not have permission to change this agent. Ask an owner or admin to let you manage this agent, then try again.'
 }
@@ -18179,40 +15691,34 @@ function refreshAgentStep() {
   return 'Refresh this agent, then try again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'agent-control-error-copy',
           location: 'src/app/features/agents/AgentControlPanel.tsx:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'agent-control-error-copy',
           location: 'src/app/features/agents/AgentControlPanel.tsx:6',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'agent-control-error-copy',
           location: 'src/app/features/agents/AgentControlPanel.tsx:9',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'agent-control-error-copy',
           location: 'src/app/features/agents/AgentControlPanel.tsx:12',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'agent-control-error-copy',
           location: 'src/app/features/agents/AgentControlPanel.tsx:15',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('accepts agent control errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/agents/AgentControlPanel.tsx': `
+  acceptsCopy('accepts agent control errors that start with the next step', {
+    'src/app/features/agents/AgentControlPanel.tsx': `
 function agentControlErrorMessage() {
   return 'Ask an owner or admin to let you manage this agent, then try again. You do not have permission to change this agent.'
 }
@@ -18223,13 +15729,10 @@ function serviceError() {
   return "Open Agents, choose this agent again, then try again. If it keeps failing, ask an owner or admin to check this agent's connection and access in Agents. Forge could not finish the change right now."
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved item feedback errors that start with the failure before the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved item feedback errors that start with the failure before the next step', {
+    files: {
       'src/app/entities/context/model/feedbackErrorMessage.ts': `
 function permission() {
   return 'You do not have permission to save feedback for this saved item. Ask an owner or admin to give you access to the saved item.'
@@ -18253,48 +15756,41 @@ function refreshFirst() {
   return 'Refresh the task, then save feedback again. Feedback could not be saved.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'feedback-error-copy',
-          location: 'src/app/entities/context/model/feedbackErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'feedback-error-copy',
-          location: 'src/app/entities/context/model/feedbackErrorMessage.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'feedback-error-copy',
-          location: 'src/app/entities/context/model/feedbackErrorMessage.ts:9',
-        }),
-        expect.objectContaining({
-          type: 'feedback-error-copy',
-          location: 'src/app/entities/context/model/feedbackErrorMessage.ts:12',
-        }),
-        expect.objectContaining({
-          type: 'feedback-error-copy',
-          location: 'src/app/entities/context/model/feedbackErrorMessage.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'feedback-error-copy',
-          location: 'src/app/entities/context/model/feedbackErrorMessage.ts:18',
-        }),
-        expect.objectContaining({
-          type: 'feedback-error-copy',
-          location: 'src/app/entities/context/model/feedbackErrorMessage.ts:21',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'feedback-error-copy',
+        location: 'src/app/entities/context/model/feedbackErrorMessage.ts:3',
+      },
+      {
+        type: 'feedback-error-copy',
+        location: 'src/app/entities/context/model/feedbackErrorMessage.ts:6',
+      },
+      {
+        type: 'feedback-error-copy',
+        location: 'src/app/entities/context/model/feedbackErrorMessage.ts:9',
+      },
+      {
+        type: 'feedback-error-copy',
+        location: 'src/app/entities/context/model/feedbackErrorMessage.ts:12',
+      },
+      {
+        type: 'feedback-error-copy',
+        location: 'src/app/entities/context/model/feedbackErrorMessage.ts:15',
+      },
+      {
+        type: 'feedback-error-copy',
+        location: 'src/app/entities/context/model/feedbackErrorMessage.ts:18',
+      },
+      {
+        type: 'feedback-error-copy',
+        location: 'src/app/entities/context/model/feedbackErrorMessage.ts:21',
+      },
+    ],
   })
 
-  it('accepts saved item feedback errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/entities/context/model/feedbackErrorMessage.ts': `
+  acceptsCopy('accepts saved item feedback errors that start with the next step', {
+    'src/app/entities/context/model/feedbackErrorMessage.ts': `
 function permission() {
   return 'Ask an owner or admin to give you access to this saved item, then save feedback again. You do not have permission to save feedback for this saved item.'
 }
@@ -18314,13 +15810,10 @@ function fallback() {
   return 'Open task details again, then save feedback again. Feedback could not be saved.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags chat errors that explain failure before the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags chat errors that explain failure before the next step', {
+    files: {
       'src/app/features/chat/model/chat.errors.ts': `
 function serviceRecoveryMessage(action) {
   return action === 'load'
@@ -18344,48 +15837,41 @@ function rateLimit(base) {
   return \`\${base} Too many chat requests are happening right now. Wait a minute, then try again.\`
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'chat-error-copy',
-          location: 'src/app/features/chat/model/chat.errors.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'chat-error-copy',
-          location: 'src/app/features/chat/model/chat.errors.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'chat-error-copy',
-          location: 'src/app/features/chat/model/chat.errors.ts:9',
-        }),
-        expect.objectContaining({
-          type: 'chat-error-copy',
-          location: 'src/app/features/chat/model/chat.errors.ts:12',
-        }),
-        expect.objectContaining({
-          type: 'chat-error-copy',
-          location: 'src/app/features/chat/model/chat.errors.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'chat-error-copy',
-          location: 'src/app/features/chat/model/chat.errors.ts:18',
-        }),
-        expect.objectContaining({
-          type: 'chat-error-copy',
-          location: 'src/app/features/chat/model/chat.errors.ts:21',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'chat-error-copy',
+        location: 'src/app/features/chat/model/chat.errors.ts:4',
+      },
+      {
+        type: 'chat-error-copy',
+        location: 'src/app/features/chat/model/chat.errors.ts:5',
+      },
+      {
+        type: 'chat-error-copy',
+        location: 'src/app/features/chat/model/chat.errors.ts:9',
+      },
+      {
+        type: 'chat-error-copy',
+        location: 'src/app/features/chat/model/chat.errors.ts:12',
+      },
+      {
+        type: 'chat-error-copy',
+        location: 'src/app/features/chat/model/chat.errors.ts:15',
+      },
+      {
+        type: 'chat-error-copy',
+        location: 'src/app/features/chat/model/chat.errors.ts:18',
+      },
+      {
+        type: 'chat-error-copy',
+        location: 'src/app/features/chat/model/chat.errors.ts:21',
+      },
+    ],
   })
 
-  it('accepts chat errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/chat/model/chat.errors.ts': `
+  acceptsCopy('accepts chat errors that start with the next step', {
+    'src/app/features/chat/model/chat.errors.ts': `
 function serviceRecoveryMessage(action) {
   return action === 'load'
     ? 'Wait a few minutes, then choose Retry conversation again. Forge could not load this conversation right now.'
@@ -18399,13 +15885,10 @@ function changed(base) {
   return \`\${base} Open Agents, choose this agent again, then open Chat. This agent or conversation may have changed.\`
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags Settings store errors that explain failure before the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags Settings store errors that explain failure before the next step', {
+    files: {
       'src/app/entities/settings/model/settings.store.ts': `
 function settingsUnavailableMessage(operation, actionPhrase) {
   return \`Forge could not \${operation} right now. Refresh Settings, then try to \${actionPhrase} again.\`
@@ -18427,40 +15910,33 @@ function oldSettingsBusyMessage(actionPhrase) {
   return \`The Settings page is busy. Wait a moment, then try to \${actionPhrase} again.\`
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'settings-store-error-copy',
-          location: 'src/app/entities/settings/model/settings.store.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'settings-store-error-copy',
-          location: 'src/app/entities/settings/model/settings.store.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'settings-store-error-copy',
-          location: 'src/app/entities/settings/model/settings.store.ts:11',
-        }),
-        expect.objectContaining({
-          type: 'settings-store-error-copy',
-          location: 'src/app/entities/settings/model/settings.store.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'settings-store-error-copy',
-          location: 'src/app/entities/settings/model/settings.store.ts:19',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'settings-store-error-copy',
+        location: 'src/app/entities/settings/model/settings.store.ts:3',
+      },
+      {
+        type: 'settings-store-error-copy',
+        location: 'src/app/entities/settings/model/settings.store.ts:7',
+      },
+      {
+        type: 'settings-store-error-copy',
+        location: 'src/app/entities/settings/model/settings.store.ts:11',
+      },
+      {
+        type: 'settings-store-error-copy',
+        location: 'src/app/entities/settings/model/settings.store.ts:15',
+      },
+      {
+        type: 'settings-store-error-copy',
+        location: 'src/app/entities/settings/model/settings.store.ts:19',
+      },
+    ],
   })
 
-  it('accepts Settings store errors that start with the recovery step', () => {
-    const cwd = fixture({
-      'src/app/entities/settings/model/settings.store.ts': `
+  acceptsCopy('accepts Settings store errors that start with the recovery step', {
+    'src/app/entities/settings/model/settings.store.ts': `
 function settingsUnavailableMessage(operation, actionPhrase) {
   return \`Open Settings and AI services again. Forge could not \${operation} right now.\`
 }
@@ -18473,13 +15949,10 @@ function settingsPermissionMessage(actionPhrase) {
   return \`Ask an owner or admin to manage Settings, then try to \${actionPhrase} again. You do not have permission to \${actionPhrase}.\`
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags team and project setting errors that start with the failure', () => {
-    const cwd = fixture({
+  flagsCopy('flags team and project setting errors that start with the failure', {
+    files: {
       'src/app/shared/lib/workspaceResourceErrorMessage.ts': `
 function workspaceResourceConnectionMessage() {
   return 'Team could not be saved. Forge could not connect while saving workspace settings. Check your connection, then try again.'
@@ -18535,92 +16008,85 @@ function staleLeftMenuConflictMessage() {
   return 'Refresh the left menu, check the current name, then save this project name again. This project changed while you were editing.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:9',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:12',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:18',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:21',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:12',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:15',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:18',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:21',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:24',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:27',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:30',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-jargon-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:9',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:3',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:6',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:9',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:12',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:15',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:18',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:21',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:6',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:9',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:12',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:15',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:18',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:21',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:24',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:27',
+      },
+      {
+        type: 'workspace-resource-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:30',
+      },
+      {
+        type: 'workspace-resource-jargon-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:9',
+      },
+    ],
   })
 
-  it('accepts team and project setting errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/shared/lib/workspaceResourceErrorMessage.ts': `
+  acceptsCopy('accepts team and project setting errors that start with the next step', {
+    'src/app/shared/lib/workspaceResourceErrorMessage.ts': `
 function workspaceResourceConnectionMessage() {
   return 'Check your connection, then open Settings and Teams and Projects, and save the team again.'
 }
@@ -18643,7 +16109,7 @@ function teamDeleteProjectMessage() {
   return "Open Settings and Teams and Projects, delete this team's projects first, then delete the team again."
 }
 `,
-      'src/app/layouts/sidebar/ProjectTree.tsx': `
+    'src/app/layouts/sidebar/ProjectTree.tsx': `
 function renameErrorMessage() {
   return 'Open the left menu, choose the current project, then save this project name again. The project name was not saved.'
 }
@@ -18678,13 +16144,10 @@ function teamDeleteProjectMessage() {
   return "Open the left menu, delete this team's projects first, then delete the team again."
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags team and project setting errors that use unclear resource wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags team and project setting errors that use unclear resource wording', {
+    files: {
       'src/app/shared/lib/workspaceResourceErrorMessage.ts': `
 function conflictMessage() {
   return 'Refresh Settings, review the current project, then try again.'
@@ -18705,43 +16168,37 @@ function sidebarTeamProjectMessage() {
   return "Move or delete this team's projects first, then delete the team again."
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'workspace-resource-jargon-copy',
-          location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-jargon-copy',
-          location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-jargon-copy',
-          location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:9',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-jargon-copy',
-          location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:12',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-jargon-copy',
-          location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:15',
-        }),
-        expect.objectContaining({
-          type: 'workspace-resource-jargon-copy',
-          location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:18',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'workspace-resource-jargon-copy',
+        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:3',
+      },
+      {
+        type: 'workspace-resource-jargon-copy',
+        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:6',
+      },
+      {
+        type: 'workspace-resource-jargon-copy',
+        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:9',
+      },
+      {
+        type: 'workspace-resource-jargon-copy',
+        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:12',
+      },
+      {
+        type: 'workspace-resource-jargon-copy',
+        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:15',
+      },
+      {
+        type: 'workspace-resource-jargon-copy',
+        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:18',
+      },
+    ],
   })
 
-  it('flags AuthManager fallbacks that stop at a failure label', () => {
-    const cwd = fixture({
+  flagsCopy('flags AuthManager fallbacks that stop at a failure label', {
+    files: {
       'src/app/shared/auth/AuthManager.ts': `
 const LOGIN_FALLBACK = 'Login failed'
 const REGISTER_FALLBACK = 'Registration failed'
@@ -18751,48 +16208,41 @@ const FORGOT_FALLBACK = 'Failed to send reset email'
 const RESET_FALLBACK = 'Failed to reset password'
 const NETWORK_FALLBACK = 'Check your connection, then try again. Forge could not connect.'
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'auth-manager-copy',
-          location: 'src/app/shared/auth/AuthManager.ts:2',
-        }),
-        expect.objectContaining({
-          type: 'auth-manager-copy',
-          location: 'src/app/shared/auth/AuthManager.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'auth-manager-copy',
-          location: 'src/app/shared/auth/AuthManager.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'auth-manager-copy',
-          location: 'src/app/shared/auth/AuthManager.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'auth-manager-copy',
-          location: 'src/app/shared/auth/AuthManager.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'auth-manager-copy',
-          location: 'src/app/shared/auth/AuthManager.ts:7',
-        }),
-        expect.objectContaining({
-          type: 'auth-manager-copy',
-          location: 'src/app/shared/auth/AuthManager.ts:8',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'auth-manager-copy',
+        location: 'src/app/shared/auth/AuthManager.ts:2',
+      },
+      {
+        type: 'auth-manager-copy',
+        location: 'src/app/shared/auth/AuthManager.ts:3',
+      },
+      {
+        type: 'auth-manager-copy',
+        location: 'src/app/shared/auth/AuthManager.ts:4',
+      },
+      {
+        type: 'auth-manager-copy',
+        location: 'src/app/shared/auth/AuthManager.ts:5',
+      },
+      {
+        type: 'auth-manager-copy',
+        location: 'src/app/shared/auth/AuthManager.ts:6',
+      },
+      {
+        type: 'auth-manager-copy',
+        location: 'src/app/shared/auth/AuthManager.ts:7',
+      },
+      {
+        type: 'auth-manager-copy',
+        location: 'src/app/shared/auth/AuthManager.ts:8',
+      },
+    ],
   })
 
-  it('accepts AuthManager fallbacks that start with recovery steps', () => {
-    const cwd = fixture({
-      'src/app/shared/auth/AuthManager.ts': `
+  acceptsCopy('accepts AuthManager fallbacks that start with recovery steps', {
+    'src/app/shared/auth/AuthManager.ts': `
 const LOGIN_FALLBACK = 'Check your email and password, then try signing in again. Forge could not finish sign-in.'
 const REGISTER_FALLBACK = 'Check the account details, then create the account again. Forge could not finish account creation.'
 const SSO_FALLBACK = 'Start sign-in again from this page. Forge could not finish this sign-in link.'
@@ -18800,13 +16250,10 @@ const RESEND_FALLBACK = 'Check the email address, then send the verification ema
 const FORGOT_FALLBACK = 'Check the email address, then request the reset email again. Forge could not finish sending it.'
 const RESET_FALLBACK = 'Check the password rules, then save the new password again. Forge could not finish password reset.'
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags project creation errors that start with the failure', () => {
-    const cwd = fixture({
+  flagsCopy('flags project creation errors that start with the failure', {
+    files: {
       'src/app/features/manage-project/ui/CreateProjectForm.tsx': `
 function createProjectErrorMessage(code) {
   return 'Too many project changes are happening right now. Wait a minute, then create this project again.'
@@ -18821,70 +16268,55 @@ function missingTeamProjectErrorMessage() {
   return 'Refresh Settings, choose the team again, then create this project.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'project-create-error-copy',
-          location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'project-create-error-copy',
-          location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'project-create-error-copy',
-          location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'project-create-error-copy',
-          location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:12',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'project-create-error-copy',
+        location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:3',
+      },
+      {
+        type: 'project-create-error-copy',
+        location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:6',
+      },
+      {
+        type: 'project-create-error-copy',
+        location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:9',
+      },
+      {
+        type: 'project-create-error-copy',
+        location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:12',
+      },
+    ],
   })
 
-  it('accepts project creation errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/manage-project/ui/CreateProjectForm.tsx': `
+  acceptsCopy('accepts project creation errors that start with the next step', {
+    'src/app/features/manage-project/ui/CreateProjectForm.tsx': `
 function createProjectErrorMessage(code) {
   if (code === 429) return 'Wait a minute, then create this project again. Too many project changes are happening right now.'
   if (code >= 500) return 'Wait a few minutes, then create this project again. Forge could not create the project right now. If it still fails, ask an owner or admin to check project creation settings.'
   return 'Check the project name and team, then create this project again. Forge could not create the project.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags Settings project creation errors that hide the field to fix', () => {
-    const cwd = fixture({
+  flagsCopy('flags Settings project creation errors that hide the field to fix', {
+    files: {
       'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts': `
 function workspaceSettingsErrorMessage() {
   return 'Check the name and required fields, then try again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'workspace-project-create-error-copy',
         location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts Settings project creation errors that name the field and recovery path', () => {
-    const cwd = fixture({
-      'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts': `
+  acceptsCopy('accepts Settings project creation errors that name the field and recovery path', {
+    'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts': `
 function workspaceSettingsErrorMessage() {
   return 'Check the project name, team, and code link. You can leave the code link blank, then create this project again.'
 }
@@ -18892,213 +16324,182 @@ function codeLinkErrorMessage() {
   return 'Paste an https:// code link without account details, or leave the code link blank and add code access in Settings.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags project setup overview copy that exposes evidence jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags project setup overview copy that exposes evidence jargon', {
+    files: {
       'src/app/features/manage-project/ui/CreateProjectForm.tsx': `
 function ProjectSetupPath() {
   return <p>Use projects for the work areas where agents receive tasks and evidence.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'project-create-overview-copy',
         location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts project setup overview copy that describes saved work records plainly', () => {
-    const cwd = fixture({
-      'src/app/features/manage-project/ui/CreateProjectForm.tsx': `
+  acceptsCopy('accepts project setup overview copy that describes saved work records plainly', {
+    'src/app/features/manage-project/ui/CreateProjectForm.tsx': `
 function ProjectSetupPath() {
   return <p>Use projects to keep one work area&apos;s tasks, files, and saved work records together.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags project creation code-link copy that falls back to repository URL wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags project creation code-link copy that falls back to repository URL wording', {
+    files: {
       'src/app/features/manage-project/ui/CreateProjectForm.tsx': `
 function CreateProjectForm() {
   return <><legend>Choose code setup</legend><label>Git repository URL</label><input placeholder="https://github.com/org/repo.git" /><p>Clone an existing repo into this project.</p><p>Use a code link that starts with https://. Links that start with git@ go in SSH code access.</p><p>Use an https:// code link without account details, or leave the code link blank.</p></>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'project-create-code-link-copy',
-          sample: expect.stringContaining('Choose code setup'),
-        }),
-        expect.objectContaining({
-          type: 'project-create-code-link-copy',
-          sample: expect.stringContaining('Git repository URL'),
-        }),
-        expect.objectContaining({
-          type: 'project-create-code-link-copy',
-          sample: expect.stringContaining('org/repo.git'),
-        }),
-        expect.objectContaining({
-          type: 'project-create-code-link-copy',
-          sample: expect.stringContaining('repo'),
-        }),
-        expect.objectContaining({
-          type: 'project-create-code-link-copy',
-          sample: expect.stringContaining('Links that start with git@'),
-        }),
-        expect.objectContaining({
-          type: 'project-create-code-link-copy',
-          sample: expect.stringContaining('without account details'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'project-create-code-link-copy',
+        sample: expect.stringContaining('Choose code setup'),
+      },
+      {
+        type: 'project-create-code-link-copy',
+        sample: expect.stringContaining('Git repository URL'),
+      },
+      {
+        type: 'project-create-code-link-copy',
+        sample: expect.stringContaining('org/repo.git'),
+      },
+      {
+        type: 'project-create-code-link-copy',
+        sample: expect.stringContaining('repo'),
+      },
+      {
+        type: 'project-create-code-link-copy',
+        sample: expect.stringContaining('Links that start with git@'),
+      },
+      {
+        type: 'project-create-code-link-copy',
+        sample: expect.stringContaining('without account details'),
+      },
+    ],
   })
 
-  it('accepts project creation code-link copy that uses code-link wording', () => {
-    const cwd = fixture({
-      'src/app/features/manage-project/ui/CreateProjectForm.tsx': `
+  acceptsCopy('accepts project creation code-link copy that uses code-link wording', {
+    'src/app/features/manage-project/ui/CreateProjectForm.tsx': `
 function CreateProjectForm() {
   return <><legend>Choose how to add code</legend><label>Code link</label><input placeholder="https://github.com/team/project.git" /><p>Forge copies that code into this project.</p><p>On GitHub or GitLab, choose Code, choose HTTPS, then copy that link. If you only see an SSH link, leave this blank and set up SSH code access in Settings first.</p><p>Paste an https:// code link without account details, or leave the code link blank and add code access in Settings.</p></>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags team and project creation copy that exposes setup path or address preview wording', () => {
-    const cwd = fixture({
-      'src/app/features/manage-team/ui/CreateTeamForm.tsx': `
+  flagsCopy(
+    'flags team and project creation copy that exposes setup path or address preview wording',
+    {
+      files: {
+        'src/app/features/manage-team/ui/CreateTeamForm.tsx': `
 function CreateTeamForm() {
   return <><p>Team setup path</p><p>Address preview: platform-ops.</p><p>Automatic link name: platform-ops.</p><p>Refresh Settings, then create this team again.</p></>
 }
 `,
-      'src/app/features/manage-project/ui/CreateProjectForm.tsx': `
+        'src/app/features/manage-project/ui/CreateProjectForm.tsx': `
 function CreateProjectForm() {
   return <><p>Project setup path</p><p>Work folder preview: /workspace/app</p><summary>Show support folder</summary><summary>Show support folder path</summary><summary>Show exact folder for troubleshooting</summary><p>Exact folder: /workspace/app</p><p>Automatic project name: app.</p><p>Project short name: app.</p></>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'team-project-create-copy',
           location: 'src/app/features/manage-team/ui/CreateTeamForm.tsx:3',
           sample: expect.stringContaining('Team setup path'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'team-project-create-copy',
           location: 'src/app/features/manage-team/ui/CreateTeamForm.tsx:3',
           sample: expect.stringContaining('Refresh Settings'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'team-project-create-copy',
           location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:3',
           sample: expect.stringContaining('Project setup path'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'team-project-create-copy',
           location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:3',
           sample: expect.stringContaining('Show support folder path'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'team-project-create-copy',
           location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:3',
           sample: expect.stringContaining('Show exact folder'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'team-project-create-copy',
           location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:3',
           sample: expect.stringContaining('Exact folder'),
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'team-project-create-copy',
           location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:3',
           sample: expect.stringContaining('Automatic project name'),
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('accepts team and project creation copy that uses steps and link-ending wording', () => {
-    const cwd = fixture({
-      'src/app/features/manage-team/ui/CreateTeamForm.tsx': `
+  acceptsCopy('accepts team and project creation copy that uses steps and link-ending wording', {
+    'src/app/features/manage-team/ui/CreateTeamForm.tsx': `
 function CreateTeamForm() {
   return <><p>Team creation steps</p><p>Team link preview: platform-ops. Forge creates it automatically from the team name. You do not need to type it.</p></>
 }
 `,
-      'src/app/features/manage-project/ui/CreateProjectForm.tsx': `
+    'src/app/features/manage-project/ui/CreateProjectForm.tsx': `
 function CreateProjectForm() {
   return <><p>Project creation steps</p><p>Project link preview: app. Forge creates it automatically from the project name. You do not need to type it.</p><summary>Show folder details for support</summary><p>Use this only if an owner, admin, or support message asks for the project folder.</p><p>Project folder for support: /workspace/app</p></>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags team and project row copy that labels generated names as addresses, automatic names, link names, or short names', () => {
-    const cwd = fixture({
-      'src/app/features/manage-team/ui/EditableTeamRow.tsx': `
+  flagsCopy(
+    'flags team and project row copy that labels generated names as addresses, automatic names, link names, or short names',
+    {
+      files: {
+        'src/app/features/manage-team/ui/EditableTeamRow.tsx': `
 function EditableTeamRow({ team }) {
   return <><p>Address: {team.slug}</p><p>Link ending people may see: {team.slug}</p><p>Automatic team name: {team.slug}</p><p>Automatic link name: {team.slug}</p><p>Forge uses this in team links: {team.slug}</p></>
 }
 `,
-      'src/app/features/manage-project/ui/EditableProjectRow.tsx': `
+        'src/app/features/manage-project/ui/EditableProjectRow.tsx': `
 function EditableProjectRow({ project }) {
   return <><span>Address: {project.slug}</span><span>Link ending people may see: {project.slug}</span><span>Automatic project name: {project.slug}</span><span>Project short name: {project.slug}</span><span>Forge uses this in project links: {project.slug}</span></>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'team-project-row-address-copy',
           location: 'src/app/features/manage-team/ui/EditableTeamRow.tsx:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'team-project-row-address-copy',
           location: 'src/app/features/manage-project/ui/EditableProjectRow.tsx:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'team-project-short-name-copy',
           location: 'src/app/features/manage-team/ui/EditableTeamRow.tsx:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'team-project-short-name-copy',
           location: 'src/app/features/manage-project/ui/EditableProjectRow.tsx:3',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('flags generated link preview copy that does not say which name creates it', () => {
-    const cwd = fixture({
+  flagsCopy('flags generated link preview copy that does not say which name creates it', {
+    files: {
       'src/app/features/manage-team/ui/EditableTeamRow.tsx': `
 function EditableTeamRow({ team }) {
   return <p>Team link preview: {team.slug}. Forge creates this automatically</p>
@@ -19114,54 +16515,46 @@ function OrganizationsPanel({ org }) {
   return <p>Team space link preview: {org.slug}. Forge creates this automatically.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'generated-link-preview-source-copy',
-          location: 'src/app/features/manage-team/ui/EditableTeamRow.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'generated-link-preview-source-copy',
-          location: 'src/app/features/manage-project/ui/EditableProjectRow.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'generated-link-preview-source-copy',
-          location: 'src/app/features/admin/OrganizationsPanel.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'generated-link-preview-source-copy',
+        location: 'src/app/features/manage-team/ui/EditableTeamRow.tsx:3',
+      },
+      {
+        type: 'generated-link-preview-source-copy',
+        location: 'src/app/features/manage-project/ui/EditableProjectRow.tsx:3',
+      },
+      {
+        type: 'generated-link-preview-source-copy',
+        location: 'src/app/features/admin/OrganizationsPanel.tsx:3',
+      },
+    ],
   })
 
-  it('accepts generated link preview copy that says which name creates it', () => {
-    const cwd = fixture({
-      'src/app/features/manage-team/ui/EditableTeamRow.tsx': `
+  acceptsCopy('accepts generated link preview copy that says which name creates it', {
+    'src/app/features/manage-team/ui/EditableTeamRow.tsx': `
 function EditableTeamRow({ team }) {
   return <p>Team link preview: {team.slug}. Forge creates this automatically from the team name</p>
 }
 `,
-      'src/app/features/manage-project/ui/EditableProjectRow.tsx': `
+    'src/app/features/manage-project/ui/EditableProjectRow.tsx': `
 function EditableProjectRow({ project }) {
   return <span>Project link preview: {project.slug}. Forge creates this automatically from the project name</span>
 }
 `,
-      'src/app/features/admin/OrganizationsPanel.tsx': `
+    'src/app/features/admin/OrganizationsPanel.tsx': `
 function OrganizationsPanel({ org }) {
   return <p>Team space link preview: {org.slug}. Forge creates this automatically from the team space name.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags sidebar and admin labels that expose generated names as short, link, or URL names', () => {
-    const cwd = fixture({
-      'src/app/layouts/sidebar/ProjectTree.tsx': `
+  flagsCopy(
+    'flags sidebar and admin labels that expose generated names as short, link, or URL names',
+    {
+      files: {
+        'src/app/layouts/sidebar/ProjectTree.tsx': `
 function ProjectTree({ projectMenu }) {
   return <p>{projectMenu.team.name} team · link name {projectMenu.project.slug}</p>
   return <p>{projectMenu.team.name} team · name used in links {projectMenu.project.slug}</p>
@@ -19178,32 +16571,28 @@ function ProjectTree({ projectMenu }) {
   return <button>Copy automatic project name</button>
 }
 `,
-      'src/app/features/admin/OrganizationsPanel.tsx': `
+        'src/app/features/admin/OrganizationsPanel.tsx': `
 function OrganizationsPanel({ org }) {
   return <><p>Link ending people may see: {org.slug}</p><p>Automatic team space name: {org.slug}</p><p>Team space short name: {org.slug}</p><p>Forge uses this in team space links: {org.slug}</p></>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+      },
+      contains: [
+        {
           type: 'team-project-short-name-copy',
           location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
-        }),
-        expect.objectContaining({
+        },
+        {
           type: 'team-project-short-name-copy',
           location: 'src/app/features/admin/OrganizationsPanel.tsx:3',
-        }),
-      ])
-    )
-  })
+        },
+      ],
+    }
+  )
 
-  it('accepts sidebar and admin labels that explain generated names in beginner language', () => {
-    const cwd = fixture({
+  acceptsCopy(
+    'accepts sidebar and admin labels that explain generated names in beginner language',
+    {
       'src/app/layouts/sidebar/ProjectTree.tsx': `
 function ProjectTree({ projectMenu }) {
   return <p>{projectMenu.team.name} team · Link preview: {projectMenu.project.slug}</p>
@@ -19218,13 +16607,11 @@ function OrganizationsPanel({ org }) {
   return <p>Team space link preview: {org.slug}. Forge creates this automatically from the team space name.</p>
 }
 `,
-    })
+    }
+  )
 
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
-  })
-
-  it('flags old link-ending copy that asks beginners to reason about link endings', () => {
-    const cwd = fixture({
+  flagsCopy('flags old link-ending copy that asks beginners to reason about link endings', {
+    files: {
       'src/app/features/manage-team/ui/CreateTeamForm.tsx': `
 function CreateTeamForm({ team }) {
   return <><p>Link ending people may see: {team.slug}</p><p>Shown at the end of team links: {team.slug}</p></>
@@ -19245,35 +16632,29 @@ function OrganizationsPanel({ org }) {
   return <><p>Link ending people may see: {org.slug}</p><p>Shown at the end of team space links: {org.slug}</p></>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'team-project-create-copy',
-          location: 'src/app/features/manage-team/ui/CreateTeamForm.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'team-project-row-address-copy',
-          location: 'src/app/features/manage-project/ui/EditableProjectRow.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'team-project-short-name-copy',
-          location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'team-project-short-name-copy',
-          location: 'src/app/features/admin/OrganizationsPanel.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'team-project-create-copy',
+        location: 'src/app/features/manage-team/ui/CreateTeamForm.tsx:3',
+      },
+      {
+        type: 'team-project-row-address-copy',
+        location: 'src/app/features/manage-project/ui/EditableProjectRow.tsx:3',
+      },
+      {
+        type: 'team-project-short-name-copy',
+        location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
+      },
+      {
+        type: 'team-project-short-name-copy',
+        location: 'src/app/features/admin/OrganizationsPanel.tsx:3',
+      },
+    ],
   })
 
-  it('flags code import retry errors that start with the failure', () => {
-    const cwd = fixture({
+  flagsCopy('flags code import retry errors that start with the failure', {
+    files: {
       'src/app/features/manage-project/ui/CloneStatusBadge.tsx': `
 function cloneRetryErrorMessage(code) {
   return 'Too many code import retries are happening right now. Wait a minute, then try again.'
@@ -19291,40 +16672,33 @@ function projectRowMessage() {
   return 'Wait a minute, then choose Copy code again from this project row. Too many copy retries are happening right now.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'clone-retry-error-copy',
-          location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'clone-retry-error-copy',
-          location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'clone-retry-error-copy',
-          location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'clone-retry-error-copy',
-          location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:12',
-        }),
-        expect.objectContaining({
-          type: 'clone-retry-error-copy',
-          location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:15',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'clone-retry-error-copy',
+        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:3',
+      },
+      {
+        type: 'clone-retry-error-copy',
+        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:6',
+      },
+      {
+        type: 'clone-retry-error-copy',
+        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:9',
+      },
+      {
+        type: 'clone-retry-error-copy',
+        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:12',
+      },
+      {
+        type: 'clone-retry-error-copy',
+        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:15',
+      },
+    ],
   })
 
-  it('accepts code import retry errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/manage-project/ui/CloneStatusBadge.tsx': `
+  acceptsCopy('accepts code import retry errors that start with the next step', {
+    'src/app/features/manage-project/ui/CloneStatusBadge.tsx': `
 function permissionCloneRetryErrorMessage() {
   return 'Ask an owner or admin to let you copy code into this project, then open Settings and Teams and Projects and choose Copy code again. You do not have permission right now.'
 }
@@ -19335,47 +16709,34 @@ function fallbackCloneRetryErrorMessage() {
   return 'Open Settings and Teams and Projects, check the code link and saved code access, then choose Copy code again for this project in the list. Forge could not copy code into the project.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags generic code copy retry button labels', () => {
-    const cwd = fixture({
+  flagsCopy('flags generic code copy retry button labels', {
+    files: {
       'src/app/features/manage-project/ui/CloneStatusBadge.tsx': `
 export function CloneStatusBadge({ retrying }) {
   return <button>{retrying ? 'Trying…' : 'Try again'}</button>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'clone-retry-button-copy',
-          location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'clone-retry-button-copy',
+        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:3',
+      },
+    ],
   })
 
-  it('accepts code copy retry buttons that name the copy action', () => {
-    const cwd = fixture({
-      'src/app/features/manage-project/ui/CloneStatusBadge.tsx': `
+  acceptsCopy('accepts code copy retry buttons that name the copy action', {
+    'src/app/features/manage-project/ui/CloneStatusBadge.tsx': `
 export function CloneStatusBadge({ retrying }) {
   return <button>{retrying ? 'Copying code…' : 'Copy code again'}</button>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags code import status and recovery labels that do not match copy wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags code import status and recovery labels that do not match copy wording', {
+    files: {
       'src/app/features/manage-project/ui/CloneStatusBadge.tsx': `
 const VISUALS = {
   queued: { label: 'Code import queued' },
@@ -19386,36 +16747,29 @@ function cloneFailureMessage() {
   return 'Forge could not finish the code import.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'clone-status-label-copy',
-          location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'clone-status-label-copy',
-          location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'clone-status-label-copy',
-          location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'clone-status-label-copy',
-          location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:8',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'clone-status-label-copy',
+        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:3',
+      },
+      {
+        type: 'clone-status-label-copy',
+        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:4',
+      },
+      {
+        type: 'clone-status-label-copy',
+        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:5',
+      },
+      {
+        type: 'clone-status-label-copy',
+        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:8',
+      },
+    ],
   })
 
-  it('accepts code copy status labels that describe the user-visible action', () => {
-    const cwd = fixture({
-      'src/app/features/manage-project/ui/CloneStatusBadge.tsx': `
+  acceptsCopy('accepts code copy status labels that describe the user-visible action', {
+    'src/app/features/manage-project/ui/CloneStatusBadge.tsx': `
 const VISUALS = {
   queued: { label: 'Code copy waiting' },
   cloning: { label: 'Copying code…' },
@@ -19423,36 +16777,26 @@ const VISUALS = {
   failed: { label: 'Code copy needs help' },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags direct rendering of code import failure details', () => {
-    const cwd = fixture({
+  flagsCopy('flags direct rendering of code import failure details', {
+    files: {
       'src/app/features/manage-project/ui/CloneStatusBadge.tsx': `
 export function CloneStatusBadge({ clone }) {
   return <p>{clone.errorMessage}</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'clone-failure-message-copy',
-          location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'clone-failure-message-copy',
+        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:3',
+      },
+    ],
   })
 
-  it('accepts code import failure summaries that do not expose raw details', () => {
-    const cwd = fixture({
-      'src/app/features/manage-project/ui/CloneStatusBadge.tsx': `
+  acceptsCopy('accepts code import failure summaries that do not expose raw details', {
+    'src/app/features/manage-project/ui/CloneStatusBadge.tsx': `
 function cloneFailureMessage(clone) {
   if (clone.errorClass === 'auth') {
     return 'Open Settings and Code access, check saved access for this code project, then choose Copy code again. The code website rejected Forge access.'
@@ -19460,13 +16804,10 @@ function cloneFailureMessage(clone) {
   return 'Open Settings and Teams and Projects, check the code link and saved code access, then choose Copy code again. Forge could not finish copying code.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags code copy failure summaries that fall back to repository wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags code copy failure summaries that fall back to repository wording', {
+    files: {
       'src/app/features/manage-project/ui/CloneStatusBadge.tsx': `
 function authFailureMessage() {
   return 'Check saved code access for this repository, then try copying code again.'
@@ -19478,47 +16819,40 @@ function timeoutFailureMessage() {
   return 'The repository took too long to respond.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'clone-failure-repository-copy',
-          sample: expect.stringContaining('this repository'),
-        }),
-        expect.objectContaining({
-          type: 'clone-failure-repository-copy',
-          sample: expect.stringContaining('repository host'),
-        }),
-        expect.objectContaining({
-          type: 'clone-failure-repository-copy',
-          sample: expect.stringContaining('The repository'),
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'clone-failure-repository-copy',
+        sample: expect.stringContaining('this repository'),
+      },
+      {
+        type: 'clone-failure-repository-copy',
+        sample: expect.stringContaining('repository host'),
+      },
+      {
+        type: 'clone-failure-repository-copy',
+        sample: expect.stringContaining('The repository'),
+      },
+    ],
   })
 
-  it('accepts recovery copy that gives one clear load step', () => {
-    const cwd = fixture({
-      'src/app/features/board/boardErrorMessages.ts': `
+  acceptsCopy('accepts recovery copy that gives one clear load step', {
+    'src/app/features/board/boardErrorMessages.ts': `
 function serviceRecoveryMessage(action) {
   return 'Choose Refresh tasks to load tasks. If it still fails, ask an owner or admin to check task board access.'
 }
 `,
-      'src/app/features/detail/taskDetailErrorMessages.ts': `
+    'src/app/features/detail/taskDetailErrorMessages.ts': `
 function serviceRecoveryMessage(action) {
   return 'Open this task again from the Tasks page to load saved notes and work history. If it still fails, ask an owner or admin to check task details access.'
 }
 `,
-      'src/app/features/context/approvalQueueErrorMessages.ts': `
+    'src/app/features/context/approvalQueueErrorMessages.ts': `
 function serviceRecoveryMessage(action) {
   return 'Choose Load context items again so you see the latest context items. Context items could not load. If it still fails, ask an owner or admin to check Context access.'
 }
 `,
-      'src/app/entities/navigation/model/navigation.store.ts': `
+    'src/app/entities/navigation/model/navigation.store.ts': `
 function navigationActionErrorMessage(actionPhrase) {
   return 'Check your connection, then open the left menu and try to load task queues again.'
 }
@@ -19526,13 +16860,10 @@ function serviceRecoveryMessage() {
   return 'Open the left menu to load team and project links. If it still fails, ask an owner or admin to check the left menu.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags saved item review errors that start with the failure instead of the next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags saved item review errors that start with the failure instead of the next step', {
+    files: {
       'src/app/features/context/approvalQueueErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   approveCandidate: 'The item was not approved. Check who can reuse it and the original task preview, then try again.',
@@ -19555,52 +16886,45 @@ function network() {
   return 'Forge could not connect while saving this review decision. Check your connection, then try again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'approval-queue-error-copy',
-          location: 'src/app/features/context/approvalQueueErrorMessages.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'approval-queue-error-copy',
-          location: 'src/app/features/context/approvalQueueErrorMessages.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'approval-queue-error-copy',
-          location: 'src/app/features/context/approvalQueueErrorMessages.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'approval-queue-error-copy',
-          location: 'src/app/features/context/approvalQueueErrorMessages.ts:8',
-        }),
-        expect.objectContaining({
-          type: 'approval-queue-error-copy',
-          location: 'src/app/features/context/approvalQueueErrorMessages.ts:11',
-        }),
-        expect.objectContaining({
-          type: 'approval-queue-error-copy',
-          location: 'src/app/features/context/approvalQueueErrorMessages.ts:14',
-        }),
-        expect.objectContaining({
-          type: 'approval-queue-error-copy',
-          location: 'src/app/features/context/approvalQueueErrorMessages.ts:17',
-        }),
-        expect.objectContaining({
-          type: 'approval-queue-error-copy',
-          location: 'src/app/features/context/approvalQueueErrorMessages.ts:20',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'approval-queue-error-copy',
+        location: 'src/app/features/context/approvalQueueErrorMessages.ts:3',
+      },
+      {
+        type: 'approval-queue-error-copy',
+        location: 'src/app/features/context/approvalQueueErrorMessages.ts:4',
+      },
+      {
+        type: 'approval-queue-error-copy',
+        location: 'src/app/features/context/approvalQueueErrorMessages.ts:5',
+      },
+      {
+        type: 'approval-queue-error-copy',
+        location: 'src/app/features/context/approvalQueueErrorMessages.ts:8',
+      },
+      {
+        type: 'approval-queue-error-copy',
+        location: 'src/app/features/context/approvalQueueErrorMessages.ts:11',
+      },
+      {
+        type: 'approval-queue-error-copy',
+        location: 'src/app/features/context/approvalQueueErrorMessages.ts:14',
+      },
+      {
+        type: 'approval-queue-error-copy',
+        location: 'src/app/features/context/approvalQueueErrorMessages.ts:17',
+      },
+      {
+        type: 'approval-queue-error-copy',
+        location: 'src/app/features/context/approvalQueueErrorMessages.ts:20',
+      },
+    ],
   })
 
-  it('accepts saved item review errors that start with the next step', () => {
-    const cwd = fixture({
-      'src/app/features/context/approvalQueueErrorMessages.ts': `
+  acceptsCopy('accepts saved item review errors that start with the next step', {
+    'src/app/features/context/approvalQueueErrorMessages.ts': `
 const ACTION_FALLBACKS = {
   approveCandidate: 'Check who can reuse it and the original task details, then save the item again. The item was not saved.',
   loadQueue: 'Choose Load context items again so you see the latest context items. Context items could not load.',
@@ -19622,13 +16946,10 @@ function network() {
   return 'Check your connection, then try this saved item action again. Forge could not connect while saving your choice.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task saved-item detail copy that exposes run-detail jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags task saved-item detail copy that exposes run-detail jargon', {
+    files: {
       'src/app/features/detail/ContextTab.tsx': `
 function ContextEmptyState() {
   return 'No saved notes or run details yet. Work run 1 helped during this run.'
@@ -19677,65 +16998,58 @@ function emptyChart() {
   return 'Tool use appears after an agent runs a task.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'context-work-history-copy',
-          location: 'src/app/features/detail/ContextTab.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'context-work-history-copy',
-          location: 'src/app/features/detail/ContextEvidenceList.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'context-work-history-copy',
-          location: 'src/app/features/detail/ContextEvidenceList.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'context-work-history-copy',
-          location: 'src/app/features/detail/ContextCandidatesList.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'context-work-history-copy',
-          location: 'src/app/features/chat/ToolCallDetail.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'context-work-history-copy',
-          location: 'src/app/features/board/KanbanColumn.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'context-work-history-copy',
-          location: 'src/app/entities/context/ui/FeedbackControls.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'context-work-history-copy',
-          location: 'src/app/features/inbox/InboxView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'context-work-history-copy',
-          location: 'src/app/features/billing/UsageMeter.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'context-work-history-copy',
-          location: 'src/app/features/analytics/AnalyticsDashboard.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'context-work-history-copy',
+        location: 'src/app/features/detail/ContextTab.tsx:3',
+      },
+      {
+        type: 'context-work-history-copy',
+        location: 'src/app/features/detail/ContextEvidenceList.tsx:3',
+      },
+      {
+        type: 'context-work-history-copy',
+        location: 'src/app/features/detail/ContextEvidenceList.tsx:6',
+      },
+      {
+        type: 'context-work-history-copy',
+        location: 'src/app/features/detail/ContextCandidatesList.tsx:3',
+      },
+      {
+        type: 'context-work-history-copy',
+        location: 'src/app/features/chat/ToolCallDetail.tsx:3',
+      },
+      {
+        type: 'context-work-history-copy',
+        location: 'src/app/features/board/KanbanColumn.tsx:3',
+      },
+      {
+        type: 'context-work-history-copy',
+        location: 'src/app/entities/context/ui/FeedbackControls.tsx:3',
+      },
+      {
+        type: 'context-work-history-copy',
+        location: 'src/app/features/inbox/InboxView.tsx:3',
+      },
+      {
+        type: 'context-work-history-copy',
+        location: 'src/app/features/billing/UsageMeter.tsx:3',
+      },
+      {
+        type: 'context-work-history-copy',
+        location: 'src/app/features/analytics/AnalyticsDashboard.tsx:3',
+      },
+    ],
   })
 
-  it('accepts task saved-item and work copy that uses work history wording', () => {
-    const cwd = fixture({
-      'src/app/features/detail/ContextTab.tsx': `
+  acceptsCopy('accepts task saved-item and work copy that uses work history wording', {
+    'src/app/features/detail/ContextTab.tsx': `
 function ContextEmptyState() {
   return 'No saved notes or work history yet. Check 1 helped during this task.'
 }
 `,
-      'src/app/features/detail/ContextEvidenceList.tsx': `
+    'src/app/features/detail/ContextEvidenceList.tsx': `
 function evidenceTitle() {
   return 'Work details'
 }
@@ -19743,43 +17057,40 @@ function payloadSummary() {
   return 'Additional work details with 2 pieces of information.'
 }
 `,
-      'src/app/features/detail/ContextCandidatesList.tsx': `
+    'src/app/features/detail/ContextCandidatesList.tsx': `
 function sectionDescription() {
   return 'These are suggested notes from this task.'
 }
 `,
-      'src/app/features/board/KanbanColumn.tsx': `
+    'src/app/features/board/KanbanColumn.tsx': `
 function emptyState() {
   return 'No work in progress'
 }
 `,
-      'src/app/entities/context/ui/FeedbackControls.tsx': `
+    'src/app/entities/context/ui/FeedbackControls.tsx': `
 function feedbackHelp() {
   return 'Your answer helps future tasks choose safer context items.'
 }
 `,
-      'src/app/features/inbox/InboxView.tsx': `
+    'src/app/features/inbox/InboxView.tsx': `
 function nextStepDescription() {
   return 'Fixing it keeps future agent work from failing.'
 }
 `,
-      'src/app/features/billing/UsageMeter.tsx': `
+    'src/app/features/billing/UsageMeter.tsx': `
 function highAction() {
   return 'Check busy agents before more agent work is blocked.'
 }
 `,
-      'src/app/features/analytics/AnalyticsDashboard.tsx': `
+    'src/app/features/analytics/AnalyticsDashboard.tsx': `
 function emptyChart() {
   return 'Tool use appears after an agent finishes a task.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task result record titles that expose source-type jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags task result record titles that expose source-type jargon', {
+    files: {
       'src/app/features/detail/ContextEvidenceList.tsx': `
 function evidenceTitle(item) {
   if (item.sourceType === 'task_result') return 'Task result'
@@ -19787,32 +17098,25 @@ function evidenceTitle(item) {
   if (item.sourceType === 'source_message') return 'Source message'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'context-evidence-source-title-copy',
-          location: 'src/app/features/detail/ContextEvidenceList.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'context-evidence-source-title-copy',
-          location: 'src/app/features/detail/ContextEvidenceList.tsx:4',
-        }),
-        expect.objectContaining({
-          type: 'context-evidence-source-title-copy',
-          location: 'src/app/features/detail/ContextEvidenceList.tsx:5',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'context-evidence-source-title-copy',
+        location: 'src/app/features/detail/ContextEvidenceList.tsx:3',
+      },
+      {
+        type: 'context-evidence-source-title-copy',
+        location: 'src/app/features/detail/ContextEvidenceList.tsx:4',
+      },
+      {
+        type: 'context-evidence-source-title-copy',
+        location: 'src/app/features/detail/ContextEvidenceList.tsx:5',
+      },
+    ],
   })
 
-  it('accepts task result record titles that explain what users are checking', () => {
-    const cwd = fixture({
-      'src/app/features/detail/ContextEvidenceList.tsx': `
+  acceptsCopy('accepts task result record titles that explain what users are checking', {
+    'src/app/features/detail/ContextEvidenceList.tsx': `
 function evidenceTitle(item) {
   if (item.sourceType === 'task_result') return 'Final answer'
   if (item.sourceType === 'tool_call') return 'Step the agent took'
@@ -19820,47 +17124,34 @@ function evidenceTitle(item) {
   return 'Work details'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags inbox needs-action empty copy that says nothing instead of caught up', () => {
-    const cwd = fixture({
+  flagsCopy('flags inbox needs-action empty copy that says nothing instead of caught up', {
+    files: {
       'src/app/features/inbox/InboxView.tsx': `
 function needsActionEmptyState() {
   return 'Nothing needs action right now'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'inbox-needs-action-empty-copy',
-          location: 'src/app/features/inbox/InboxView.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'inbox-needs-action-empty-copy',
+        location: 'src/app/features/inbox/InboxView.tsx:3',
+      },
+    ],
   })
 
-  it('accepts inbox needs-action empty copy that says the user is caught up', () => {
-    const cwd = fixture({
-      'src/app/features/inbox/InboxView.tsx': `
+  acceptsCopy('accepts inbox needs-action empty copy that says the user is caught up', {
+    'src/app/features/inbox/InboxView.tsx': `
 function needsActionEmptyState() {
   return 'You are caught up on action items'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags inbox guidance that tells beginners to review updates', () => {
-    const cwd = fixture({
+  flagsCopy('flags inbox guidance that tells beginners to review updates', {
+    files: {
       'src/app/features/inbox/InboxView.tsx': `
 function inboxHeader() {
   return 'Completed work can wait until review time.'
@@ -19875,36 +17166,29 @@ function toolUpdateTitle() {
   return 'Review the latest agent tool update'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'inbox-review-guidance-copy',
-          location: 'src/app/features/inbox/InboxView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'inbox-review-guidance-copy',
-          location: 'src/app/features/inbox/InboxView.tsx:6',
-        }),
-        expect.objectContaining({
-          type: 'inbox-review-guidance-copy',
-          location: 'src/app/features/inbox/InboxView.tsx:9',
-        }),
-        expect.objectContaining({
-          type: 'inbox-review-guidance-copy',
-          location: 'src/app/features/inbox/InboxView.tsx:12',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'inbox-review-guidance-copy',
+        location: 'src/app/features/inbox/InboxView.tsx:3',
+      },
+      {
+        type: 'inbox-review-guidance-copy',
+        location: 'src/app/features/inbox/InboxView.tsx:6',
+      },
+      {
+        type: 'inbox-review-guidance-copy',
+        location: 'src/app/features/inbox/InboxView.tsx:9',
+      },
+      {
+        type: 'inbox-review-guidance-copy',
+        location: 'src/app/features/inbox/InboxView.tsx:12',
+      },
+    ],
   })
 
-  it('accepts inbox guidance that uses check or open wording', () => {
-    const cwd = fixture({
-      'src/app/features/inbox/InboxView.tsx': `
+  acceptsCopy('accepts inbox guidance that uses check or open wording', {
+    'src/app/features/inbox/InboxView.tsx': `
 function inboxHeader() {
   return 'Completed work can wait until you have time to check it.'
 }
@@ -19918,33 +17202,26 @@ function toolUpdateTitle() {
   return 'Check the latest agent tool update'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags inbox load errors that start with the failure summary', () => {
-    const cwd = fixture({
+  flagsCopy('flags inbox load errors that start with the failure summary', {
+    files: {
       'src/app/features/inbox/InboxView.tsx': `
 function InboxLoadError() {
   return 'Saved updates could not be loaded, but new live updates will still appear here. Check your connection, then choose Load updates again.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'inbox-load-error-copy',
         location: 'src/app/features/inbox/InboxView.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('flags inbox recovery copy that sends beginners to reload or refresh inbox', () => {
-    const cwd = fixture({
+  flagsCopy('flags inbox recovery copy that sends beginners to reload or refresh inbox', {
+    files: {
       'src/app/features/inbox/InboxView.tsx': `
 function InboxLoadError() {
   return 'Check your connection, then reload the inbox.'
@@ -19953,60 +17230,45 @@ function InboxEmptyState() {
   return 'Open another filter or refresh the inbox if you expected recent updates.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'inbox-reload-copy',
-          location: 'src/app/features/inbox/InboxView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'inbox-reload-copy',
-          location: 'src/app/features/inbox/InboxView.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'inbox-reload-copy',
+        location: 'src/app/features/inbox/InboxView.tsx:3',
+      },
+      {
+        type: 'inbox-reload-copy',
+        location: 'src/app/features/inbox/InboxView.tsx:6',
+      },
+    ],
   })
 
-  it('accepts inbox load errors that name the visible load-again action', () => {
-    const cwd = fixture({
-      'src/app/features/inbox/InboxView.tsx': `
+  acceptsCopy('accepts inbox load errors that name the visible load-again action', {
+    'src/app/features/inbox/InboxView.tsx': `
 function InboxLoadError() {
   return 'Check your connection, then choose Load updates again. Saved updates could not be loaded, but new live updates will still appear here.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags recoverable failure copy without a next action', () => {
-    const cwd = fixture({
+  flagsCopy('flags recoverable failure copy without a next action', {
+    files: {
       'src/app/features/tasks/TaskFailure.tsx': `
 export function TaskFailure() {
   return <p>The task could not be started.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'error-next-action',
         location: 'src/app/features/tasks/TaskFailure.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts recoverable failure copy with a nearby next action', () => {
-    const cwd = fixture({
-      'src/app/features/tasks/TaskFailure.tsx': `
+  acceptsCopy('accepts recoverable failure copy with a nearby next action', {
+    'src/app/features/tasks/TaskFailure.tsx': `
 export function TaskFailure() {
   return (
     <section>
@@ -20016,47 +17278,37 @@ export function TaskFailure() {
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags failed task card next steps that tell beginners to fix an error', () => {
-    const cwd = fixture({
+  flagsCopy('flags failed task card next steps that tell beginners to fix an error', {
+    files: {
       'src/app/features/board/TaskCard.tsx': `
 function taskNextStep() {
   return 'Open details, fix the error, then retry.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-recovery-status-copy',
-          location: 'src/app/features/board/TaskCard.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-recovery-status-copy',
+        location: 'src/app/features/board/TaskCard.tsx:3',
+      },
+    ],
   })
 
-  it('accepts failed task card next steps that point to task details and the recovery note', () => {
-    const cwd = fixture({
+  acceptsCopy(
+    'accepts failed task card next steps that point to task details and the recovery note',
+    {
       'src/app/features/board/TaskCard.tsx': `
 function taskNextStep() {
   return 'Open task details, read the recovery note, then retry.'
 }
 `,
-    })
+    }
+  )
 
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
-  })
-
-  it('flags task recovery entry points that say open details without naming task details', () => {
-    const cwd = fixture({
+  flagsCopy('flags task recovery entry points that say open details without naming task details', {
+    files: {
       'src/app/features/board/TaskCard.tsx': `
 function taskNextStep() {
   return 'Open details, review the recovery note, then retry.'
@@ -20072,53 +17324,43 @@ export function AttentionZone() {
   return <button>Open details</button>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-recovery-details-copy',
-          location: 'src/app/features/board/TaskCard.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-recovery-details-copy',
-          location: 'src/app/features/feed/FeedItem.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-recovery-details-copy',
-          location: 'src/app/features/feed/AttentionZone.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-recovery-details-copy',
+        location: 'src/app/features/board/TaskCard.tsx:3',
+      },
+      {
+        type: 'task-recovery-details-copy',
+        location: 'src/app/features/feed/FeedItem.tsx:3',
+      },
+      {
+        type: 'task-recovery-details-copy',
+        location: 'src/app/features/feed/AttentionZone.tsx:3',
+      },
+    ],
   })
 
-  it('accepts task recovery entry points that name task details', () => {
-    const cwd = fixture({
-      'src/app/features/board/TaskCard.tsx': `
+  acceptsCopy('accepts task recovery entry points that name task details', {
+    'src/app/features/board/TaskCard.tsx': `
 function taskNextStep() {
   return 'Open task details, read the recovery note, then retry.'
 }
 `,
-      'src/app/features/feed/FeedItem.tsx': `
+    'src/app/features/feed/FeedItem.tsx': `
 function displayFeedDetail() {
   return 'Open task details to read the recovery note, then retry or choose another agent.'
 }
 `,
-      'src/app/features/feed/AttentionZone.tsx': `
+    'src/app/features/feed/AttentionZone.tsx': `
 export function AttentionZone() {
   return <button>Open task details</button>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task failure previews that say open details without naming the task details', () => {
-    const cwd = fixture({
+  flagsCopy('flags task failure previews that say open details without naming the task details', {
+    files: {
       'src/app/shared/lib/taskFailureCopy.ts': `
 export function taskFailurePreview() {
   return 'Stopped before finishing. Open details to see what happened and retry.'
@@ -20127,28 +17369,21 @@ export function taskBlockedPreview() {
   return 'This task needs help before it can continue. Open details, review the latest update, then retry or ask an owner for help.'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-failure-details-copy',
-          location: 'src/app/shared/lib/taskFailureCopy.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'task-failure-details-copy',
-          location: 'src/app/shared/lib/taskFailureCopy.ts:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-failure-details-copy',
+        location: 'src/app/shared/lib/taskFailureCopy.ts:3',
+      },
+      {
+        type: 'task-failure-details-copy',
+        location: 'src/app/shared/lib/taskFailureCopy.ts:6',
+      },
+    ],
   })
 
-  it('accepts task failure previews that name task details and latest updates', () => {
-    const cwd = fixture({
-      'src/app/shared/lib/taskFailureCopy.ts': `
+  acceptsCopy('accepts task failure previews that name task details and latest updates', {
+    'src/app/shared/lib/taskFailureCopy.ts': `
 export function taskFailurePreview() {
   return 'Stopped before finishing. Open the task details, check the latest update, then retry when ready.'
 }
@@ -20156,13 +17391,10 @@ export function taskBlockedPreview() {
   return 'This task needs help before it can continue. Open the task details, check the latest update, then retry or ask an owner for help.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags blocked task approval copy that uses approval jargon', () => {
-    const cwd = fixture({
+  flagsCopy('flags blocked task approval copy that uses approval jargon', {
+    files: {
       'src/app/shared/lib/taskFailureCopy.ts': `
 export function taskBlockedPreview() {
   return 'Review the approval request, then approve or decline it.'
@@ -20171,103 +17403,77 @@ export function beginnerBlockedHint() {
   return 'Waiting on approval'
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-blocked-approval-copy',
-          location: 'src/app/shared/lib/taskFailureCopy.ts:3',
-        }),
-        expect.objectContaining({
-          type: 'task-blocked-approval-copy',
-          location: 'src/app/shared/lib/taskFailureCopy.ts:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-blocked-approval-copy',
+        location: 'src/app/shared/lib/taskFailureCopy.ts:3',
+      },
+      {
+        type: 'task-blocked-approval-copy',
+        location: 'src/app/shared/lib/taskFailureCopy.ts:6',
+      },
+    ],
   })
 
-  it('accepts blocked task copy that points to task details and visible choices', () => {
-    const cwd = fixture({
-      'src/app/shared/lib/taskFailureCopy.ts': `
+  acceptsCopy('accepts blocked task copy that points to task details and visible choices', {
+    'src/app/shared/lib/taskFailureCopy.ts': `
 export function taskBlockedPreview() {
 	  return 'Open the task details, read what the agent needs, then choose Allow and continue.'
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags failed task board empty copy that uses retry-path wording', () => {
-    const cwd = fixture({
+  flagsCopy('flags failed task board empty copy that uses retry-path wording', {
+    files: {
       'src/app/features/board/KanbanColumn.tsx': `
 const COLUMN_EMPTY_STATE = {
   failed: { title: 'Retry paths appear here after a task stops', detail: 'Review the recovery note and retry path.' },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'task-recovery-status-copy',
         location: 'src/app/features/board/KanbanColumn.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts failed task board empty copy that uses retry-step wording', () => {
-    const cwd = fixture({
-      'src/app/features/board/KanbanColumn.tsx': `
+  acceptsCopy('accepts failed task board empty copy that uses retry-step wording', {
+    'src/app/features/board/KanbanColumn.tsx': `
 const COLUMN_EMPTY_STATE = {
   failed: { title: 'Retry steps appear here after a task stops', detail: 'Read the recovery note and retry steps.' },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task detail reuse copy that describes a save-for-next-time path', () => {
-    const cwd = fixture({
+  flagsCopy('flags task detail reuse copy that describes a save-for-next-time path', {
+    files: {
       'src/app/features/detail/document/TaskDocumentBody.tsx': `
 function TaskDocumentBody() {
   return <p>The save-for-next-time path becomes available once useful work is completed.</p>
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    },
+    exact: [
+      {
         type: 'task-reuse-path-copy',
         location: 'src/app/features/detail/document/TaskDocumentBody.tsx:3',
-      }),
-    ])
+      },
+    ],
   })
 
-  it('accepts task detail reuse copy that describes a save-for-next-time option', () => {
-    const cwd = fixture({
-      'src/app/features/detail/document/TaskDocumentBody.tsx': `
+  acceptsCopy('accepts task detail reuse copy that describes a save-for-next-time option', {
+    'src/app/features/detail/document/TaskDocumentBody.tsx': `
 function TaskDocumentBody() {
   return <p>The save-for-next-time option becomes available once useful work is completed.</p>
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags failed task list and detail copy that still asks beginners to read failures', () => {
-    const cwd = fixture({
+  flagsCopy('flags failed task list and detail copy that still asks beginners to read failures', {
+    files: {
       'src/app/features/list/ListView.tsx': `
 function taskNextAction() {
   return 'Open it, read the failure, then retry only after the cause is clear.'
@@ -20278,44 +17484,34 @@ function nextActionForTask() {
   return { title: 'Triage failure' }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-recovery-status-copy',
-          location: 'src/app/features/list/ListView.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-recovery-status-copy',
-          location: 'src/app/features/detail/document/TaskDocumentBody.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-recovery-status-copy',
+        location: 'src/app/features/list/ListView.tsx:3',
+      },
+      {
+        type: 'task-recovery-status-copy',
+        location: 'src/app/features/detail/document/TaskDocumentBody.tsx:3',
+      },
+    ],
   })
 
-  it('accepts task list and detail recovery copy that points to the next step', () => {
-    const cwd = fixture({
-      'src/app/features/list/ListView.tsx': `
+  acceptsCopy('accepts task list and detail recovery copy that points to the next step', {
+    'src/app/features/list/ListView.tsx': `
 function taskNextAction() {
   return 'Open it, read the recovery note, then retry only after the next step is clear.'
 }
 `,
-      'src/app/features/detail/document/TaskDocumentBody.tsx': `
+    'src/app/features/detail/document/TaskDocumentBody.tsx': `
 function nextActionForTask() {
   return { title: 'Check retry steps' }
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags task detail empty copy that leaves beginners without a next step', () => {
-    const cwd = fixture({
+  flagsCopy('flags task detail empty copy that leaves beginners without a next step', {
+    files: {
       'src/app/features/detail/document/TaskDocumentBody.tsx': `
 function Work() {
   return (
@@ -20326,27 +17522,21 @@ function Work() {
   )
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-detail-empty-copy',
-          location: 'src/app/features/detail/document/TaskDocumentBody.tsx:5',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-empty-copy',
-          location: 'src/app/features/detail/document/TaskDocumentBody.tsx:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-detail-empty-copy',
+        location: 'src/app/features/detail/document/TaskDocumentBody.tsx:5',
+      },
+      {
+        type: 'task-detail-empty-copy',
+        location: 'src/app/features/detail/document/TaskDocumentBody.tsx:6',
+      },
+    ],
   })
 
-  it('flags canceled task detail titles that describe a dead end', () => {
-    const cwd = fixture({
+  flagsCopy('flags canceled task detail titles that describe a dead end', {
+    files: {
       'src/app/features/detail/document/TaskDocumentBody.tsx': `
 function nextActionForTask() {
   return { title: 'No current work' }
@@ -20357,28 +17547,21 @@ function taskCheckIn() {
   return { title: 'No current agent work' }
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'task-detail-empty-copy',
-          location: 'src/app/features/detail/document/TaskDocumentBody.tsx:3',
-        }),
-        expect.objectContaining({
-          type: 'task-detail-empty-copy',
-          location: 'src/app/features/detail/HistoryTab.tsx:3',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'task-detail-empty-copy',
+        location: 'src/app/features/detail/document/TaskDocumentBody.tsx:3',
+      },
+      {
+        type: 'task-detail-empty-copy',
+        location: 'src/app/features/detail/HistoryTab.tsx:3',
+      },
+    ],
   })
 
-  it('accepts task detail empty copy that points beginners to the next step', () => {
-    const cwd = fixture({
-      'src/app/features/detail/document/TaskDocumentBody.tsx': `
+  acceptsCopy('accepts task detail empty copy that points beginners to the next step', {
+    'src/app/features/detail/document/TaskDocumentBody.tsx': `
 function Work() {
   return (
     <>
@@ -20388,27 +17571,20 @@ function Work() {
   )
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('ignores parser regexes and cleanup regexes inside error message helpers', () => {
-    const cwd = fixture({
-      'src/app/features/chat/chatErrorMessage.ts': `
+  acceptsCopy('ignores parser regexes and cleanup regexes inside error message helpers', {
+    'src/app/features/chat/chatErrorMessage.ts': `
 const GENERIC_BODY_TEXT = /^(Unauthorized|Forbidden|Not Found|Internal Server Error)$/i
 
 export function cleanMessage(value: string) {
   return value.replace(/\\s+Details?:\\s*(Unauthorized|Forbidden|Not Found|Internal Server Error)\\.?$/i, '')
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 
-  it('flags connection status copy that only reports a disconnected state', () => {
-    const cwd = fixture({
+  flagsCopy('flags connection status copy that only reports a disconnected state', {
+    files: {
       'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   errors: {
@@ -20427,44 +17603,37 @@ export const zh = {
   },
 }
 `,
-    })
-
-    const result = checkBeginnerUxCopy({ cwd })
-
-    expect(result.ok).toBe(false)
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'common-connection-status-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'common-connection-status-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'common-connection-status-copy',
-          location: 'src/app/shared/i18n/locales/en.ts:6',
-        }),
-        expect.objectContaining({
-          type: 'common-connection-status-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:4',
-        }),
-        expect.objectContaining({
-          type: 'common-connection-status-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:5',
-        }),
-        expect.objectContaining({
-          type: 'common-connection-status-copy',
-          location: 'src/app/shared/i18n/locales/zh.ts:6',
-        }),
-      ])
-    )
+    },
+    contains: [
+      {
+        type: 'common-connection-status-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:4',
+      },
+      {
+        type: 'common-connection-status-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:5',
+      },
+      {
+        type: 'common-connection-status-copy',
+        location: 'src/app/shared/i18n/locales/en.ts:6',
+      },
+      {
+        type: 'common-connection-status-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:4',
+      },
+      {
+        type: 'common-connection-status-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:5',
+      },
+      {
+        type: 'common-connection-status-copy',
+        location: 'src/app/shared/i18n/locales/zh.ts:6',
+      },
+    ],
   })
 
-  it('accepts connection status copy that explains recovery and refresh timing', () => {
-    const cwd = fixture({
-      'src/app/shared/i18n/locales/en.ts': `
+  acceptsCopy('accepts connection status copy that explains recovery and refresh timing', {
+    'src/app/shared/i18n/locales/en.ts': `
 export const en = {
   errors: {
     connectionLost:
@@ -20474,8 +17643,5 @@ export const en = {
   },
 }
 `,
-    })
-
-    expect(checkBeginnerUxCopy({ cwd })).toEqual({ ok: true, findings: [] })
   })
 })

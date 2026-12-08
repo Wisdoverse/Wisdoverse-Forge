@@ -5,6 +5,9 @@ import { useAgentsStore } from '@app/entities/agent'
 import { useNavigationStore } from '@app/entities/navigation'
 import { useSettingsStore } from '@app/entities/settings'
 import { agentGroupApi } from '@app/entities/navigation/agent-group'
+import * as legacy from '@app/shared/api/legacy'
+import { createAgentAPI } from '@app/shared/api/legacy/AgentAPI'
+import { modalNameCases } from '../../support/fixtures/modal-name-cases'
 
 vi.mock('@app/entities/navigation/agent-group', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@app/entities/navigation/agent-group')>()
@@ -1401,6 +1404,108 @@ describe('CreateAgentModal', () => {
     })
     expect(payload).not.toHaveProperty('cliTool')
   })
+
+  test('prop_ui_state_agent_creation_rejects_blank_names_and_missing_models', async () => {
+    const fetchAgent = vi.fn<typeof fetch>()
+    const agentApi = vi
+      .spyOn(legacy, 'getAgentApi')
+      .mockReturnValue(createAgentAPI('/api/v1', undefined, fetchAgent))
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined)
+    const previousCreate = useAgentsStore.getState().createAgent
+    useAgentsStore.setState({ createAgent: useAgentsStore.getInitialState().createAgent })
+    selectProject()
+
+    const cases = [
+      ...modalNameCases.map((item) => ({ ...item, provider: false })),
+      { label: 'missing provider model', input: 'Provider Worker', expected: null, provider: true },
+    ]
+    try {
+      for (const { label, input, expected, provider } of cases) {
+        useAgentsStore.getState().reset()
+        useAgentsStore.getState().setCreateModalOpen(true)
+        fetchAgent.mockReset()
+        scroll.mockClear()
+        if (expected !== null) {
+          fetchAgent
+            .mockResolvedValueOnce(
+              Response.json({
+                ok: true,
+                agent: {
+                  id: 'agent-1',
+                  name: expected,
+                  status: 'idle',
+                  cliTool: 'codex',
+                  createdAt: 0,
+                  lastActivity: 0,
+                },
+              })
+            )
+            .mockResolvedValueOnce(Response.json({ ok: true }))
+        }
+        if (provider) {
+          useSettingsStore.setState({
+            providers: [
+              {
+                id: 'provider-broken',
+                provider: 'anthropic',
+                displayName: 'Anthropic',
+                model: '',
+                priority: 1,
+                isEnabled: true,
+                isDefault: true,
+                lastTestStatus: 'passed',
+              },
+            ],
+          })
+        }
+
+        render(<CreateAgentModal />)
+        if (provider) {
+          fireEvent.click(screen.getByRole('radio', { name: /simple chat agent/i }))
+        } else {
+          fireEvent.click(screen.getByRole('radio', { name: /project files/i }))
+          fireEvent.change(screen.getByRole('combobox', { name: /^tool for file changes$/i }), {
+            target: { value: 'codex' },
+          })
+        }
+        fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: input } })
+        fireEvent.click(screen.getByRole('button', { name: /^add agent$/i }))
+
+        if (expected === null) {
+          const alert = await screen.findByRole('alert')
+          expect(alert, label).toBeVisible()
+          expect(alert, label).toHaveAttribute('aria-live', 'polite')
+          expect(alert, label).toHaveTextContent(
+            provider
+              ? 'Open AI services in Settings, choose Check connection for this service, then come back when it shows Ready.'
+              : 'Name this agent before creating it.'
+          )
+          await waitFor(() => expect(scroll.mock.contexts, label).toContain(alert))
+          expect(fetchAgent, label).not.toHaveBeenCalled()
+          expect(screen.getByRole('dialog'), label).toBeVisible()
+        } else {
+          await waitFor(() => expect(screen.queryByRole('dialog'), label).toBeNull())
+          const requests = fetchAgent.mock.calls.map(([url, init]) => [url, init?.method])
+          expect(requests, label).toEqual([
+            ['/api/v1/agents', 'POST'],
+            ['/api/v1/agents/agent-1/start', 'POST'],
+          ])
+          expect(JSON.parse(String(fetchAgent.mock.calls[0][1]?.body)), label).toEqual({
+            name: expected,
+            cwd: '/workspace',
+            workspaceId: 'w1',
+            projectId: 'p1',
+            cliTool: 'codex',
+          })
+        }
+        cleanup()
+      }
+    } finally {
+      scroll.mockRestore()
+      agentApi.mockRestore()
+      useAgentsStore.setState({ createAgent: previousCreate })
+    }
+  }, 30_000)
 
   test('whitespace-only name shows the same beginner-safe error', async () => {
     const createAgent = vi.fn().mockResolvedValue(true)

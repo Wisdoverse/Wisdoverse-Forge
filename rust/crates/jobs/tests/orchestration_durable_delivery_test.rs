@@ -210,6 +210,7 @@ async fn measure_assignment_outbox_latency(pool: PgPool) {
     let worker = tokio::spawn(publisher.run(shutdown_rx));
     let mut random = SEED;
     let mut samples = Vec::with_capacity(SAMPLES);
+    let mut measured_ids = Vec::with_capacity(SAMPLES);
     println!("assignment_outbox seed={SEED:#x} warmup={WARMUP} samples={SAMPLES}");
     println!("sample,phase,offset_ms,enqueue_to_published_us");
     for i in 0..WARMUP + SAMPLES + 2 {
@@ -306,19 +307,39 @@ async fn measure_assignment_outbox_latency(pool: PgPool) {
             "warmup"
         } else {
             samples.push(elapsed_us);
+            measured_ids.push(delivery_id);
             "measured"
         };
         println!("{i},{phase},{offset_ms},{elapsed_us}");
     }
 
-    let pending: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM orchestration_outbox WHERE organization_id = $1 AND published_at IS NULL",
-    )
-    .bind(org_id)
-    .fetch_one(&pool)
-    .await
-    .expect("count unpublished benchmark rows");
-    assert_eq!(pending, 0);
+    // Each measured ID has been acknowledged on both subjects. Exclude the
+    // warmups, stale retirement, and fallback from the DB percentile cohort.
+    let (measured, measured_pending, org_pending, p50_ms, p99_ms): (i64, i64, i64, Option<f64>, Option<f64>) =
+        sqlx::query_as(
+            "SELECT count(*),
+                    count(*) FILTER (WHERE outbox.published_at IS NULL),
+                    (SELECT count(*) FROM orchestration_outbox WHERE organization_id = $1 AND published_at IS NULL),
+                    percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM outbox.published_at - outbox.created_at) * 1000),
+                    percentile_cont(0.99) WITHIN GROUP (ORDER BY extract(epoch FROM outbox.published_at - outbox.created_at) * 1000)
+               FROM orchestration_outbox outbox
+              WHERE outbox.organization_id = $1 AND outbox.event_type = 'assignment' AND outbox.id = ANY($2)",
+        )
+        .bind(org_id)
+        .bind(&measured_ids)
+        .fetch_one(&pool)
+        .await
+        .expect("measure the acknowledged assignment rows");
+    assert_eq!(measured_ids.len(), SAMPLES);
+    assert_eq!(measured, SAMPLES as i64, "one DB row for every acknowledged measurement");
+    assert_eq!(measured_pending, 0, "measured rows still unpublished");
+    assert_eq!(org_pending, 0, "benchmark rows still unpublished");
+    let p50_ms = p50_ms.expect("measured rows have a p50 interval");
+    let p99_ms = p99_ms.expect("measured rows have a p99 interval");
+    println!(
+        "assignment_outbox_db samples={measured} pending={measured_pending} all_pending={org_pending} subjects={} p50_ms={p50_ms:.3} p99_ms={p99_ms:.3}",
+        consumers.len()
+    );
     assert_eq!(samples.len(), SAMPLES);
     samples.sort_unstable();
     println!(

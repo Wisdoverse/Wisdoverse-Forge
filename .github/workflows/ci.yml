@@ -64,19 +64,6 @@ jobs:
           scripts/__tests__/contract-gate-cli.test.mjs
       - name: API latency measurement tests
         run: node --test scripts/__tests__/measure-api-latency.test.mjs
-      - name: Install pinned protoc
-        # Must match the `protoc` version in the shared/generated/platform/*.ts headers.
-        env:
-          PROTOC_VERSION: '21.12'
-          PROTOC_SHA256: 3a4c1e5f2516c639d3079b1586e703fc7bcfa2136d58bda24d1d54f949c315e8
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/protoc.zip" \
-            "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip"
-          echo "${PROTOC_SHA256}  $RUNNER_TEMP/protoc.zip" | sha256sum -c -
-          unzip -q -o "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
-          echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
-      - name: Generated protocol files are current
-        run: npm run proto:check
 
   prettier:
     name: Prettier
@@ -155,13 +142,22 @@ jobs:
       - uses: ./.github/actions/setup-node-cache
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - run: npm run test:unit -- --reporter=default --reporter=junit --outputFile=junit-report.xml
+      - run: npm run test:unit -- --coverage --reporter=default --reporter=junit --outputFile=junit-report.xml
+      - run: node scripts/check-critical-coverage.cjs
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-report
           path: junit-report.xml
+          retention-days: 7
+
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-report
+          path: coverage/
           retention-days: 7
 
   integration-test:
@@ -182,24 +178,6 @@ jobs:
           path: junit-integration.xml
           retention-days: 7
 
-  coverage:
-    name: Coverage Report
-    needs: [unit-test]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-node-cache
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - run: npm run test:coverage
-      - name: Upload coverage
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-report
-          path: coverage/
-          retention-days: 7
-
   rust-test:
     name: Rust Tests
     needs: [eslint, prettier, typecheck]
@@ -216,6 +194,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -U agentforge"
           --health-interval 5s
           --health-timeout 5s
@@ -249,6 +228,18 @@ jobs:
       - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
           workspaces: rust
+      - name: Install pinned cargo-nextest
+        run: CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" bash scripts/install-prebuilt-rust-tool.sh cargo-nextest
+      - name: Verify the PostgreSQL data filesystem
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" sh -ec '
+            data_dir=$(psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SHOW data_directory")
+            filesystem=$(stat -f -c %T "$data_dir")
+            echo "PostgreSQL data directory $data_dir uses $filesystem"
+            test "$filesystem" = tmpfs
+          '
       - name: Check for early successful returns in Rust tests
         run: |
           python3 scripts/check-rust-test-skips.py --self-test
@@ -264,10 +255,36 @@ jobs:
         working-directory: rust
         run: |
           broker=$(docker run --rm -d -p 127.0.0.1::4222 nats:2.12.7-alpine -js)
-          trap 'docker stop "$broker" >/dev/null' EXIT
-          timeout 20 bash -c 'until docker logs "$1" 2>&1 | grep "Server is ready" >/dev/null; do sleep 0.2; done' _ "$broker"
+          boot_broker=
+          trap 'docker stop "$broker" ${boot_broker:+"$boot_broker"} >/dev/null' EXIT
+          boot_broker=$(docker run --rm -d -p 127.0.0.1::4222 nats:2.12.7-alpine -js)
+          for service in "$broker" "$boot_broker"; do
+            timeout 20 bash -c 'until docker logs "$1" 2>&1 | grep "Server is ready" >/dev/null; do sleep 0.2; done' _ "$service"
+          done
+          export NATS_BOOT_TEST_URL="nats://$(docker port "$boot_broker" 4222/tcp)"
           export NATS_TEST_URL="nats://$(docker port "$broker" 4222/tcp)"
-          cargo test --workspace | python3 -u ../scripts/summarize-rust-tests.py Workspace
+          # Nextest launches each CLI contract in its own process. Build once
+          # and pass the exact executable instead of rebuilding in each test.
+          AGENTFORGE_RUST_BIN=$(cargo build --locked -p agentforge-cli-bin --bin agentforge --message-format json \
+            | jq -er 'select(.reason == "compiler-artifact" and .target.name == "agentforge" and .executable != null) | .executable')
+          export AGENTFORGE_RUST_BIN
+
+          target_dir=$(cargo metadata --locked --no-deps --format-version 1 | jq -er .target_directory)
+          junit="$target_dir/nextest/ci/junit.xml"
+          inventory="$RUNNER_TEMP/rust-nextest-inventory.json"
+          rm -f "$junit"
+          cargo nextest list --workspace --locked --profile ci --run-ignored all --message-format json > "$inventory"
+          nextest_status=0
+          cargo nextest run --workspace --locked --profile ci || nextest_status=$?
+          if [ -f "$junit" ]; then
+            cp "$junit" "$RUNNER_TEMP/rust-nextest-junit.xml"
+            python3 ../scripts/summarize-rust-tests.py Workspace --nextest "$inventory" "$junit"
+          fi
+          if [ "$nextest_status" -ne 0 ]; then
+            exit "$nextest_status"
+          fi
+          test -f "$junit"
+          cargo test --workspace --locked --doc | python3 -u ../scripts/summarize-rust-tests.py "Workspace doctests" 0
           cargo test -p agentforge-sidecar -- --ignored | python3 -u ../scripts/summarize-rust-tests.py "Sidecar JetStream" 3
       - name: Run known-agent NATS auth-callout integration test
         shell: bash
@@ -288,6 +305,16 @@ jobs:
         env:
           REDIS_TEST_URL: redis://127.0.0.1:6379
         run: cargo test -p agentforge-jobs --test presence_redis_test -- --ignored | python3 -u ../scripts/summarize-rust-tests.py "Redis presence" 5
+
+      - name: Upload workspace nextest results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-nextest-results
+          path: |
+            ${{ runner.temp }}/rust-nextest-junit.xml
+            ${{ runner.temp }}/rust-nextest-inventory.json
+          if-no-files-found: ignore
 
   # ---------------------------------------------------------------------------
   # E2E smoke — Playwright against an ephemeral, self-contained seeded stack.
@@ -397,23 +424,48 @@ jobs:
   dependency-audit:
     name: Dependency Audit
     runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prepare unused code reports
+        run: mkdir -p "$RUNNER_TEMP/unused-code-reports"
       - uses: ./.github/actions/setup-node-cache
+        id: setup-node
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - name: Audit dependencies
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=high
+      - name: Check unused TypeScript code
+        if: ${{ !cancelled() && steps.setup-node.outcome == 'success' }}
+        shell: bash
         run: |
-          RESULT=$(npm audit --json 2>/dev/null || echo '{}')
-          CRITICAL=$(echo "$RESULT" | node -p "try{JSON.parse(require('fs').readFileSync(0,'utf8')).metadata?.vulnerabilities?.critical||0}catch{0}")
-          HIGH=$(echo "$RESULT" | node -p "try{JSON.parse(require('fs').readFileSync(0,'utf8')).metadata?.vulnerabilities?.high||0}catch{0}")
-          echo "Vulnerabilities — critical: $CRITICAL, high: $HIGH"
-          if [ "$CRITICAL" -gt 0 ] || [ "$HIGH" -gt 0 ]; then
-            echo "ERROR: Critical/high vulnerabilities found"
-            npm audit --audit-level=high 2>&1 || true
-            exit 1
-          fi
-          echo "No critical/high vulnerabilities found"
+          set -euo pipefail
+          npm run --silent unused:check -- --show-all 2>&1 | tee "$RUNNER_TEMP/unused-code-reports/knip.txt"
+      - name: Install cargo-machete
+        id: install-machete
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          export CARGO_HOME="$RUNNER_TEMP/unused-report-cargo"
+          bash scripts/install-prebuilt-rust-tool.sh cargo-machete
+          printf 'CARGO_HOME=%s\n' "$CARGO_HOME" >> "$GITHUB_ENV"
+          printf '%s\n' "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+      - name: Check unused Rust dependencies
+        if: ${{ !cancelled() && steps.install-machete.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/report-rust-unused-deps.mjs --check 2>&1 | tee "$RUNNER_TEMP/unused-code-reports/cargo-machete.txt"
+      - name: Upload unused code reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unused-code-reports
+          path: ${{ runner.temp }}/unused-code-reports/
+          retention-days: 7
 
   dangerous-patterns:
     name: Dangerous Pattern Scan

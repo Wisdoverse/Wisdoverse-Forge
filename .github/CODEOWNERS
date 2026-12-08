@@ -18,7 +18,6 @@
 /rust/                      @Wisdoverse/backend
 /rust/bins/                 @Wisdoverse/backend
 /rust/crates/               @Wisdoverse/backend
-/shared/generated/platform/ @Wisdoverse/backend
 
 # Infrastructure
 /.github/                   @Wisdoverse/devops
