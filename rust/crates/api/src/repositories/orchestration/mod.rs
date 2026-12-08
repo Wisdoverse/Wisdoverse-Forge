@@ -13,6 +13,8 @@ pub(crate) use maintenance_request::{CreateMaintenanceRequestRow, MaintenanceReq
 #[cfg(test)]
 mod retire_stale_tests;
 pub mod run_context_injection;
+#[cfg(test)]
+mod status_write_tests;
 pub mod task_comment;
 pub mod task_context;
 pub mod task_review_check;
@@ -90,6 +92,7 @@ pub(crate) const ASSIGN_TASK_SQL: &str = r#"UPDATE orchestration_tasks
                    retryable = FALSE,
                    updated_at = NOW()
                WHERE id = $1 AND organization_id = $2
+                 AND status IN ('queued', 'blocked')
                RETURNING *"#;
 
 pub(crate) const MARK_BLOCKED_RETRYABLE_SQL: &str = r#"UPDATE orchestration_tasks
@@ -744,21 +747,8 @@ impl OrchestrationTaskRepository {
         })
     }
 
-    /// Assign an agent to a task and atomically promote it from queued → working.
-    pub async fn assign_agent(
-        &self,
-        scope: &TenantScope,
-        task_id: Uuid,
-        agent_id: AgentId,
-        delivery_id: Uuid,
-        lease_secs: i64,
-    ) -> AppResult<OrchestrationTask> {
-        let mut tx = self.pool.begin().await?;
-        let task = Self::assign_agent_in_tx(&mut tx, scope, task_id, agent_id, delivery_id, lease_secs).await?;
-        tx.commit().await?;
-        Ok(task)
-    }
-
+    /// Assign an agent and move a queued or blocked task to working. Any other status is an
+    /// assignment conflict and changes nothing; a missing task is not found.
     pub async fn assign_agent_in_tx(
         tx: &mut Transaction<'_, Postgres>,
         scope: &TenantScope,
@@ -767,15 +757,21 @@ impl OrchestrationTaskRepository {
         delivery_id: Uuid,
         lease_secs: i64,
     ) -> AppResult<OrchestrationTask> {
-        sqlx::query_as::<_, OrchestrationTask>(ASSIGN_TASK_SQL)
+        let assigned = sqlx::query_as::<_, OrchestrationTask>(ASSIGN_TASK_SQL)
             .bind(task_id)
             .bind(scope.org_id().as_uuid())
             .bind(agent_id.as_uuid())
             .bind(delivery_id)
             .bind(lease_secs.to_string())
             .fetch_optional(&mut **tx)
-            .await?
-            .ok_or_else(|| OrchestrationRepositoryPolicy::task_not_found(task_id))
+            .await?;
+        match assigned {
+            Some(task) => Ok(task),
+            None => {
+                Self::find_by_id_on(tx, scope, task_id).await?;
+                Err(OrchestrationRepositoryPolicy::assignment_conflict())
+            }
+        }
     }
 
     /// Set a task's result inside a caller-owned transaction.

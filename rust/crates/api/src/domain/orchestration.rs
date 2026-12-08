@@ -346,6 +346,10 @@ impl OrchestrationRepositoryPolicy {
         ErrorKind::Conflict("task changed while retrying; refresh and try again".into()).into()
     }
 
+    pub(crate) fn assignment_conflict() -> AppError {
+        ErrorKind::Conflict("only queued or blocked tasks can be assigned; refresh and try again".into()).into()
+    }
+
     pub(crate) fn participant_not_found(agent_id: AgentId) -> AppError {
         ErrorKind::NotFound(format!("participant for agent {agent_id}")).into()
     }
