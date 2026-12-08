@@ -340,6 +340,12 @@ impl OrchestrationTaskRepository {
                     ORDER BY updated_at ASC
                     LIMIT $4
                )
+                 -- Rechecked on the locked row: under READ COMMITTED a concurrent
+                 -- edit after the subquery's snapshot is seen only here.
+                 AND organization_id = $1 AND group_id = $2
+                 AND status IN ('backlog', 'queued')
+                 AND progress = 0
+                 AND updated_at < NOW() - ($3 || ' days')::interval
                RETURNING id"#,
         )
         .bind(scope.org_id().as_uuid())
