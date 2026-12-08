@@ -99,6 +99,7 @@ dependencies = [
  "metrics-util",
  "nkeys 0.6.0",
  "proc-macro2",
+ "quote",
  "rand 0.10.4",
  "redis",
  "regex",
