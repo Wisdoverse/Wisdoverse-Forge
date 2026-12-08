@@ -20,9 +20,16 @@ impl LicenseRepositoryPolicy {
         ErrorKind::NotFound(format!("license {id}")).into()
     }
 
-    pub(crate) fn license_key_not_found(license_key: &str) -> AppError {
-        ErrorKind::NotFound(format!("license with key '{license_key}'")).into()
+    /// Fixed text: the error never echoes the key the caller sent.
+    pub(crate) fn license_key_not_found() -> AppError {
+        ErrorKind::NotFound("license not found for this organization".into()).into()
     }
+}
+
+/// Fixed text for an unreadable license request body: the framework's own
+/// rejection text can quote the body, and with it the key.
+pub(crate) fn malformed_license_request() -> AppError {
+    ErrorKind::Validation("request body must be a JSON object with a license_key string".into()).into()
 }
 
 /// Validated license key input.
@@ -150,8 +157,12 @@ mod tests {
             ErrorKind::NotFound(message) if message == format!("license {id}")
         ));
         assert!(matches!(
-            LicenseRepositoryPolicy::license_key_not_found("LIC-123").kind,
-            ErrorKind::NotFound(message) if message == "license with key 'LIC-123'"
+            LicenseRepositoryPolicy::license_key_not_found().kind,
+            ErrorKind::NotFound(message) if message == "license not found for this organization"
+        ));
+        assert!(matches!(
+            malformed_license_request().kind,
+            ErrorKind::Validation(message) if message == "request body must be a JSON object with a license_key string"
         ));
     }
 }
