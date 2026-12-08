@@ -294,11 +294,19 @@ impl fmt::Display for TaskStatus {
 /// const REOPEN: TaskStatusMove = TaskStatusMove::new(&[TaskStatus::Completed], TaskStatus::Backlog);
 /// ```
 ///
+/// The fields are private, so a struct literal cannot skip the check:
+///
+/// ```compile_fail
+/// use agentforge_core::{TaskStatus, TaskStatusMove};
+///
+/// const REOPEN: TaskStatusMove = TaskStatusMove { from: &[TaskStatus::Completed], to: TaskStatus::Backlog };
+/// ```
+///
 /// Outside a `const`, a forbidden move panics when `new` runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskStatusMove {
-    pub from: &'static [TaskStatus],
-    pub to: TaskStatus,
+    from: &'static [TaskStatus],
+    to: TaskStatus,
 }
 
 impl TaskStatusMove {
@@ -312,7 +320,17 @@ impl TaskStatusMove {
         Self { from, to }
     }
 
-    /// Whether a task in `current` may take this move.
+    /// The statuses this move may start from.
+    pub const fn from(self) -> &'static [TaskStatus] {
+        self.from
+    }
+
+    /// The status this move writes.
+    pub const fn to(self) -> TaskStatus {
+        self.to
+    }
+
+    /// Whether `current` is in the start set; `new` already checked the set against the table.
     pub fn allows(self, current: TaskStatus) -> bool {
         self.from.contains(&current)
     }
@@ -532,7 +550,8 @@ mod tests {
             assert_eq!(RETRY.allows(status), matches!(status, Failed | Canceled | Blocked), "{status}");
             assert_eq!(LEASE_LOSS.allows(status), status == Working, "{status}");
         }
-        assert_eq!(RETRY.to, Backlog);
+        assert_eq!(RETRY.to(), Backlog);
+        assert_eq!(RETRY.from(), &[Failed, Canceled, Blocked]);
         assert!(!FINISH.allows(Queued));
     }
 }
