@@ -1917,11 +1917,11 @@ describe('round 9 review: every release is probed on its own frozen bindings', (
       // Preflight of the running release and verification after a rollback: the old address.
       const old = await exec.backendFacts('old', {})
       expect(old.apiHealth.body).toEqual({ ok: true, host: '127.0.0.2', path: '/health' })
-      expect(old.natsHealth.body.host).toBe('127.0.0.2')
+      expect(old.natsHealth.body).toMatchObject({ host: '127.0.0.2' })
       // Verification of the target: its own (new) address.
       const next = await exec.backendFacts('next', {})
       expect(next.apiReady.body).toEqual({ ok: true, host: '127.0.0.3', path: '/api/health' })
-      expect(next.orchReady.body.host).toBe('127.0.0.3')
+      expect(next.orchReady.body).toMatchObject({ host: '127.0.0.3' })
     } finally {
       process.env.PATH = savedPath
       oldSrv.close()

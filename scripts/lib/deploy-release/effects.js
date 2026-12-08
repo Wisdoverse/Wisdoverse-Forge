@@ -129,7 +129,7 @@ const readMigrations = (dir) =>
 /**
  * @typedef {object} HttpProbe
  * @property {number} [status]
- * @property {any} [body] parsed JSON, or null when the response is not JSON
+ * @property {unknown} [body] parsed JSON, or null when the response is not JSON
  * @property {Buffer} [bytes]
  * @property {string} [error] set instead of the others when there is no response
  */
