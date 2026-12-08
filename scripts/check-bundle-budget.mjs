@@ -122,6 +122,9 @@ export function checkBudgets(measured, budgets) {
 
 const kb = (bytes) => (Number.isInteger(bytes) ? `${(bytes / 1000).toFixed(1)} kB` : '?')
 
+/**
+ * @param {{ distDir?: string, budgetFile?: string, stdout?: { write(chunk: string): unknown }, stderr?: { write(chunk: string): unknown } }} [options]
+ */
 export function runBundleBudget({
   distDir = path.join(repoRoot, 'dist'),
   budgetFile = path.join(repoRoot, BUDGET_FILE),

@@ -451,7 +451,7 @@ describe('loadConfig provides every field the modules read', () => {
       FORGE_RUNNER_IMAGE: 'forge-deploy-runner:test',
     })
     try {
-      const cfg = loadConfig('deploy', ['--revision', REV])
+      const cfg: Record<string, unknown> = loadConfig('deploy', ['--revision', REV])
       expect(CONFIG_KEYS.filter((k) => !(k in cfg) || cfg[k] === undefined)).toEqual([])
       expect(cfg.envFile).toBe(p('private/staged/deploy.env'))
       // Round 9: probe addresses come from each release's rendered bindings, not from the env.

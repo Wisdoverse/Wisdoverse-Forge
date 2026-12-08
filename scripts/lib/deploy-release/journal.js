@@ -200,6 +200,10 @@ function attemptProblems(a, ledgerKeys) {
 }
 
 // Finding 7: a journal missing what its phase needs is treated like an unreadable one.
+/**
+ * @param {object} state the parsed journal
+ * @param {{ ledgerKeys?: string[] }} [options]
+ */
 export function validateState(state, { ledgerKeys = [] } = {}) {
   const problems = []
   const nullableText = (v) => v === null || isText(v)

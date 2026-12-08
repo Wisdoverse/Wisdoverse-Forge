@@ -88,6 +88,7 @@ export function renderLedger(entries, heading) {
   return `${out.join('\n')}\n`
 }
 
+/** @param {{ cwd?: string, stdout?: { write(chunk: string): unknown } }} [options] */
 export function runSizeLedger({ cwd = repoRoot, stdout = process.stdout } = {}) {
   const git = (args) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 << 20 })
   const files = git(['ls-files', '-z']).split('\0').filter(Boolean)

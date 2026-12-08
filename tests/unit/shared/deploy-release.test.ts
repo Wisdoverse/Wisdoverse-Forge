@@ -510,14 +510,15 @@ describe('engine', () => {
   })
 
   it('journals snapshot names with the attempt id, checks agents after stopping, snapshots before migrating', () => {
-    const plan = planDeploy(fakeConfig(), state, goodPreflight(createWorld()), {
+    const { attempt, steps } = planDeploy(fakeConfig(), state, goodPreflight(createWorld()), {
       at: '2026-11-24T00:00:00.000Z',
     })
-    expect(plan.attempt.snapshot.databases.map((d: { snapshot: string }) => d.snapshot)).toContain(
+    if (!attempt || !steps) throw new Error('planDeploy refused a good preflight')
+    expect(attempt.snapshot.databases.map((d: { snapshot: string }) => d.snapshot)).toContain(
       'forge__snap_a1b2c3d4'
     )
-    expect(plan.attempt.helperPrefix).toBe('forge-deploy-a1b2c3d4-')
-    const order = ops(plan.steps)
+    expect(attempt.helperPrefix).toBe('forge-deploy-a1b2c3d4-')
+    const order = ops(steps)
     expect(order.slice(0, 2)).toEqual(['stop_project', 'check_no_agents'])
     expect(order.lastIndexOf('create_snapshot')).toBeLessThan(order.indexOf('seal'))
     expect(order.indexOf('seal')).toBeLessThan(order.indexOf('migrate'))
@@ -1582,7 +1583,7 @@ describe('round 7 review, P1-A: named volumes (R1-R4)', () => {
     expect(classes['agentforge-compliance'].reason.length).toBeGreaterThan(20)
   })
   const prevBound = { prevRendered, prevContainers }
-  const withPrev = (rendered: unknown, o: Record<string, unknown>, state: unknown = null) =>
+  const withPrev = (rendered: unknown, o: Record<string, unknown>, state: object | null = null) =>
     volumeFindings(CLASSES, { rendered, ...prevBound, volumeFacts: facts(), ...o }, state)
   it('round 8: volumes_from is refused, naming the service', () => {
     const t = target(undefined, decl(), undefined, {
@@ -1757,7 +1758,7 @@ describe('round 7 review, P1-A: named volumes (R1-R4)', () => {
       api: { '/var/cache/img': { class: 'excluded', reason: 'image cache, rebuilt on start' } },
     }
     const other = { api: { '/var/cache/other': { class: 'excluded', reason: 'x' } } }
-    const run = (imageVolumes: unknown) =>
+    const run = (imageVolumes: Parameters<typeof volumeFindings>[3]) =>
       volumeFindings(
         CLASSES,
         { rendered: target(), prevRendered, prevContainers: withAnon, volumeFacts: facts() },
@@ -1834,10 +1835,9 @@ describe('round 7 review: preflight wiring of the volume and provenance findings
     const state = JSON.parse(world.stateJson)
     const plan = planDeploy(fakeConfig(), state, observed, { at: '2026-11-24T00:00:00.000Z' })
     expect(plan.status).toBe('refused')
-    expect(plan.reasons.join('\n')).toMatch(
-      /already exists but no container of the running release uses it/
-    )
-    expect(plan.reasons.join('\n')).toMatch(/not labeled with revision next/)
+    const reasons = plan.reasons?.join('\n')
+    expect(reasons).toMatch(/already exists but no container of the running release uses it/)
+    expect(reasons).toMatch(/not labeled with revision next/)
   })
 })
 
@@ -1944,7 +1944,7 @@ describe('round 10 review: a published port range on a probed binding', () => {
       'the target release: service agentforge-server publishes container port 4003 as the range 127.0.0.1:14003-14004; a probed binding must publish exactly one port',
     ])
     expect(probeTargets(ranged).api).toBeNull()
-    for (const key of ['rendered', 'prevRendered']) {
+    for (const key of ['rendered', 'prevRendered'] as const) {
       const world = createWorld()
       const before = world.stateJson
       const ctx = ctxFor(world, {})

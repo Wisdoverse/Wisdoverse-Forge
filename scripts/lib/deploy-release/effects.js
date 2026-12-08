@@ -126,6 +126,15 @@ const readMigrations = (dir) =>
     fs.readdirSync(dir).map((name) => ({ name, content: fs.readFileSync(path.join(dir, name)) }))
   )
 
+/**
+ * @typedef {object} HttpProbe
+ * @property {number} [status]
+ * @property {any} [body] parsed JSON, or null when the response is not JSON
+ * @property {Buffer} [bytes]
+ * @property {string} [error] set instead of the others when there is no response
+ */
+
+/** @returns {Promise<HttpProbe>} */
 async function fetchJson(url) {
   try {
     const res = await fetch(url, {
@@ -626,7 +635,9 @@ export function createExecutor(cfg, log) {
     const rendered = loadConfig(rev)
     const at = probeTargets(rendered)
     const get = (key, suffix) =>
-      at[key] ? fetchJson(`http://${at[key]}${suffix}`) : { error: 'not published' }
+      at[key]
+        ? fetchJson(`http://${at[key]}${suffix}`)
+        : /** @type {HttpProbe} */ ({ error: 'not published' })
     const containers = serviceContainers(rendered)
     const temporal = containers.find((c) => c.service === 'temporal-ext')
     const probe = words('temporal operator cluster health --address temporal-internal:7233')

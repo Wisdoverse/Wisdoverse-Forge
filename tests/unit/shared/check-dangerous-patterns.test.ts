@@ -15,8 +15,8 @@ function writeFile(relPath: string, content: string): void {
 function runScript(): { exitCode: number; stdout: string; stderr: string } {
   let stdout = ''
   let stderr = ''
-  const stdoutStream = { write: (chunk: string) => void (stdout += chunk) } as NodeJS.WritableStream
-  const stderrStream = { write: (chunk: string) => void (stderr += chunk) } as NodeJS.WritableStream
+  const stdoutStream = { write: (chunk: string) => void (stdout += chunk) }
+  const stderrStream = { write: (chunk: string) => void (stderr += chunk) }
   const exitCode = runDangerousPatternScan({
     cwd: tmpDir,
     stdout: stdoutStream,

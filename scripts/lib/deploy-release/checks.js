@@ -133,6 +133,7 @@ export const quoteLiteral = (value) => `'${noNul(value).replaceAll("'", "''")}'`
 
 // sqlx-core 0.8.6 `resolve_blocking`: `<VERSION>_<DESCRIPTION>.sql`, VERSION parsed as an integer,
 // checksum = SHA-384 of the file contents. `.down.sql` files are never applied.
+/** @param {{ name: string, content: Buffer }[]} files */
 export function parseMigrations(files) {
   return files
     .filter((f) => /^[^_]+_.*\.sql$/.test(f.name) && !f.name.endsWith('.down.sql'))
@@ -180,6 +181,7 @@ export function ledgerFindings(key, cmp, { strict }) {
 // D4.3 identity: the containers we are about to replace belong to this project. A service the
 // running release has must have its container; a service the target adds has none yet (a
 // leftover container of that name must still belong to this project).
+/** @param {object | null} [prevRendered] the running release's rendered config */
 export function identityFindings(project, rendered, containers, prevRendered = null) {
   const out = []
   const byName = new Map(containers.map((c) => [c.name, c]))
@@ -237,6 +239,10 @@ const ANONYMOUS = /^[0-9a-f]{64}$/
 // `imageVolumes[service][path]` lists anonymous volumes that come from an image's `VOLUME`
 // declaration, each `excluded` with a reason (round 9 review): the only volume mounts a container
 // may carry beyond its frozen config.
+/**
+ * @param {object | null} [state] the deploy journal
+ * @param {Record<string, Record<string, { class: string, reason?: string }>>} [imageVolumes]
+ */
 export function volumeFindings(classes, o, state = null, imageVolumes = {}) {
   const out = []
   const target = o.rendered
@@ -452,6 +458,10 @@ export function probeTargets(rendered) {
 // takes configuration-derived arguments, their hash). A shared tag is adopted only when it does.
 export const REVISION_LABEL = 'org.opencontainers.image.revision'
 export const INPUTS_LABEL = 'forge.deploy.build-inputs'
+/**
+ * @param {string} revision
+ * @param {string | null} [inputsHash]
+ */
 export const provenanceLabels = (revision, inputsHash = null) => ({
   [REVISION_LABEL]: revision,
   ...(inputsHash ? { [INPUTS_LABEL]: inputsHash } : {}),
