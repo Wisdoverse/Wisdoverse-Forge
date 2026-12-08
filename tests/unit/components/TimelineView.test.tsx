@@ -3,7 +3,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { TimelineView } from '@app/widgets/views/TimelineView'
 import { useBoardStore } from '@app/entities/navigation/model/board.store'
 
-const canvasContext = {
+// jsdom has no canvas; the stub carries only the drawing calls TimelineView makes.
+const canvasContext: Partial<CanvasRenderingContext2D> = {
   beginPath: vi.fn(),
   clearRect: vi.fn(),
   fillRect: vi.fn(),
@@ -15,7 +16,9 @@ const canvasContext = {
 }
 
 beforeEach(() => {
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => canvasContext)
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+    () => canvasContext as CanvasRenderingContext2D
+  )
   vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockImplementation(
     () =>
       ({

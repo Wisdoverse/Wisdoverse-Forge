@@ -136,12 +136,12 @@ function seedCompletedSetup() {
     runtimeSettings: {
       defaultRuntime: 'container',
       availableRuntimes: ['container', 'api'],
-      defaultCliTool: 'workspace-tool',
-      availableCliTools: ['workspace-tool', 'review-tool'],
+      defaultCliTool: 'codex',
+      availableCliTools: ['codex', 'claude'],
       cliToolDetails: [
         {
-          cliTool: 'workspace-tool',
-          image: 'agentforge-agent:workspace-tool',
+          cliTool: 'codex',
+          image: 'agentforge-agent:codex',
           version: '1.0.0',
           imagePresent: true,
           versionSource: 'docker-label',
@@ -226,12 +226,12 @@ describe('GettingStartedView', () => {
       runtimeSettings: {
         defaultRuntime: 'container',
         availableRuntimes: ['container', 'api'],
-        defaultCliTool: 'workspace-tool',
-        availableCliTools: ['workspace-tool', 'review-tool'],
+        defaultCliTool: 'codex',
+        availableCliTools: ['codex', 'claude'],
         cliToolDetails: [
           {
-            cliTool: 'workspace-tool',
-            image: 'agentforge-agent:workspace-tool',
+            cliTool: 'codex',
+            image: 'agentforge-agent:codex',
             version: '1.0.0',
             imagePresent: true,
             versionSource: 'docker-label',
@@ -342,12 +342,12 @@ describe('GettingStartedView', () => {
       runtimeSettings: {
         defaultRuntime: 'container',
         availableRuntimes: ['container'],
-        defaultCliTool: 'workspace-tool',
-        availableCliTools: ['workspace-tool'],
+        defaultCliTool: 'codex',
+        availableCliTools: ['codex'],
         cliToolDetails: [
           {
-            cliTool: 'workspace-tool',
-            image: 'agentforge-agent:workspace-tool',
+            cliTool: 'codex',
+            image: 'agentforge-agent:codex',
             version: '1.0.0',
             imagePresent: true,
             versionSource: 'docker-label',
@@ -404,7 +404,7 @@ describe('GettingStartedView', () => {
       runtimeSettings: {
         defaultRuntime: 'api',
         availableRuntimes: ['api'],
-        defaultCliTool: 'workspace-tool',
+        defaultCliTool: 'codex',
         availableCliTools: [],
         cliToolDetails: [],
       },
@@ -481,12 +481,12 @@ describe('GettingStartedView', () => {
       runtimeSettings: {
         defaultRuntime: 'container',
         availableRuntimes: ['container'],
-        defaultCliTool: 'workspace-tool',
-        availableCliTools: ['workspace-tool'],
+        defaultCliTool: 'codex',
+        availableCliTools: ['codex'],
         cliToolDetails: [
           {
-            cliTool: 'workspace-tool',
-            image: 'agentforge-agent:workspace-tool',
+            cliTool: 'codex',
+            image: 'agentforge-agent:codex',
             version: '1.0.0',
             imagePresent: true,
             versionSource: 'docker-label',
@@ -593,12 +593,12 @@ describe('GettingStartedView', () => {
       runtimeSettings: {
         defaultRuntime: 'container',
         availableRuntimes: ['container'],
-        defaultCliTool: 'workspace-tool',
-        availableCliTools: ['workspace-tool'],
+        defaultCliTool: 'codex',
+        availableCliTools: ['codex'],
         cliToolDetails: [
           {
-            cliTool: 'workspace-tool',
-            image: 'agentforge-agent:workspace-tool',
+            cliTool: 'codex',
+            image: 'agentforge-agent:codex',
             version: '1.0.0',
             imagePresent: true,
             versionSource: 'docker-label',
@@ -695,12 +695,12 @@ describe('GettingStartedView', () => {
       runtimeSettings: {
         defaultRuntime: 'container',
         availableRuntimes: ['container'],
-        defaultCliTool: 'workspace-tool',
-        availableCliTools: ['workspace-tool'],
+        defaultCliTool: 'codex',
+        availableCliTools: ['codex'],
         cliToolDetails: [
           {
-            cliTool: 'workspace-tool',
-            image: 'agentforge-agent:workspace-tool',
+            cliTool: 'codex',
+            image: 'agentforge-agent:codex',
             version: '1.0.0',
             imagePresent: true,
             versionSource: 'docker-label',
@@ -778,12 +778,12 @@ describe('GettingStartedView', () => {
       runtimeSettings: {
         defaultRuntime: 'container',
         availableRuntimes: ['container'],
-        defaultCliTool: 'workspace-tool',
-        availableCliTools: ['workspace-tool'],
+        defaultCliTool: 'codex',
+        availableCliTools: ['codex'],
         cliToolDetails: [
           {
-            cliTool: 'workspace-tool',
-            image: 'agentforge-agent:workspace-tool',
+            cliTool: 'codex',
+            image: 'agentforge-agent:codex',
             version: '1.0.0',
             imagePresent: true,
             versionSource: 'docker-label',
@@ -799,7 +799,7 @@ describe('GettingStartedView', () => {
           name: 'Local Agent',
           provider: 'local-model',
           model: 'local-runner',
-          cliTool: 'workspace-tool',
+          cliTool: 'codex',
           runtimeId: 'host-abc12345',
           runtimeKind: 'cli',
           status: 'idle',
@@ -987,12 +987,12 @@ describe('GettingStartedView', () => {
       runtimeSettings: {
         defaultRuntime: 'container',
         availableRuntimes: ['container'],
-        defaultCliTool: 'workspace-tool',
-        availableCliTools: ['workspace-tool'],
+        defaultCliTool: 'codex',
+        availableCliTools: ['codex'],
         cliToolDetails: [
           {
-            cliTool: 'workspace-tool',
-            image: 'agentforge-agent:workspace-tool',
+            cliTool: 'codex',
+            image: 'agentforge-agent:codex',
             version: '1.0.0',
             imagePresent: true,
             versionSource: 'docker-label',

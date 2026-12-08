@@ -60,11 +60,11 @@ beforeEach(() => {
   useContextStore.getState().reset()
   listContextCandidates.mockResolvedValue([candidate])
   approveContextCandidate.mockResolvedValue({
-    candidate: { ...candidate, state: 'approved' },
-    item: null,
+    candidate: { ...candidate, organization_id: 'org-1', state: 'approved' },
+    memory_item: null,
   })
   rejectContextCandidate.mockResolvedValue({
-    candidate: { ...candidate, state: 'rejected' },
+    candidate: { ...candidate, organization_id: 'org-1', state: 'rejected' },
   })
 })
 
@@ -284,7 +284,7 @@ describe('ApprovalQueueView', () => {
 
   test('clears item filters when they hide saved items from a new reviewer', async () => {
     listContextCandidates.mockImplementation(async (query) => {
-      if (query.itemKind === 'skill') return []
+      if (query?.itemKind === 'skill') return []
       return [candidate]
     })
 

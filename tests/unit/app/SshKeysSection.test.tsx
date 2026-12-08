@@ -26,7 +26,9 @@ function sshKey(overrides: Partial<UserSshKey> = {}): UserSshKey {
     label: 'Work laptop',
     fingerprint: 'SHA256:abc123',
     keyType: 'ssh-ed25519',
+    publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAexample dev@example.com',
     createdAt: '2026-05-12T08:00:00.000Z',
+    updatedAt: '2026-05-12T08:00:00.000Z',
     ...overrides,
   }
 }

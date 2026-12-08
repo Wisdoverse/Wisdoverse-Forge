@@ -15,10 +15,13 @@ const originalRevokeApiKey = useSettingsStore.getState().revokeApiKey
 function apiKey(overrides: Partial<ApiKeyRecord> = {}): ApiKeyRecord {
   return {
     id: 'key-1',
+    orgId: 'org-1',
+    userId: 'user-1',
     name: 'Deploy pipeline',
     keyPrefix: 'af_live',
     createdAt: '2026-05-06T07:00:00.000Z',
     lastUsedAt: null,
+    expiresAt: null,
     ...overrides,
   }
 }

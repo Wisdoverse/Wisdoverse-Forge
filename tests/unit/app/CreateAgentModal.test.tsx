@@ -744,7 +744,7 @@ describe('CreateAgentModal', () => {
     fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: 'Provider Worker' } })
     fireEvent.click(screen.getByRole('button', { name: /^add agent$/i }))
 
-    let alert: HTMLElement | null = null
+    let alert!: HTMLElement
     await waitFor(() =>
       expect((alert = screen.getByRole('alert'))).toHaveTextContent(/open ai services in settings/i)
     )
@@ -756,9 +756,10 @@ describe('CreateAgentModal', () => {
     expect(alert).not.toHaveTextContent(/settings > ai services/i)
     expect(alert).not.toHaveTextContent(/ai services settings/i)
     expect(alert).not.toHaveTextContent(/click check/i)
-    expect(
-      within(alert as HTMLElement).getByRole('link', { name: /open ai services/i })
-    ).toHaveAttribute('href', '/settings/providers')
+    expect(within(alert).getByRole('link', { name: /open ai services/i })).toHaveAttribute(
+      'href',
+      '/settings/providers'
+    )
     expect(createAgent).not.toHaveBeenCalled()
   })
 
