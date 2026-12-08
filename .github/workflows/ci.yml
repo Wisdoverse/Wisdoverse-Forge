@@ -97,6 +97,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: npm run typecheck
+      - run: npm run typecheck:tests
 
   version-guard:
     name: Version Guard
