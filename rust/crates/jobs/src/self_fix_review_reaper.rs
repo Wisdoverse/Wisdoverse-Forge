@@ -207,7 +207,7 @@ mod tests {
             sqlx::query(
                 r#"INSERT INTO orchestration_tasks
                    (id, organization_id, title, status, created_by, self_fix, review_status, review_opened_at)
-                   VALUES ($1, $2, $3, 'pending', $4, TRUE, $5, $6)"#,
+                   VALUES ($1, $2, $3, 'completed', $4, TRUE, $5, $6)"#,
             )
             .bind(id)
             .bind(org_id)
@@ -279,7 +279,7 @@ mod tests {
         sqlx::query(
             "INSERT INTO orchestration_tasks \
              (id, organization_id, title, status, created_by, self_fix, review_status, review_opened_at) \
-             VALUES ($1, $2, 'bound', 'pending', $3, TRUE, 'in_review', $4)",
+             VALUES ($1, $2, 'bound', 'completed', $3, TRUE, 'in_review', $4)",
         )
         .bind(task_id)
         .bind(org_id)

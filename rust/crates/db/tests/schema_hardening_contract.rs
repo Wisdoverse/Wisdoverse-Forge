@@ -72,7 +72,7 @@ async fn seed_org_user(pool: &PgPool) -> (Uuid, Uuid) {
 async fn review_status_check_accepts_canonical_and_rejects_unknown(pool: PgPool) {
     let (org, user) = seed_org_user(&pool).await;
     let task: Uuid = sqlx::query_scalar(
-        "INSERT INTO orchestration_tasks (organization_id, title, created_by) VALUES ($1,$2,$3) RETURNING id",
+        "INSERT INTO orchestration_tasks (organization_id, title, created_by, status) VALUES ($1,$2,$3,'backlog') RETURNING id",
     )
     .bind(org)
     .bind("hardening task")
