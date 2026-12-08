@@ -863,9 +863,7 @@ impl PoolStatusProjection {
 }
 
 pub(crate) fn pool_status_response(projection: PoolStatusProjection) -> Value {
-    // The warm pool (`platform/pool.rs`) is dormant — it is never instantiated
-    // and not in the agent-start path, so every agent cold-starts. Report that
-    // honestly rather than implying an integration is imminent.
+    // The status contract reports the warm pool as disabled because agents start on demand.
     json!({
         "ok": true,
         "data": {

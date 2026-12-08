@@ -4,10 +4,10 @@
 // knip has no built-in baseline, so this script runs knip with the JSON
 // reporter, reduces each finding to one stable line ("<type> <file> <name>",
 // no line numbers) and compares it with the checked-in `knip-baseline.json`.
-// It fails only on findings that are not in the baseline. Not wired into CI
-// yet; a later PR makes it blocking.
+// It fails on new findings and scanner errors.
 //
 //   npm run unused:check                                 # compare with baseline
+//   npm run unused:check -- --show-all                   # include every finding
 //   node scripts/check-unused-baseline.mjs --write       # shrink the baseline
 //
 // `--write` only shrinks: it keeps the baseline lines knip still reports and
@@ -29,8 +29,9 @@ function qualifiedName(item) {
 
 // knip JSON report -> sorted, de-duplicated finding lines.
 export function findingsFromReport(report) {
+  if (!Array.isArray(report?.issues)) throw new Error('Unrecognized Knip JSON output')
   const findings = new Set()
-  for (const issue of report.issues ?? []) {
+  for (const issue of report.issues) {
     for (const [type, items] of Object.entries(issue)) {
       if (type === 'file' || type === 'owners' || !Array.isArray(items)) continue
       for (const item of items) {
@@ -78,6 +79,9 @@ export function runUnusedCheck({
   stderr = process.stderr,
 } = {}) {
   const current = findingsFromReport(report)
+  if (argv.includes('--show-all')) {
+    for (const finding of current) stdout.write(`${finding}\n`)
+  }
   if (!fs.existsSync(baselineFile)) {
     stderr.write(`[unused] FAIL: ${BASELINE} is missing. Restore it from git.\n`)
     return 1

@@ -284,8 +284,5 @@ and `AGENT_CONTAINER_RECONCILE_INTERVAL_SECS` (default `300`).
   (see Security above).
 - **Operator-initiated roll**: see above (staging-gated).
 
-## Deferred (follow-ups, not in this increment)
-
-- **Warm-pool adoption**: the warm pool (`platform/pool.rs`) is currently dormant
-  (not in the agent-start path); when adopted, the updater should drain+rewarm it
-  on drift. Until then the `tag_image` re-point is the freshness mechanism.
+Agent containers start on demand. The `tag_image` re-point controls image
+freshness for new containers.

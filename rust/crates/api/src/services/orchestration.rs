@@ -1334,7 +1334,10 @@ impl OrchestrationService {
         let names = self.task_repo.resolve_agent_names(scope, &agent_ids).await?;
         let task_ids: Vec<Uuid> = tasks.iter().map(|task| task.id).collect();
         let mut context_counts = self.context_injections.count_by_tasks(scope, &task_ids).await?;
-        let wait_estimates = self.queued_wait_estimates(scope, &task_ids).await?;
+        // Eligibility comes from the task snapshot used in the response.
+        let queued_task_ids: Vec<Uuid> =
+            tasks.iter().filter(|task| task.status == "queued").map(|task| task.id).collect();
+        let wait_estimates = self.queued_wait_estimates(scope, &queued_task_ids).await?;
         Ok(tasks
             .into_iter()
             .map(|t| {
@@ -1396,7 +1399,9 @@ impl OrchestrationService {
         if let Some(counts) = self.context_injections.count_by_tasks(scope, &[summary.id]).await?.remove(&summary.id) {
             summary.context_counts = counts.into();
         }
-        if let Some(estimate) = self.queued_wait_estimates(scope, &[summary.id]).await?.remove(&summary.id) {
+        if summary.state == "queued"
+            && let Some(estimate) = self.queued_wait_estimates(scope, &[summary.id]).await?.remove(&summary.id)
+        {
             summary.wait_estimate = Some(estimate);
         }
         Ok(summary)

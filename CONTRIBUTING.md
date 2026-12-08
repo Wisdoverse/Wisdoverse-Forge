@@ -82,14 +82,16 @@ rebuilding the whole stack (see `docs/guides/deployment.md`).
 
 Run the union of the checks for every area you touched.
 
-| Change Scope                          | Minimum Validation                                                                                                              |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Documentation only                    | `git diff --check`                                                                                                              |
-| Frontend / shared / scripts           | `npm run lint`, `npm run format:check`, `npm run typecheck`, `npm run test:unit`                                                |
-| Rust code                             | `cd rust && cargo fmt --all --check`, `cd rust && cargo clippy --workspace -- -D warnings`, `cd rust && cargo test --workspace` |
-| Proto or generated platform contracts | `npm run proto:gen`, `npm run proto:check` (needs `protoc` 3.21.12; CI runs `proto:check` in the ESLint job)                    |
+| Change Scope                  | Minimum Validation                                                                                                              |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Documentation only            | `git diff --check`                                                                                                              |
+| Frontend / shared / scripts   | `npm run lint`, `npm run format:check`, `npm run typecheck`, `npm run test:unit`                                                |
+| Rust code                     | `cd rust && cargo fmt --all --check`, `cd rust && cargo clippy --workspace -- -D warnings`, `cd rust && cargo test --workspace` |
+| Platform protobuf definitions | [Platform gRPC contract test](docs/agents/workflow.md#validation) with `protoc` installed                                       |
 
 If a change spans multiple areas, run the combined matrix before pushing.
+
+For npm dependency updates, run `npm audit --audit-level=high` from the repository root with access to the configured registry. The required Dependency Audit check fails on high or critical findings or if npm cannot complete the audit. Lower-severity findings remain visible in the report.
 
 ### Deletion PRs
 
@@ -116,16 +118,23 @@ node scripts/check-unused-baseline.mjs --write
 # Lines by area (Rust, frontend, tests, generated, docs, ...) as a markdown table
 npm run size:ledger
 
-# Unused Rust dependencies (needs `cargo install cargo-machete` once)
-cd rust && cargo machete
+# Unused Rust dependencies (needs cargo-machete 0.10.1)
+node scripts/report-rust-unused-deps.mjs --check
 ```
+
+CI runs both scanners once in the required **Dependency Audit** job.
+Download `knip.txt` and `cargo-machete.txt` from the `unused-code-reports` artifact.
+New findings, scanner errors, and configuration errors fail the job.
+Findings already listed in a baseline and findings that have disappeared allow the check to pass.
+For the local Rust command, see the [Rust dependency report](rust/README.md#unused-rust-dependency-report).
 
 How the unused-code tools behave:
 
 - `unused:report` exits 0 whatever it finds, but still exits non-zero when knip itself fails (for example a broken `knip.json`).
 - Member findings include the parent name so two enums can have distinct unused members with the same spelling.
 - `--write` only shrinks the baseline: it drops findings knip no longer reports and never adds new ones, so refreshing cannot hide a regression. To accept a new finding, add its line to `knip-baseline.json` by hand in a reviewed PR.
-- `knip.json` cannot hold comments, so its exceptions are explained here. `ignoreDependencies` lists `ts-proto` (run as a protoc plugin by `npm run proto:gen:platform`), and `@bufbuild/protobuf` and `@grpc/grpc-js` (imported by the generated platform client in `shared/generated/platform/`). They belong to that generated client and go away with it in #1407. The generated files themselves stay reported as unused, because nothing imports them. `ignoreBinaries` lists system tools (`protoc`, `flock`, `shellcheck`, `make`) that are not npm packages.
+- For Rust, remove resolved rows from `rust/unused-dependencies-baseline.tsv` in the same PR. Add exceptions only after review.
+- The `ignoreBinaries` entries in `knip.json` cover system tools (`flock`, `shellcheck`, `make`, and `cargo-machete`). The Rust dependency report invokes the pinned `cargo-machete` executable separately from npm.
 
 Paste the size ledger from before and after the change into the PR description.
 
@@ -140,16 +149,20 @@ Commit that file with the fix, so that later runs replay the failing input first
 
 ### Fix ledger
 
-The fix ledger (`tests/property/fix-ledger.json`) lists every past bug-fix commit
-and the kind of mistake it was (its class, such as `tenant-authz` or
-`state-machine`). It exists so one property test per class can later replace many
-one-off example tests.
+The fix ledger (`tests/property/fix-ledger.json`) classifies commits selected by
+the subject rule below and by review. It shows which recorded behavioural fixes
+have a verified property and where the evidence is still missing.
 
-A commit counts as a fix when its subject line contains a word starting with
+The ledger automatically includes a commit when its subject line contains a word starting with
 `fix` (such as `fix`, `fixes` or `fixture`) or contains `bug` anywhere (such as
 `debug`), in any letter case.
 The ledger must hold exactly one row for every such commit in the full history
-of its `cutoff` commit (all ancestors, merges included) and no other rows.
+of its `cutoff` commit (all ancestors, merges included).
+
+A pre-cutoff fix with a different title can have a row when `curated` also lists its full SHA and an evidence reason.
+The reason identifies the defect and the correction in that commit.
+The check rejects duplicate curated SHAs, title-matched SHAs, and SHAs outside the cutoff ancestry.
+The report counts title-matched and curated entries separately.
 
 Prerequisite: a full (non-shallow) git clone and Node.
 
@@ -168,7 +181,7 @@ To add rows for newer fixes, update the ledger in one change:
    ancestor of your branch.
 2. Add a row for every fix commit between the old and the new cutoff. List them
    with `git log --format='%H %s' <old-cutoff>..<new-cutoff>` and keep the ones
-   that match the subject rule above; the check fails on a missing or extra row.
+   that match the subject rule above. Add any verified title exceptions to `curated`.
 3. Key each row by the full commit sha. Set `class` to one of the ids in the
    file's `classes` map. If the commit does not change shipped behaviour, set
    `class` to `null` and `reason` to one of
@@ -182,8 +195,40 @@ To add rows for newer fixes, update the ledger in one change:
    or `.todo`).
 5. Run `npm run fix-ledger:check` until it prints `fix-ledger: ok`.
 
-Review expectation (not checked by any tool): a behavioural fix PR shows that its
-new test fails with the fix reverted.
+For a new behavioural fix, state the property in the PR and add a runnable test
+that exercises it. Run the same test with the fix reverted and with the fix
+applied. Record the command and both results in the PR, including the failing
+assertion or counterexample. Say which cases the property covers and leave the
+ledger mapping empty when that evidence does not cover the recorded defect.
+
+## Regenerate TypeScript Platform Bindings
+
+Forge no longer tracks TypeScript bindings under `shared/generated/platform/`.
+If your project imports these files directly from Git, generate a local copy.
+The platform protobuf definitions are in `rust/crates/platform/proto/`.
+
+Install Node.js 24, `protoc` 3.21.12, and GNU `sed`.
+Use a checkout that includes the revision below.
+Run these commands from the repository root.
+The commands use the previous generator and its locked dependencies in a temporary directory.
+They also restore the hand-maintained `index.ts` export file.
+
+```bash
+revision=6f3c05e67cc7221c4d961f94062190621a8d463d
+bindings_dir=$(mktemp -d)
+git archive "$revision" package.json package-lock.json .prettierrc \
+  shared/generated/platform/index.ts | tar -xf - -C "$bindings_dir"
+mkdir -p "$bindings_dir/rust/crates/platform"
+cp -R rust/crates/platform/proto "$bindings_dir/rust/crates/platform/"
+(
+  cd "$bindings_dir" &&
+  npm ci --ignore-scripts &&
+  npm run proto:gen
+)
+```
+
+Copy the files from `$bindings_dir/shared/generated/platform/` into your project.
+Use the runtime dependency versions from the archived lockfile, `@bufbuild/protobuf` 2.15.0 and `@grpc/grpc-js` 1.14.7.
 
 ## Branches and Commits
 
@@ -280,6 +325,18 @@ engineers.
 For UI changes, PRs should include a screenshot or a concise description of the
 operator path that was tested. For CLI changes, include the command used, the
 target platform, and the expected success output.
+
+The browser copy guard runs with `npm run beginner:ux:copy`. Add line rules in
+`LINE_RULES` in `scripts/check-beginner-ux-copy.mjs`, which reports them in
+declaration order when multiple rules match a line. Use `fileSuffixes` and
+`patterns` when the shared parser-line exclusion applies. Use a `matches`
+predicate for rules that need exact paths or nearby lines. Test changed rules
+in `tests/unit/shared/check-beginner-ux-copy.test.ts`.
+
+Use `acceptsCopy` for fixtures that should pass and `flagsCopy` for fixtures with
+expected diagnostics. Keep the source text and the expected matching mode in
+each case. Run `npm run test:unit -- tests/unit/shared/check-beginner-ux-copy.test.ts`
+to exercise all 633 cases. Three cases cover the seven recorded mutations.
 
 ## CLI Platform Standard
 

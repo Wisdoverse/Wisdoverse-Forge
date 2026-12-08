@@ -53,6 +53,10 @@ describe('check-unused-baseline.mjs', () => {
     expect(compareFindings(['x', 'y'], ['y', 'z'])).toEqual({ added: ['x'], removed: ['z'] })
   })
 
+  it('rejects unrecognized scanner reports instead of treating them as empty', () => {
+    expect(() => findingsFromReport({ unexpected: [] })).toThrow('Unrecognized Knip JSON output')
+  })
+
   function baselineWith(findings: string[]) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'unused-baseline-'))
     tempRoots.push(root)
@@ -61,6 +65,19 @@ describe('check-unused-baseline.mjs', () => {
     return baselineFile
   }
   const all = findingsFromReport(report)
+
+  it('--show-all reports every finding even when all are known', () => {
+    const stdout = sink()
+    const code = runUnusedCheck({
+      argv: ['--show-all'],
+      report,
+      baselineFile: baselineWith(all),
+      stdout,
+      stderr: sink(),
+    })
+    expect(code).toBe(0)
+    expect(stdout.text().split('\n').slice(0, all.length)).toEqual(all)
+  })
 
   it('fails on a new finding and passes when every finding is known', () => {
     const run = (baselineFile: string, stderr = sink()) =>

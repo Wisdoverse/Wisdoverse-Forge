@@ -136,16 +136,37 @@ export function checkLedger({ ledger, commits, propertyExists }) {
   const fixes = ledger.fixes ?? {}
   if (!isFullSha(ledger.cutoff)) failures.push('cutoff must be a full 40-hex commit sha')
   if (Object.keys(fixes).length === 0) failures.push('ledger has no entries')
+  const ancestry = new Map(commits.map(({ sha, subject }) => [sha, subject]))
   const matching = new Set()
-  for (const { sha, subject } of commits) {
+  for (const [sha, subject] of ancestry) {
     if (!isFixSubject(subject)) continue
     matching.add(sha)
     if (!Object.hasOwn(fixes, sha)) failures.push(`missing entry: ${sha.slice(0, 8)} ${subject}`)
   }
+  const curated = new Set()
+  if (ledger.curated !== undefined && !Array.isArray(ledger.curated)) {
+    failures.push('curated fixes must be an array')
+  }
+  for (const item of Array.isArray(ledger.curated) ? ledger.curated : []) {
+    const { sha, reason } = item ?? {}
+    if (!isFullSha(sha)) {
+      failures.push('curated fix must have a full 40-hex commit sha')
+      continue
+    }
+    const id = sha.slice(0, 8)
+    if (curated.has(sha)) failures.push(`${id}: duplicate curated fix`)
+    curated.add(sha)
+    if (!ancestry.has(sha)) failures.push(`${id}: curated fix is outside the cutoff ancestry`)
+    if (matching.has(sha)) failures.push(`${id}: title-matched fix must not be curated`)
+    if (typeof reason !== 'string' || reason.trim() === '') {
+      failures.push(`${id}: curated fix needs an evidence reason`)
+    }
+    if (!Object.hasOwn(fixes, sha)) failures.push(`${id}: curated fix has no ledger entry`)
+  }
   for (const [sha, entry] of Object.entries(fixes)) {
     const id = sha.slice(0, 8)
-    if (!matching.has(sha)) {
-      failures.push(`${id}: not a fix-subject commit in the cutoff's ancestry`)
+    if (!matching.has(sha) && !curated.has(sha)) {
+      failures.push(`${id}: not a fix-subject commit or curated exception in the cutoff's ancestry`)
     }
     if (entry.class === null) {
       if (!REASONS.includes(entry.reason)) {
@@ -220,6 +241,11 @@ function readSources() {
   })
 }
 
+function selectionCounts(ledger) {
+  const curated = ledger.curated?.length ?? 0
+  return `${Object.keys(ledger.fixes).length - curated} title-matched, ${curated} curated`
+}
+
 function main() {
   const check = process.argv.includes('--check')
   const ledger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'))
@@ -256,7 +282,9 @@ function main() {
       process.stderr.write(`fix-ledger: ${failures.length} problem(s)\n${failures.join('\n')}\n`)
       return 1
     }
-    process.stdout.write(`fix-ledger: ok (${Object.keys(ledger.fixes).length} entries)\n`)
+    process.stdout.write(
+      `fix-ledger: ok (${Object.keys(ledger.fixes).length} entries) — ${selectionCounts(ledger)}\n`
+    )
     return 0
   }
 
@@ -278,7 +306,7 @@ function main() {
   const { counts, behavioural, withProperty } = summarize(ledger)
   const summary = Object.entries(counts).map(([c, n]) => `- ${c}: ${n}`)
   process.stdout.write(
-    `${rows.join('\n')}\n\n${summary.join('\n')}\n\nbehavioural fixes with a property: ${withProperty}/${behavioural} (${behavioural ? Math.round((100 * withProperty) / behavioural) : 0}%)\n`
+    `${rows.join('\n')}\n\n${selectionCounts(ledger)}\n\n${summary.join('\n')}\n\nbehavioural fixes with a property: ${withProperty}/${behavioural} (${behavioural ? Math.round((100 * withProperty) / behavioural) : 0}%)\n`
   )
   return 0
 }

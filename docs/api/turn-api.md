@@ -61,7 +61,7 @@ Response:
       "rawEventCount": 1
     }
   ],
-  "cursor": "eyJzZXF1ZW5jZSI6NTB9",
+  "cursor": "<opaque cursor from the server>",
   "hasMore": true,
   "totalTurnCount": 12,
   "lastEvent": {
@@ -98,6 +98,10 @@ Clients should refetch the first page for that Agent and reconcile local state.
 
 ## Source of Truth
 
-- Route: `rust/crates/api/src/routes/turns.rs`
-- Projection types: `shared/turn-builder.ts`
-- WebSocket message type: `shared/types/protocol.ts`
+- [Rust HTTP route](../../rust/crates/api/src/routes/turns.rs)
+- [Turn projection and response types](../../rust/crates/api/src/domain/turn.rs)
+- [Tenant-scoped pagination service](../../rust/crates/api/src/services/turn.rs)
+- [Turn endpoint contract tests](../../rust/crates/api/tests/turns_endpoint_test.rs)
+- [WebSocket invalidation message type](../../shared/types/protocol.ts)
+
+Consumers of the former TypeScript projection helper can request projected turns from the HTTP endpoint above.

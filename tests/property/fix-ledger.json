@@ -1,5 +1,19 @@
 {
-  "cutoff": "e5d2d1af8f1d04e95121c8c9fc875dc189262c85",
+  "cutoff": "4eda78f1479c161de844934339df00e7dfa88457",
+  "curated": [
+    {
+      "sha": "5095c75612a02d91d04c17d5806f4e9008a4dff9",
+      "reason": "#842 made verdict and task updates atomic after #795 identified split writes."
+    },
+    {
+      "sha": "7b046a6ed9f1da0971858ba83b7fa34bbbcd9cb9",
+      "reason": "#1431 corrected whoami to call the registered /api/v1/me route and display its response fields."
+    },
+    {
+      "sha": "d805ebb1763198295f46017058e41755a7ee2ed4",
+      "reason": "#1423 stopped serializing the team-invite token hash and the Stripe price and invoice IDs on database entities."
+    }
+  ],
   "classes": {
     "tenant-authz": "Data and actions stay inside the caller organization and role; cross-tenant or under-privileged access is rejected.",
     "contract-drift": "Producer and consumer agree on a wire or API shape; a field or frame change cannot silently break the other side.",
@@ -13,6 +27,40 @@
     "other-behavioural": "Behavioural fix that fits none of the other classes."
   },
   "fixes": {
+    "4eda78f1479c161de844934339df00e7dfa88457": {
+      "class": null,
+      "property": null,
+      "reason": "test-only"
+    },
+    "690b0e38bd5fbc064c356fc10c60809320ac4654": {
+      "class": "error-classification",
+      "property": null
+    },
+    "7b046a6ed9f1da0971858ba83b7fa34bbbcd9cb9": {
+      "class": "contract-drift",
+      "property": null
+    },
+    "99bff94ca54d2960ac28beb72453ac2b456df8d0": {
+      "class": "concurrency-timing",
+      "property": "prop_concurrency_timing_latest_org_wins"
+    },
+    "d805ebb1763198295f46017058e41755a7ee2ed4": {
+      "class": "contract-drift",
+      "property": null
+    },
+    "f14b3f821689402948ee608ef161c5063880a042": {
+      "class": "parsing-bounds",
+      "property": "prop_parsing_bounds_replay_window_matches_wide_arithmetic"
+    },
+    "9b2478169df2a6547c085a7c407edf6b34caf5d1": {
+      "class": null,
+      "property": null,
+      "reason": "test-only"
+    },
+    "6f3c05e67cc7221c4d961f94062190621a8d463d": {
+      "class": "tenant-authz",
+      "property": null
+    },
     "e5d2d1af8f1d04e95121c8c9fc875dc189262c85": {
       "class": "state-machine",
       "property": null
@@ -283,7 +331,7 @@
     },
     "029657e9c0c9cc82ae8acc5e2a05d7edc5c4ddb4": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_flat_event_projection_is_independent_of_nested_decoys"
     },
     "4b4ab1927c35cae1fbfca815bff7905580cb8e5e": {
       "class": "contract-drift",
@@ -492,9 +540,13 @@
       "property": null,
       "reason": "not-a-fix"
     },
+    "5095c75612a02d91d04c17d5806f4e9008a4dff9": {
+      "class": "state-machine",
+      "property": "prop_review_verdict_is_atomic"
+    },
     "f9f386e1dbaf652a09b9378aa78dc0d709a2e457": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_review_verdict_is_atomic"
     },
     "7027f23788ad47f3896729c1c29fce425f37c7ad": {
       "class": null,
@@ -775,11 +827,11 @@
     },
     "e4857258b898329639625c96e25cc11983614ac2": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_task_title_is_required_and_trimmed_on_submit"
     },
     "24f16b71ad31d5ed0526c889857edf6371e8c297": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_agent_creation_rejects_blank_names_and_missing_models"
     },
     "d47f35ed3c9ec8d2544f070e122f2d5b99eae1cc": {
       "class": null,
@@ -936,7 +988,7 @@
     },
     "8a6821c96775da3671ee5a280e5243ee592806ec": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_events_boot_preserves_stream_and_sequence"
     },
     "7930017f023372595d2000b7811298b4fb15200b": {
       "class": "parsing-bounds",
@@ -944,7 +996,7 @@
     },
     "67b65ebe904eb9f197cb01ddbf0e517b3dcdbb3e": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_events_boot_preserves_stream_and_sequence"
     },
     "8587881f162205a0efa5b0d4c31b722fea549df0": {
       "class": "parsing-bounds",

@@ -55,14 +55,14 @@ beforeAll(() => {
   repo = path.join(tmp, 'repo')
   fs.mkdirSync(repo)
   git(repo, 'init', '-q', '-b', 'main')
-  commit('feat: initial')
+  shas.early = commit('feat: initial')
   shas.fix = commit('fix(api): reject bad input')
   commit('docs: readme')
   shas.bug = commit('Handle a bug in the parser')
   fs.mkdirSync(path.join(repo, 'tests/property'), { recursive: true })
   writeLedger(repo, goodLedger())
   git(repo, 'add', LEDGER)
-  git(repo, 'commit', '-q', '-m', 'chore: add the ledger')
+  shas.later = commit('chore: add the ledger')
 })
 
 afterAll(() => {
@@ -74,8 +74,28 @@ describe('fix-ledger CLI against a throwaway repository', () => {
     writeLedger(repo, goodLedger())
     expect(run(repo, '--check')).toMatchObject({
       status: 0,
-      stdout: 'fix-ledger: ok (2 entries)\n',
+      stdout: 'fix-ledger: ok (2 entries) — 2 title-matched, 0 curated\n',
     })
+  })
+
+  it('prints separate counts for a curated ancestor, and rejects one added after the cutoff', () => {
+    const ledger = goodLedger()
+    const withCurated = (sha: string) => ({
+      ...ledger,
+      curated: [{ sha, reason: 'Corrects a historical parser bug' }],
+      fixes: { ...ledger.fixes, [sha]: { class: 'parsing-bounds', property: null } },
+    })
+    writeLedger(repo, withCurated(shas.early))
+    expect(run(repo, '--check')).toMatchObject({
+      status: 0,
+      stdout: 'fix-ledger: ok (3 entries) — 2 title-matched, 1 curated\n',
+    })
+    expect(run(repo).stdout).toContain('2 title-matched, 1 curated')
+    writeLedger(repo, withCurated(shas.later))
+    const result = run(repo, '--check')
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('outside the cutoff ancestry')
+    writeLedger(repo, goodLedger())
   })
 
   it('fails on a missing entry', () => {
