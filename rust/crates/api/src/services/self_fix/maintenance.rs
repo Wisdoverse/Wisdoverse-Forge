@@ -71,9 +71,13 @@ impl SelfFixService {
                 description: Some(&request.brief),
                 priority: "normal",
                 params: Some(&params),
-                initial_status: TaskStatus::Backlog.as_str(),
+                assigned_agent_id: None,
+                parent_task_id: None,
+                initial_status: TaskStatus::Backlog,
+                initial_blocked_reason: None,
+                initial_blocked_metadata: None,
+                requires_approval: false,
                 self_fix: true,
-                ..Default::default()
             },
         )
         .await?;

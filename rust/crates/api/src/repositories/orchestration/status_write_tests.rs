@@ -41,6 +41,58 @@ fn error_status<T: std::fmt::Debug>(result: AppResult<T>) -> StatusCode {
     result.expect_err("the write must be refused").into_response().status()
 }
 
+fn assert_refused_pair<T: std::fmt::Debug>(result: AppResult<T>) {
+    let err = result.expect_err("the pair must be refused");
+    assert!(err.to_string().contains("task status write outside the transition table"), "{err}");
+    assert_eq!(err.into_response().status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// A pool that never connects: a call that reached SQL would fail with a
+/// connection error instead of the refused-pair error.
+fn unreachable_repo() -> OrchestrationTaskRepository {
+    OrchestrationTaskRepository::new(PgPool::connect_lazy("postgres://127.0.0.1:1/unused").expect("lazy pool"))
+}
+
+fn any_scope() -> TenantScope {
+    tenant_scope_for_ids(Uuid::new_v4(), Uuid::new_v4())
+}
+
+#[tokio::test]
+async fn approve_refuses_a_target_outside_the_table() {
+    let scope = any_scope();
+    let result = unreachable_repo()
+        .approve_waiting_task(&scope, Uuid::new_v4(), 0, scope.user_id(), TaskStatus::Failed, None, None)
+        .await;
+    assert_refused_pair(result);
+}
+
+#[tokio::test]
+async fn dependency_release_refuses_a_target_outside_the_table() {
+    let result = unreachable_repo().release_waiting_dependency(&any_scope(), Uuid::new_v4(), TaskStatus::Failed).await;
+    assert_refused_pair(result);
+}
+
+#[tokio::test]
+async fn retry_refuses_a_pair_outside_the_table() {
+    let result = unreachable_repo()
+        .retry(&any_scope(), Uuid::new_v4(), TaskStatus::Working, 0, TaskStatus::Backlog, None, None)
+        .await;
+    assert_refused_pair(result);
+}
+
+#[tokio::test]
+async fn patch_refuses_a_status_change_outside_the_table() {
+    let update = UpdateTaskRow {
+        guard: Some(TaskPatchGuard {
+            expected_status: TaskStatus::Completed,
+            expected_row_version: 0,
+            next_status: Some(TaskStatus::Queued),
+        }),
+        ..Default::default()
+    };
+    assert_refused_pair(unreachable_repo().patch(&any_scope(), Uuid::new_v4(), update).await);
+}
+
 struct Fixture {
     org_id: Uuid,
     user_id: Uuid,
@@ -94,6 +146,18 @@ async fn seed_task(pool: &PgPool, fixture: &Fixture, status: &str, blocked_reaso
     .await
     .expect("seed task");
     id
+}
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn mark_blocked_refuses_a_pair_outside_the_table(pool: PgPool) {
+    let fixture = seed_fixture(&pool).await;
+    let scope = tenant_scope_for_ids(fixture.org_id, fixture.user_id);
+    let repo = OrchestrationTaskRepository::new(pool.clone());
+    let backlog = repo.find_by_id(&scope, seed_task(&pool, &fixture, "backlog", None).await).await.expect("read");
+
+    assert_refused_pair(repo.mark_blocked_if_unchanged(&scope, &backlog, "waiting_agent", serde_json::json!({})).await);
+    let after = repo.find_by_id(&scope, backlog.id).await.expect("reread");
+    assert_eq!((after.status, after.row_version), (backlog.status, backlog.row_version));
 }
 
 #[sqlx::test(migrations = "../db/migrations")]

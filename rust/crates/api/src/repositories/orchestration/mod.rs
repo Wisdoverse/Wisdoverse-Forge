@@ -255,7 +255,7 @@ pub struct QueuedTaskKey {
 /// the same INSERT as `initial_status` so a row never exists in the DB with
 /// `status='blocked'` and `blocked_reason=NULL` — that combination would leak
 /// through the `next_dispatchable` gate and silently bypass the blocked lane.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct CreateTaskRow<'a> {
     pub group_id: Option<Uuid>,
     pub title: &'a str,
@@ -264,7 +264,7 @@ pub struct CreateTaskRow<'a> {
     pub params: Option<&'a serde_json::Value>,
     pub assigned_agent_id: Option<AgentId>,
     pub parent_task_id: Option<Uuid>,
-    pub initial_status: &'a str,
+    pub initial_status: TaskStatus,
     pub initial_blocked_reason: Option<&'a str>,
     pub initial_blocked_metadata: Option<serde_json::Value>,
     pub requires_approval: bool,
@@ -277,14 +277,23 @@ pub struct CreateTaskRow<'a> {
 /// Fields a PATCH `/tasks/:id` request can update. `None` leaves the column unchanged.
 #[derive(Debug, Clone, Default)]
 pub struct UpdateTaskRow {
-    pub status: Option<String>,
     pub priority: Option<String>,
     pub progress: Option<i16>,
     pub assigned_agent_id: Option<Option<AgentId>>, // outer Some = touch field, inner None = unassign
     pub blocked_reason: Option<Option<String>>,
     pub blocked_metadata: Option<Option<serde_json::Value>>,
-    pub expected_status: Option<String>,
-    pub expected_row_version: Option<i64>,
+    /// `None`: unguarded, and the status is left alone.
+    pub guard: Option<TaskPatchGuard>,
+}
+
+/// Compare-and-set guard of a PATCH: it applies only while the row still has the status and
+/// row_version the caller read. A new status can only be given here, so a status change is
+/// always a compare-and-set.
+#[derive(Debug, Clone, Copy)]
+pub struct TaskPatchGuard {
+    pub expected_status: TaskStatus,
+    pub expected_row_version: i64,
+    pub next_status: Option<TaskStatus>,
 }
 
 impl OrchestrationTaskRepository {
@@ -400,7 +409,7 @@ impl OrchestrationTaskRepository {
         .bind(row.group_id)
         .bind(row.title)
         .bind(row.description)
-        .bind(row.initial_status)
+        .bind(row.initial_status.as_str())
         .bind(row.priority)
         .bind(row.params)
         .bind(scope.user_id().as_uuid())
@@ -563,6 +572,8 @@ impl OrchestrationTaskRepository {
         reason: &str,
         metadata: serde_json::Value,
     ) -> AppResult<OrchestrationTask> {
+        let expected_status = OrchestrationRepositoryPolicy::expected_status(&expected.status)?;
+        OrchestrationRepositoryPolicy::ensure_status_move(expected_status, TaskStatus::Blocked)?;
         let updated = sqlx::query_as::<_, OrchestrationTask>(
             r#"UPDATE orchestration_tasks
                SET status = 'blocked', blocked_reason = $3, blocked_metadata = $4, updated_at = NOW()
@@ -576,7 +587,7 @@ impl OrchestrationTaskRepository {
         .bind(scope.org_id().as_uuid())
         .bind(reason)
         .bind(metadata)
-        .bind(&expected.status)
+        .bind(expected_status.as_str())
         .bind(expected.row_version)
         .fetch_optional(&self.pool)
         .await?;
@@ -643,10 +654,11 @@ impl OrchestrationTaskRepository {
         id: Uuid,
         expected_row_version: i64,
         approved_by: UserId,
-        next_status: &str,
+        next_status: TaskStatus,
         next_blocked_reason: Option<&str>,
         next_blocked_metadata: Option<serde_json::Value>,
     ) -> AppResult<OrchestrationTask> {
+        OrchestrationRepositoryPolicy::ensure_status_move(TaskStatus::Blocked, next_status)?;
         sqlx::query_as::<_, OrchestrationTask>(
             r#"UPDATE orchestration_tasks
                SET status = $4,
@@ -667,7 +679,7 @@ impl OrchestrationTaskRepository {
         .bind(id)
         .bind(scope.org_id().as_uuid())
         .bind(approved_by.as_uuid())
-        .bind(next_status)
+        .bind(next_status.as_str())
         .bind(next_blocked_reason)
         .bind(next_blocked_metadata)
         .bind(expected_row_version)
@@ -682,8 +694,9 @@ impl OrchestrationTaskRepository {
         &self,
         scope: &TenantScope,
         id: Uuid,
-        ready_status: &str,
+        ready_status: TaskStatus,
     ) -> AppResult<Option<OrchestrationTask>> {
+        OrchestrationRepositoryPolicy::ensure_status_move(TaskStatus::Blocked, ready_status)?;
         Ok(sqlx::query_as::<_, OrchestrationTask>(
             r#"UPDATE orchestration_tasks
                   SET status = $3,
@@ -700,14 +713,17 @@ impl OrchestrationTaskRepository {
         )
         .bind(id)
         .bind(scope.org_id().as_uuid())
-        .bind(ready_status)
+        .bind(ready_status.as_str())
         .fetch_optional(&self.pool)
         .await?)
     }
 
     /// Apply a partial PATCH update. `None` fields are left untouched.
     pub async fn patch(&self, scope: &TenantScope, id: Uuid, update: UpdateTaskRow) -> AppResult<OrchestrationTask> {
-        let guarded = update.expected_status.is_some();
+        let guard = update.guard;
+        if let Some(TaskPatchGuard { expected_status, next_status: Some(next_status), .. }) = guard {
+            OrchestrationRepositoryPolicy::ensure_status_move(expected_status, next_status)?;
+        }
         let updated = sqlx::query_as::<_, OrchestrationTask>(
             r#"UPDATE orchestration_tasks SET
                  status = COALESCE($3, status),
@@ -724,7 +740,7 @@ impl OrchestrationTaskRepository {
         )
         .bind(id)
         .bind(scope.org_id().as_uuid())
-        .bind(update.status)
+        .bind(guard.and_then(|guard| guard.next_status).map(TaskStatus::as_str))
         .bind(update.priority)
         .bind(update.progress)
         .bind(update.assigned_agent_id.is_some())
@@ -733,12 +749,12 @@ impl OrchestrationTaskRepository {
         .bind(update.blocked_reason.flatten())
         .bind(update.blocked_metadata.is_some())
         .bind(update.blocked_metadata.flatten())
-        .bind(update.expected_status)
-        .bind(update.expected_row_version)
+        .bind(guard.map(|guard| guard.expected_status.as_str()))
+        .bind(guard.map(|guard| guard.expected_row_version))
         .fetch_optional(&self.pool)
         .await?;
         updated.ok_or_else(|| {
-            if guarded {
+            if guard.is_some() {
                 OrchestrationRepositoryPolicy::patch_conflict()
             } else {
                 OrchestrationRepositoryPolicy::task_not_found(id)
@@ -782,13 +798,13 @@ impl OrchestrationTaskRepository {
         scope: &TenantScope,
         id: Uuid,
         expected_row_version: i64,
-        status: &str,
+        status: TaskStatus,
         result: serde_json::Value,
     ) -> AppResult<OrchestrationTask> {
         sqlx::query_as::<_, OrchestrationTask>(SET_RESULT_SQL)
             .bind(id)
             .bind(scope.org_id().as_uuid())
-            .bind(status)
+            .bind(status.as_str())
             .bind(result)
             .bind(expected_row_version)
             .fetch_optional(&mut **tx)
@@ -841,12 +857,13 @@ impl OrchestrationTaskRepository {
         &self,
         scope: &TenantScope,
         id: Uuid,
-        expected_status: &str,
+        expected_status: TaskStatus,
         expected_row_version: i64,
-        next_status: &str,
+        next_status: TaskStatus,
         next_blocked_reason: Option<&str>,
         next_blocked_metadata: Option<serde_json::Value>,
     ) -> AppResult<OrchestrationTask> {
+        OrchestrationRepositoryPolicy::ensure_status_move(expected_status, next_status)?;
         sqlx::query_as::<_, OrchestrationTask>(
             r#"UPDATE orchestration_tasks
                SET status = $4,
@@ -871,8 +888,8 @@ impl OrchestrationTaskRepository {
         )
         .bind(id)
         .bind(scope.org_id().as_uuid())
-        .bind(expected_status)
-        .bind(next_status)
+        .bind(expected_status.as_str())
+        .bind(next_status.as_str())
         .bind(next_blocked_reason)
         .bind(next_blocked_metadata)
         .bind(expected_row_version)

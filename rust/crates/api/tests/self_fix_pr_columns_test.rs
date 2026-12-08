@@ -18,7 +18,7 @@
 
 use agentforge_api::repositories::orchestration::{CreateTaskRow, OrchestrationTaskRepository};
 use agentforge_api::test_support::tenant_scope_for_ids;
-use agentforge_core::TenantScope;
+use agentforge_core::{TaskStatus, TenantScope};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -77,7 +77,7 @@ fn base_row(title: &str, self_fix: bool) -> CreateTaskRow<'_> {
         params: None,
         assigned_agent_id: None,
         parent_task_id: None,
-        initial_status: "backlog",
+        initial_status: TaskStatus::Backlog,
         initial_blocked_reason: None,
         initial_blocked_metadata: None,
         requires_approval: false,

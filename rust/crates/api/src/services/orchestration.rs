@@ -52,7 +52,7 @@ use crate::repositories::orchestration::task_comment::{
 use crate::repositories::orchestration::task_run::TaskRunRepository;
 use crate::repositories::orchestration::{
     CreateTaskRow, OrchestrationTaskRepository, OrchestrationTaskStats, ParticipantRepository, TaskHistoryExportRow,
-    TaskReviewCheckRepository, TaskReviewCheckRow, UpdateTaskRow,
+    TaskPatchGuard, TaskReviewCheckRepository, TaskReviewCheckRow, UpdateTaskRow,
 };
 use crate::services::context_envelope::ContextEnvelopeService;
 use crate::services::context_resolver::ContextResolverService;
@@ -387,7 +387,7 @@ impl OrchestrationService {
                     params: params.as_ref(),
                     assigned_agent_id: None,
                     parent_task_id,
-                    initial_status: initial_state.initial_status.as_str(),
+                    initial_status: initial_state.initial_status,
                     initial_blocked_reason: initial_state.initial_blocked_reason,
                     initial_blocked_metadata: initial_state.initial_blocked_metadata,
                     requires_approval,
@@ -508,20 +508,30 @@ impl OrchestrationService {
             TaskPatchAction::Patch => {}
         }
 
+        // `requires_current_task` loads the row whenever a status is given, so the status
+        // change always carries the snapshot it was validated against.
+        let guard = current_for_guard
+            .as_ref()
+            .map(|task| {
+                OrchestrationRepositoryPolicy::expected_status(&task.status).map(|expected_status| TaskPatchGuard {
+                    expected_status,
+                    expected_row_version: task.row_version,
+                    next_status: transition_state,
+                })
+            })
+            .transpose()?;
         let updated = self
             .task_repo
             .patch(
                 scope,
                 id,
                 UpdateTaskRow {
-                    status: state,
                     priority,
                     progress,
                     assigned_agent_id: assigned_to,
                     blocked_reason: None,
                     blocked_metadata: None,
-                    expected_status: current_for_guard.as_ref().map(|task| task.status.clone()),
-                    expected_row_version: current_for_guard.as_ref().map(|task| task.row_version),
+                    guard,
                 },
             )
             .await?;
@@ -590,9 +600,9 @@ impl OrchestrationService {
             .retry(
                 scope,
                 id,
-                &task.status,
+                OrchestrationRepositoryPolicy::expected_status(&task.status)?,
                 task.row_version,
-                initial_state.initial_status.as_str(),
+                initial_state.initial_status,
                 initial_state.initial_blocked_reason,
                 initial_state.initial_blocked_metadata,
             )
@@ -653,7 +663,7 @@ impl OrchestrationService {
         {
             return Ok(task);
         }
-        match self.task_repo.release_waiting_dependency(scope, task.id, ready_status.as_str()).await? {
+        match self.task_repo.release_waiting_dependency(scope, task.id, ready_status).await? {
             Some(released) => Ok(released),
             None => self.task_repo.find_by_id(scope, task.id).await,
         }
@@ -1107,7 +1117,7 @@ impl OrchestrationService {
             scope,
             task_id,
             task.row_version,
-            TaskStatus::Completed.as_str(),
+            TaskStatus::Completed,
             result,
         )
         .await?;
@@ -1217,7 +1227,7 @@ impl OrchestrationService {
             scope,
             task_id,
             task.row_version,
-            TaskStatus::Failed.as_str(),
+            TaskStatus::Failed,
             error,
         )
         .await?;
@@ -1270,7 +1280,7 @@ impl OrchestrationService {
                 task_id,
                 task.row_version,
                 scope.user_id(),
-                next_status.as_str(),
+                next_status,
                 release_state.initial_blocked_reason,
                 release_state.initial_blocked_metadata,
             )
@@ -1663,7 +1673,7 @@ impl OrchestrationService {
                 params: params.as_ref(),
                 assigned_agent_id: None,
                 parent_task_id,
-                initial_status: TaskStatus::Queued.as_str(),
+                initial_status: TaskStatus::Queued,
                 initial_blocked_reason: None,
                 initial_blocked_metadata: None,
                 requires_approval: false,

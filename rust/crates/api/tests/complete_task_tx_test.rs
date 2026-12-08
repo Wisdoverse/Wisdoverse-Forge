@@ -22,7 +22,7 @@
 use agentforge_api::repositories::orchestration::{OrchestrationTaskRepository, ParticipantRepository};
 use agentforge_api::services::orchestration::OrchestrationService;
 use agentforge_api::test_support::tenant_scope_for_ids;
-use agentforge_core::{ErrorKind, TenantScope};
+use agentforge_core::{ErrorKind, TaskStatus, TenantScope};
 use agentforge_jobs::DependencyReconcileWorker;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -141,7 +141,7 @@ async fn complete_task_tx_commits_parent_and_children_atomically(pool: PgPool) {
         &scope,
         parent_id,
         0,
-        "completed",
+        TaskStatus::Completed,
         serde_json::json!({"stdout": "ok"}),
     )
     .await
@@ -232,7 +232,7 @@ async fn assert_dependency_release(pool: &PgPool, concurrent: bool) {
             &scope,
             id,
             0,
-            "completed",
+            TaskStatus::Completed,
             serde_json::json!({ "ok": true }),
         )
         .await
@@ -314,7 +314,7 @@ async fn completion_and_cancel_are_mutually_terminal(pool: PgPool) {
         &scope,
         canceled_id,
         canceled.row_version,
-        "completed",
+        TaskStatus::Completed,
         serde_json::json!({ "late": true }),
     )
     .await;
@@ -330,7 +330,7 @@ async fn completion_and_cancel_are_mutually_terminal(pool: PgPool) {
         &scope,
         completed_id,
         0,
-        "completed",
+        TaskStatus::Completed,
         serde_json::json!({ "ok": true }),
     )
     .await
@@ -407,7 +407,7 @@ async fn complete_task_tx_rollback_leaves_parent_and_children_untouched(pool: Pg
         &scope,
         parent_id,
         0,
-        "completed",
+        TaskStatus::Completed,
         serde_json::json!({"stdout": "ok"}),
     )
     .await
@@ -453,7 +453,7 @@ async fn complete_task_tx_does_not_leak_across_tenants(pool: PgPool) {
         &scope_a,
         parent_a,
         0,
-        "completed",
+        TaskStatus::Completed,
         serde_json::json!({"ok": true}),
     )
     .await
@@ -486,7 +486,7 @@ async fn complete_task_tx_does_not_leak_across_tenants(pool: PgPool) {
         &scope_a,
         parent_b,
         0,
-        "completed",
+        TaskStatus::Completed,
         serde_json::json!({"stolen": true}),
     )
     .await;

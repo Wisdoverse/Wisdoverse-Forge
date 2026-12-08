@@ -4,10 +4,12 @@
 //! that put tasks into each blocked reason. These tests cover the non-agent
 //! reasons so future changes cannot regress them into display-only states.
 
-use agentforge_api::repositories::orchestration::{OrchestrationTaskRepository, ParticipantRepository, UpdateTaskRow};
+use agentforge_api::repositories::orchestration::{
+    OrchestrationTaskRepository, ParticipantRepository, TaskPatchGuard, UpdateTaskRow,
+};
 use agentforge_api::services::orchestration::{OrchestrationService, task_summary};
 use agentforge_api::test_support::tenant_scope_for_ids;
-use agentforge_core::{AgentId, TenantScope, UserId};
+use agentforge_core::{AgentId, ErrorKind, TaskStatus, TenantScope, UserId};
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -441,10 +443,20 @@ async fn stale_patch_block_and_retry_writes_preserve_newer_lifecycle_state(pool:
     let scope = scope_for(org_id, user_id);
     let repo = OrchestrationTaskRepository::new(pool.clone());
 
-    let patch_id = seed_working_task(&pool, org_id, user_id, None).await;
+    // queued -> backlog is in the move table, so only the stale snapshot can refuse it.
+    let patch_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO orchestration_tasks (id, organization_id, title, status, created_by) VALUES ($1, $2, 'patch race', 'queued', $3)",
+    )
+    .bind(patch_id)
+    .bind(org_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     let stale_patch = repo.find_by_id(&scope, patch_id).await.unwrap();
     sqlx::query(
-        "UPDATE orchestration_tasks SET status = 'completed', completed_at = NOW(), updated_at = NOW() + INTERVAL '1 second' WHERE id = $1",
+        "UPDATE orchestration_tasks SET status = 'canceled', canceled_at = NOW(), updated_at = NOW() + INTERVAL '1 second' WHERE id = $1",
     )
     .bind(patch_id)
     .execute(&pool)
@@ -455,15 +467,20 @@ async fn stale_patch_block_and_retry_writes_preserve_newer_lifecycle_state(pool:
             &scope,
             patch_id,
             UpdateTaskRow {
-                status: Some("backlog".into()),
-                expected_status: Some(stale_patch.status),
-                expected_row_version: Some(stale_patch.row_version),
+                guard: Some(TaskPatchGuard {
+                    expected_status: TaskStatus::Queued,
+                    expected_row_version: stale_patch.row_version,
+                    next_status: Some(TaskStatus::Backlog),
+                }),
                 ..Default::default()
             },
         )
         .await;
-    assert!(patch.is_err(), "stale lane patch must conflict");
-    assert_eq!(task_status(&pool, patch_id).await, "completed");
+    assert!(
+        matches!(patch.map_err(|err| err.kind), Err(ErrorKind::Conflict(_))),
+        "stale lane patch must be a patch conflict"
+    );
+    assert_eq!(task_status(&pool, patch_id).await, "canceled");
 
     let block_id = Uuid::new_v4();
     sqlx::query(
@@ -504,7 +521,9 @@ async fn stale_patch_block_and_retry_writes_preserve_newer_lifecycle_state(pool:
     .execute(&pool)
     .await
     .unwrap();
-    let retry = repo.retry(&scope, retry_id, "canceled", stale_retry.row_version, "backlog", None, None).await;
+    let retry = repo
+        .retry(&scope, retry_id, TaskStatus::Canceled, stale_retry.row_version, TaskStatus::Backlog, None, None)
+        .await;
     assert!(retry.is_err(), "stale retry must not match a later canceled generation");
     assert_eq!(task_status(&pool, retry_id).await, "canceled");
 }

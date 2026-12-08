@@ -350,6 +350,23 @@ impl OrchestrationRepositoryPolicy {
         ErrorKind::Conflict("only queued or blocked tasks can be assigned; refresh and try again".into()).into()
     }
 
+    /// Refuses a status write that [`TaskStatus::can_move_to`] forbids, before any SQL runs.
+    /// The table already says which same-status writes are allowed. Callers choose both ends,
+    /// so a refusal is a server bug: an internal error with fixed text.
+    pub(crate) fn ensure_status_move(from: TaskStatus, to: TaskStatus) -> AppResult<()> {
+        if from.can_move_to(to) {
+            return Ok(());
+        }
+        Err(ErrorKind::Internal(anyhow::anyhow!("task status write outside the transition table")).into())
+    }
+
+    /// Parses a stored status that a status write starts from. Unlike [`stored_task_status`]
+    /// this is strict: a value outside the vocabulary is an internal error, not `None`.
+    pub(crate) fn expected_status(raw: &str) -> AppResult<TaskStatus> {
+        stored_task_status(raw)
+            .ok_or_else(|| ErrorKind::Internal(anyhow::anyhow!("stored task status outside the vocabulary")).into())
+    }
+
     pub(crate) fn participant_not_found(agent_id: AgentId) -> AppError {
         ErrorKind::NotFound(format!("participant for agent {agent_id}")).into()
     }
