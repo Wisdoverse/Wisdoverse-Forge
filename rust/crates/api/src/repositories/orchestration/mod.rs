@@ -27,7 +27,7 @@ pub use task_context::{AppliedContextRow, TaskContextRepository};
 pub use task_review_check::{TaskReviewCheckRepository, TaskReviewCheckRow};
 pub use task_run::{RunEvidenceRow, TaskRunRepository};
 
-use agentforge_core::{AgentId, AppResult, TenantScope, UserId};
+use agentforge_core::{AgentId, AppResult, ParticipantStatus, TaskStatus, TenantScope, UserId};
 use agentforge_db::entities::{OrchestrationTask, Participant};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -35,7 +35,7 @@ use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::domain::agent::AgentRepositoryPolicy;
-use crate::domain::orchestration::OrchestrationRepositoryPolicy;
+use crate::domain::orchestration::{OrchestrationRepositoryPolicy, stored_participant_status, stored_task_status};
 
 // ---------------------------------------------------------------------------
 // SQL constants exposed for query-shape unit tests (issue #35) AND shared
@@ -487,15 +487,15 @@ impl OrchestrationTaskRepository {
 
         let mut stats = OrchestrationTaskStats::default();
         for (status, n) in rows {
-            match status.as_str() {
-                "backlog" => stats.backlog = n,
-                "queued" => stats.queued = n,
-                "working" => stats.working = n,
-                "blocked" => stats.blocked = n,
-                "completed" => stats.completed = n,
-                "failed" => stats.failed = n,
-                "canceled" => stats.canceled = n,
-                _ => {}
+            match stored_task_status(&status) {
+                Some(TaskStatus::Backlog) => stats.backlog = n,
+                Some(TaskStatus::Queued) => stats.queued = n,
+                Some(TaskStatus::Working) => stats.working = n,
+                Some(TaskStatus::Blocked) => stats.blocked = n,
+                Some(TaskStatus::Completed) => stats.completed = n,
+                Some(TaskStatus::Failed) => stats.failed = n,
+                Some(TaskStatus::Canceled) => stats.canceled = n,
+                None => {}
             }
         }
         Ok(stats)
@@ -1160,11 +1160,11 @@ impl ParticipantRepository {
             .await?;
         let (mut available, mut busy, mut offline) = (0, 0, 0);
         for (status, n) in rows {
-            match status.as_str() {
-                "available" => available = n,
-                "busy" => busy = n,
-                "offline" => offline = n,
-                _ => {}
+            match stored_participant_status(&status) {
+                Some(ParticipantStatus::Available) => available = n,
+                Some(ParticipantStatus::Busy) => busy = n,
+                Some(ParticipantStatus::Offline) => offline = n,
+                None => {}
             }
         }
         Ok((available, busy, offline))
