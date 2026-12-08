@@ -1,5 +1,5 @@
 import { createRouter, createRootRoute, createRoute, redirect } from '@tanstack/react-router'
-import type { MemoryHistory } from '@tanstack/react-router'
+import type { RouterHistory } from '@tanstack/react-router'
 import { Outlet } from '@tanstack/react-router'
 
 function placeholder(name: string) {
@@ -8,7 +8,7 @@ function placeholder(name: string) {
   }
 }
 
-export function createTestRouter(history: MemoryHistory) {
+export function createTestRouter(history: RouterHistory) {
   const rootRoute = createRootRoute({
     component: () => <Outlet />,
   })

@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { SkillDraftModal } from '@app/features/detail/SkillDraftModal'
 import { useSkillsStore } from '@app/entities/skill'
 import type { TaskSummary } from '@app/shared/api/orchestration'
+import { makeTaskSummary } from '../../support/builders/task-summary'
 
 const fetchMock = vi.fn()
 vi.stubGlobal('fetch', fetchMock)
@@ -22,7 +23,7 @@ vi.mock('@app/shared/api/orchestration', async (importOriginal) => {
   }
 })
 
-const completedTask: TaskSummary = {
+const completedTask: TaskSummary = makeTaskSummary({
   id: 'task-1',
   groupId: 'group-1',
   state: 'completed',
@@ -36,7 +37,7 @@ const completedTask: TaskSummary = {
   createdAt: new Date(Date.now() - 7200000).toISOString(),
   updatedAt: new Date().toISOString(),
   completedAt: new Date().toISOString(),
-}
+})
 
 afterEach(() => {
   cleanup()

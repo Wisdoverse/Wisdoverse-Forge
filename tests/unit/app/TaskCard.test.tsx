@@ -2,6 +2,7 @@ import { describe, test, expect, afterEach, vi } from 'vitest'
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 import '@app/i18n'
 import { TaskCard } from '@app/features/board/TaskCard'
+import { makeTaskSummary } from '../../support/builders/task-summary'
 
 const trackProductEventMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 
@@ -19,19 +20,19 @@ vi.mock('@app/shared/api/orchestration', async (importOriginal) => {
 
 afterEach(cleanup)
 
-const mockTask = {
+const mockTask = makeTaskSummary({
   id: 'task-1',
   groupId: 'g1',
-  state: 'working' as const,
+  state: 'working',
   method: 'tasks/send',
   params: { task: 'Refactor database migration', message: 'Detailed description here' },
   assignedTo: 'agent-1',
   assignedAgentName: 'Claude-2',
-  priority: 'high' as const,
+  priority: 'high',
   progress: 67,
   createdAt: new Date(Date.now() - 7200000).toISOString(),
   updatedAt: new Date().toISOString(),
-}
+})
 
 describe('TaskCard', () => {
   test('renders task title', () => {

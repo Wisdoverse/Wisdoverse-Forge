@@ -343,7 +343,7 @@ describe('Agents Store', () => {
         name: 'Claude-1',
         provider: 'Anthropic',
         model: 'claude-4-opus',
-        status: 'online',
+        status: 'idle',
         tasksCompleted: 12,
         tasksInProgress: 1,
         successRate: 0.98,
@@ -374,14 +374,14 @@ describe('Agents Store', () => {
         name: 'Claude-1',
         provider: 'Anthropic',
         model: 'claude-4-opus',
-        status: 'online',
+        status: 'idle',
         tasksCompleted: 12,
         tasksInProgress: 1,
         successRate: 0.98,
       },
     ])
-    useAgentsStore.getState().updateAgentStatus('a1', 'busy')
-    expect(useAgentsStore.getState().agents[0].status).toBe('busy')
+    useAgentsStore.getState().updateAgentStatus('a1', 'working')
+    expect(useAgentsStore.getState().agents[0].status).toBe('working')
   })
 
   test('stores beginner guidance when agent loading has a server failure', async () => {

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import type { ServerMessage } from '@shared/types'
-import { useAdminStore } from '@app/entities/admin'
+import { useAdminStore, type CliImageStatus } from '@app/entities/admin'
 import { useChatStore } from '@app/features/chat/model/chat.store'
 import { useBoardStore } from '@app/entities/navigation/model/board.store'
 import { useContextStore } from '@app/features/context/model/context.store'
@@ -915,6 +915,7 @@ describe('dispatchWsMessage', () => {
     useAdminStore.setState({
       cliImages: {
         autoUpdateEnabled: true,
+        claudeAutoBuildEnabled: false,
         pollIntervalSecs: 900,
         registry: 'ghcr.io/x',
         imageTag: 'latest',
@@ -922,8 +923,12 @@ describe('dispatchWsMessage', () => {
           {
             tool: 'codex',
             state: 'up_to_date',
+            updateMode: 'registry',
             localDigest: 'sha256:old',
             remoteDigest: 'sha256:old',
+            localVersion: null,
+            remoteVersion: null,
+            building: false,
             lastCheckedUnix: 1,
             lastUpdatedUnix: null,
             lastError: null,
@@ -969,6 +974,7 @@ describe('dispatchWsMessage', () => {
     useAdminStore.setState({
       cliImages: {
         autoUpdateEnabled: true,
+        claudeAutoBuildEnabled: false,
         pollIntervalSecs: 900,
         registry: 'ghcr.io/x',
         imageTag: 'latest',
@@ -976,8 +982,12 @@ describe('dispatchWsMessage', () => {
           {
             tool: 'codex',
             state: 'up_to_date',
+            updateMode: 'registry',
             localDigest: 'sha256:old',
             remoteDigest: 'sha256:old',
+            localVersion: null,
+            remoteVersion: null,
+            building: false,
             lastCheckedUnix: 1,
             lastUpdatedUnix: 42,
             lastError: null,
@@ -1020,17 +1030,22 @@ describe('dispatchWsMessage', () => {
   })
 
   it('a cli_image toast for an unknown tool leaves the report untouched', () => {
-    const loaded = {
+    const loaded: CliImageStatus = {
       autoUpdateEnabled: true,
+      claudeAutoBuildEnabled: false,
       pollIntervalSecs: 900,
       registry: 'ghcr.io/x',
       imageTag: 'latest',
       tools: [
         {
           tool: 'codex',
-          state: 'up_to_date' as const,
+          state: 'up_to_date',
+          updateMode: 'registry',
           localDigest: 'sha256:old',
           remoteDigest: 'sha256:old',
+          localVersion: null,
+          remoteVersion: null,
+          building: false,
           lastCheckedUnix: 1,
           lastUpdatedUnix: null,
           lastError: null,

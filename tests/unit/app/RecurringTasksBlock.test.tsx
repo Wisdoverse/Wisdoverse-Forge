@@ -83,7 +83,16 @@ describe('RecurringTasksBlock', () => {
   test('creates a schedule from project, place and cadence', async () => {
     useNavigationStore.setState({
       projects: {
-        teamId: [{ id: 'project-1', name: 'Website', teamId: 'team-1', teamName: 'Team' }],
+        teamId: [
+          {
+            id: 'project-1',
+            name: 'Website',
+            teamId: 'team-1',
+            slug: 'website',
+            color: '#007AFF',
+            description: '',
+          },
+        ],
       },
     })
     createRecurringTaskMock.mockResolvedValue({

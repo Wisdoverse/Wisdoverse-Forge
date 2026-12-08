@@ -115,7 +115,7 @@ test.describe('Approval queue', () => {
     baseURL,
   }) => {
     const candidates = [candidate()]
-    let approveBody: Record<string, unknown> | null = null
+    let approveBody: Record<string, unknown> | undefined
     await page.route('**/api/v1/context/candidates/**/approve', async (route) => {
       approveBody = route.request().postDataJSON() as Record<string, unknown>
       candidates[0] = { ...candidates[0], state: 'approved' }

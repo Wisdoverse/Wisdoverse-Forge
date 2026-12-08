@@ -34,7 +34,7 @@ async function expandProviderNextStep() {
 }
 
 function expandGuide(container: HTMLElement, name: string) {
-  const toggle = within(container).getByRole('button', { name, exact: true })
+  const toggle = within(container).getByRole('button', { name })
   expect(toggle).toHaveAttribute('aria-expanded', 'false')
   fireEvent.click(toggle)
   expect(toggle).toHaveAttribute('aria-expanded', 'true')
@@ -360,7 +360,6 @@ describe('ProvidersSection', () => {
     const nextStep = await expandProviderNextStep()
     const emptyGuideToggle = screen.getByRole('button', {
       name: 'Add your first AI service',
-      exact: true,
     })
     expect(emptyGuideToggle).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(emptyGuideToggle)

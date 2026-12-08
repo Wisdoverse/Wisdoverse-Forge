@@ -1,22 +1,23 @@
 import { afterEach, describe, expect, test } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import { TaskMetadata } from '@app/features/detail/TaskMetadata'
+import { makeTaskSummary } from '../../support/builders/task-summary'
 
 afterEach(cleanup)
 
-const mockTask = {
+const mockTask = makeTaskSummary({
   id: 'task-1',
   groupId: 'g1',
-  state: 'backlog' as const,
+  state: 'backlog',
   method: 'tasks/send',
   params: { task: 'Review onboarding copy', message: 'Make the first run easier.' },
   assignedTo: undefined,
   assignedAgentName: undefined,
-  priority: 'normal' as const,
+  priority: 'normal',
   progress: 0,
   createdAt: new Date(Date.now() - 7200000).toISOString(),
   updatedAt: new Date().toISOString(),
-}
+})
 
 describe('TaskMetadata', () => {
   const previousBlockedStatusLabel = ['Block', 'ed'].join('')
@@ -202,7 +203,9 @@ describe('TaskMetadata', () => {
   })
 
   test('does not show a broken retry label when the count is missing', () => {
-    render(<TaskMetadata task={mockTask} />)
+    const { attempt: _attempt, ...taskWithoutAttempt } = mockTask
+    // @ts-expect-error -- `attempt` is required, but a payload without it must not render a broken label.
+    render(<TaskMetadata task={taskWithoutAttempt} />)
 
     expect(screen.queryByText(/Attempt undefined|Try undefined/i)).toBeNull()
   })

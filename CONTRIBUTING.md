@@ -91,6 +91,8 @@ Run the union of the checks for every area you touched.
 
 If a change spans multiple areas, run the combined matrix before pushing.
 
+Test sources are type-checked too. `npm run typecheck:tests` checks every `.ts` and `.tsx` file under `tests/` (unit, integration, support and Playwright specs) against the current application types, using `tsconfig.tests.json`; the required Typecheck (Client) job runs it after `npm run typecheck`. Script modules that tests import get types inferred from their code and JSDoc, but the scripts themselves are not checked. When a type gains a required field, update the shared fixture builder (for example `tests/support/builders/task-summary.ts`) instead of casting. Use `@ts-expect-error` only where a test deliberately passes an invalid shape to exercise a runtime guard, one per case with a one-line reason; do not use `@ts-ignore`, `as any` or `as unknown as` to silence the check.
+
 For npm dependency updates, run `npm audit --audit-level=high` from the repository root with access to the configured registry. The required Dependency Audit check fails on high or critical findings or if npm cannot complete the audit. Lower-severity findings remain visible in the report.
 
 ### Deletion PRs

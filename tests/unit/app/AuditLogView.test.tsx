@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { AuditLogView } from '@app/features/governance/AuditLogView'
-import { orchestrationApi } from '@app/shared/api/orchestration'
+import { orchestrationApi, type GovernanceAuditResponse } from '@app/shared/api/orchestration'
 
 vi.mock('@app/shared/api/orchestration', async () => {
   const actual = await vi.importActual<typeof import('@app/shared/api/orchestration')>(
@@ -20,7 +20,7 @@ vi.mock('@app/shared/api/orchestration', async () => {
 const fetchGovernanceAudit = vi.mocked(orchestrationApi.fetchGovernanceAudit)
 const exportGovernanceAudit = vi.mocked(orchestrationApi.exportGovernanceAudit)
 
-const auditResponse = {
+const auditResponse: GovernanceAuditResponse = {
   entries: [
     {
       id: 'audit-1',
@@ -61,7 +61,7 @@ const auditResponse = {
     offset: 0,
     redacted: true,
   },
-} as const
+}
 
 beforeEach(() => {
   fetchGovernanceAudit.mockResolvedValue(auditResponse)

@@ -6,6 +6,7 @@ import {
   type SelfFixReview,
   type TaskSummary,
 } from '@app/shared/api/orchestration'
+import { makeTaskSummary } from '../../support/builders/task-summary'
 
 // The panel reads `upsertTask` off the board store; a no-op selector is enough.
 vi.mock('@app/entities/navigation/model/board.store', () => ({
@@ -19,7 +20,7 @@ afterEach(() => {
 })
 
 function task(overrides: Partial<TaskSummary> = {}): TaskSummary {
-  return {
+  return makeTaskSummary({
     id: 'task-1',
     state: 'completed',
     method: 'code_fix',
@@ -30,7 +31,7 @@ function task(overrides: Partial<TaskSummary> = {}): TaskSummary {
     updatedAt: '2026-06-16T00:00:00.000Z',
     selfFix: true,
     ...overrides,
-  }
+  })
 }
 
 function review(overrides: Partial<SelfFixReview> = {}): SelfFixReview {

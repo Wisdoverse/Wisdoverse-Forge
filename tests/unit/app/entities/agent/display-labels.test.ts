@@ -18,8 +18,8 @@ describe('agent display labels', () => {
       agentRuntimeLabel({
         id: 'agent-1',
         name: 'Build Agent',
-        provider: null,
-        model: null,
+        provider: 'OpenAI',
+        model: 'tool-large',
         status: 'idle',
         tasksCompleted: 0,
         tasksInProgress: 0,

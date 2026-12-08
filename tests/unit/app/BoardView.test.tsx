@@ -6,6 +6,9 @@ import { useBoardStore } from '@app/entities/navigation/model/board.store'
 import { useNavigationStore } from '@app/entities/navigation'
 import { WebSocketContext } from '@app/shared/model/websocket.context'
 
+// The DOM signature of setInterval (numeric id); with Node types loaded, `window` also carries Node's overload.
+const domWindow: Window = window
+
 const boardSocketMocks = vi.hoisted(() => ({
   status: 'disconnected' as 'connecting' | 'connected' | 'disconnected',
 }))
@@ -787,7 +790,7 @@ describe('BoardView', () => {
       updatedAt: new Date().toISOString(),
     }
     let backgroundRefresh!: () => void
-    vi.spyOn(window, 'setInterval').mockImplementation((handler) => {
+    vi.spyOn(domWindow, 'setInterval').mockImplementation((handler) => {
       if (!backgroundRefresh) backgroundRefresh = handler as () => void
       return 1
     })
@@ -830,7 +833,7 @@ describe('BoardView', () => {
       updatedAt: new Date().toISOString(),
     }
     let backgroundRefresh!: () => void
-    vi.spyOn(window, 'setInterval').mockImplementation((handler) => {
+    vi.spyOn(domWindow, 'setInterval').mockImplementation((handler) => {
       if (!backgroundRefresh) backgroundRefresh = handler as () => void
       return 1
     })
@@ -873,7 +876,7 @@ describe('BoardView', () => {
       updatedAt: new Date().toISOString(),
     }
     let backgroundRefresh!: () => void
-    vi.spyOn(window, 'setInterval').mockImplementation((handler) => {
+    vi.spyOn(domWindow, 'setInterval').mockImplementation((handler) => {
       if (!backgroundRefresh) backgroundRefresh = handler as () => void
       return 1
     })

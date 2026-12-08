@@ -19,7 +19,10 @@ function loadTransformEvent() {
     module.exports = { transformEvent, detectSourceHookType };
   `
 
-  const m = new Module('relay-hook-test')
+  // `_compile` is Node's internal module-loader method; @types/node does not declare it.
+  const m = new Module('relay-hook-test') as Module & {
+    _compile(code: string, filename: string): void
+  }
   m._compile(wrappedCode, hookPath)
   return m.exports as {
     transformEvent: (input: Record<string, unknown>) => Record<string, unknown>

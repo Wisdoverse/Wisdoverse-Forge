@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'vitest'
 import { isStaleTask, staleTaskCount, STALE_RETIRE_DAYS } from '@app/features/board/model/staleTasks'
 import type { TaskSummary } from '@app/shared/api/orchestration'
+import { makeTaskSummary } from '../../support/builders/task-summary'
 
 const days = 86_400_000
 
 function task(overrides: Partial<TaskSummary> = {}): TaskSummary {
-  return {
+  return makeTaskSummary({
     id: 't-1',
     state: 'backlog',
     method: 'tasks/send',
@@ -15,7 +16,7 @@ function task(overrides: Partial<TaskSummary> = {}): TaskSummary {
     createdAt: new Date(Date.now() - 10 * days).toISOString(),
     updatedAt: new Date(Date.now() - 10 * days).toISOString(),
     ...overrides,
-  }
+  })
 }
 
 describe('staleTasks', () => {

@@ -71,6 +71,10 @@ function runKnip() {
   return JSON.parse(out)
 }
 
+/**
+ * @param {{ argv?: string[], report?: object, baselineFile?: string, stdout?: { write(chunk: string): unknown }, stderr?: { write(chunk: string): unknown } }} [options]
+ *   `report` is knip's JSON report.
+ */
 export function runUnusedCheck({
   argv = process.argv.slice(2),
   report = runKnip(),

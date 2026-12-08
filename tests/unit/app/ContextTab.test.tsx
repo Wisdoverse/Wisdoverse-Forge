@@ -5,6 +5,7 @@ import { ContextTab } from '@app/features/detail/ContextTab'
 import type {
   AppliedContextItem,
   ContextFeedbackLabel,
+  MemoryContent,
   TaskContextResponse,
 } from '@shared/types/context'
 
@@ -394,12 +395,7 @@ describe('ContextTab', () => {
   })
 
   test('loads complete saved note content only after the user asks for it', async () => {
-    const request = deferred({
-      id: 'memory-1',
-      content: 'Full memory content loaded on demand.',
-      content_redacted: false,
-      sensitivity: 'internal' as const,
-    })
+    const request = deferred<MemoryContent>()
     const readMemoryContent = vi.fn(() => request.promise)
 
     render(

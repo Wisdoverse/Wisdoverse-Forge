@@ -2,6 +2,7 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { HistoryTab } from '@app/features/detail/HistoryTab'
 import type { TaskSummary } from '@app/shared/api/orchestration'
+import { makeTaskSummary } from '../../support/builders/task-summary'
 
 const getTaskRunsMock = vi.hoisted(() => vi.fn())
 const getTaskCommentsMock = vi.hoisted(() => vi.fn())
@@ -28,7 +29,7 @@ beforeEach(() => {
 })
 
 function makeTask(overrides: Partial<TaskSummary> = {}): TaskSummary {
-  return {
+  return makeTaskSummary({
     id: 'task-1',
     state: 'working',
     method: 'tasks/send',
@@ -39,7 +40,7 @@ function makeTask(overrides: Partial<TaskSummary> = {}): TaskSummary {
     updatedAt: '2026-04-25T06:05:00Z',
     assignedAgentName: 'Build Agent',
     ...overrides,
-  }
+  })
 }
 
 describe('HistoryTab', () => {

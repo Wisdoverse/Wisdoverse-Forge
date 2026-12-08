@@ -112,7 +112,6 @@ describe('ResourcesSection', () => {
     expect(within(emptyState).queryByText('No agent sizes are available yet')).toBeNull()
     const guideToggle = within(emptyState).getByRole('button', {
       name: 'Next step: ask an owner or admin to open Work limits and add one agent size.',
-      exact: true,
     })
     expect(guideToggle).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(guideToggle)

@@ -7,8 +7,8 @@ const require = createRequire(import.meta.url)
 const { runCoverageGate } = require('../../../scripts/check-critical-coverage.cjs') as {
   runCoverageGate: (options?: {
     coveragePath?: string
-    stdout?: NodeJS.WritableStream
-    stderr?: NodeJS.WritableStream
+    stdout?: { write(chunk: string): unknown }
+    stderr?: { write(chunk: string): unknown }
   }) => number
 }
 const tmpDir = path.join(import.meta.dirname, '.tmp-coverage')
@@ -22,8 +22,8 @@ function writeXml(content: string): string {
 function runScript(coveragePath: string): { exitCode: number; stdout: string; stderr: string } {
   let stdout = ''
   let stderr = ''
-  const stdoutStream = { write: (chunk: string) => void (stdout += chunk) } as NodeJS.WritableStream
-  const stderrStream = { write: (chunk: string) => void (stderr += chunk) } as NodeJS.WritableStream
+  const stdoutStream = { write: (chunk: string) => void (stdout += chunk) }
+  const stderrStream = { write: (chunk: string) => void (stderr += chunk) }
   const exitCode = runCoverageGate({
     coveragePath,
     stdout: stdoutStream,

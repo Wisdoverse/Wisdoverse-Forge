@@ -10,7 +10,14 @@ beforeEach(() => {
   vi.spyOn(useAnalyticsStore.getState(), 'load').mockResolvedValue()
   useAnalyticsStore.setState({
     dateRange: 'today',
-    summary: { totalEvents: 100, toolCalls: 40, prompts: 30, responses: 30 },
+    summary: {
+      totalEvents: 100,
+      toolCalls: 40,
+      prompts: 30,
+      responses: 30,
+      uniqueAgents: 3,
+      timeSpanHours: 24,
+    },
     tools: [],
     hourly: [
       { hour: 10, count: 5 },
@@ -48,7 +55,14 @@ describe('AnalyticsDashboard · ActivityBarChart', () => {
 
   test('guides an empty activity range toward running a first task', () => {
     useAnalyticsStore.setState({
-      summary: { totalEvents: 0, toolCalls: 0, prompts: 0, responses: 0 },
+      summary: {
+        totalEvents: 0,
+        toolCalls: 0,
+        prompts: 0,
+        responses: 0,
+        uniqueAgents: 0,
+        timeSpanHours: 24,
+      },
       tools: [],
       hourly: [],
       agentStats: { total: 1, online: 1, offline: 0, working: 0 },
@@ -71,7 +85,14 @@ describe('AnalyticsDashboard · ActivityBarChart', () => {
 
   test('explains how analytics starts when no agents exist yet', () => {
     useAnalyticsStore.setState({
-      summary: { totalEvents: 0, toolCalls: 0, prompts: 0, responses: 0 },
+      summary: {
+        totalEvents: 0,
+        toolCalls: 0,
+        prompts: 0,
+        responses: 0,
+        uniqueAgents: 0,
+        timeSpanHours: 24,
+      },
       tools: [],
       hourly: [],
       agentStats: { total: 0, online: 0, offline: 0, working: 0 },
@@ -90,7 +111,14 @@ describe('AnalyticsDashboard · ActivityBarChart', () => {
 
   test('uses plain activity wording while work is running', () => {
     useAnalyticsStore.setState({
-      summary: { totalEvents: 4, toolCalls: 2, prompts: 1, responses: 1 },
+      summary: {
+        totalEvents: 4,
+        toolCalls: 2,
+        prompts: 1,
+        responses: 1,
+        uniqueAgents: 1,
+        timeSpanHours: 24,
+      },
       agentStats: { total: 2, online: 2, offline: 0, working: 1 },
     })
 

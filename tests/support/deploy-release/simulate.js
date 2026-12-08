@@ -58,6 +58,27 @@ export const fakeRecord = (rev, inputs) => ({
   ...(inputs ? { inputs } : {}),
 })
 
+/**
+ * The fake host the engine drives; tests read and mutate it directly.
+ * @typedef {object} World
+ * @property {Record<string, { oid: number, allowConnections: boolean, schema: string }>} databases
+ * @property {Record<string, number>} originals
+ * @property {Record<string, number>} snapshots
+ * @property {number} nextOid
+ * @property {string | null} running
+ * @property {ReturnType<typeof agent>[]} agents
+ * @property {Record<string, string>} volumes
+ * @property {Set<string>} dockerVolumes
+ * @property {Record<string, string>} tars
+ * @property {string} webroot
+ * @property {string | null} sqlHelper
+ * @property {string[]} generations
+ * @property {number} sqlStarts
+ * @property {string} stateJson
+ * @property {Set<string>} [inspectFails] names whose inspect fails like a transient daemon error
+ */
+
+/** @returns {World} */
 export function createWorld() {
   const databases = {}
   DBS.forEach((d, i) => {

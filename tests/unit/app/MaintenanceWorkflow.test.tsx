@@ -52,7 +52,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 function fill(kind: 'request' | 'pull_request' = 'request') {
-  fireEvent.click(screen.getByRole('button', { name: 'Maintenance request', exact: true }))
+  fireEvent.click(screen.getByRole('button', { name: 'Maintenance request' }))
   if (kind === 'pull_request')
     fireEvent.change(screen.getByLabelText('Source type'), { target: { value: kind } })
   fireEvent.change(

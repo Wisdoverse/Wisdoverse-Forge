@@ -82,7 +82,6 @@ describe('AgentListView', () => {
     render(<AgentListView />)
     const agentChoiceToggle = screen.getByRole('button', {
       name: 'Which agent should I use?',
-      exact: true,
     })
     expect(agentChoiceToggle).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(agentChoiceToggle)

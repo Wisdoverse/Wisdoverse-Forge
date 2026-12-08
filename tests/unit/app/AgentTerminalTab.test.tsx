@@ -10,7 +10,7 @@ import {
 
 const terminalMocks = vi.hoisted(() => ({
   send: vi.fn(),
-  subscribe: vi.fn(() => () => {}),
+  subscribe: vi.fn((_handler: (raw: unknown) => void) => () => {}),
   subscription: null as null | ((raw: unknown) => void),
   status: 'connected',
   fit: vi.fn(),

@@ -7,6 +7,7 @@ import {
   AgentDetailView,
 } from '@app/widgets/agent-detail/AgentDetailView'
 import type { TaskSummary } from '@app/shared/api/orchestration'
+import { makeTaskSummary } from '../../support/builders/task-summary'
 
 afterEach(() => {
   cleanup()
@@ -72,7 +73,7 @@ const workspaceToolAgent = {
   ...containerAgent,
   id: 'a3',
   name: 'Workspace Tool Agent',
-  cliTool: 'opencode',
+  cliTool: 'opencode' as const,
 }
 
 const hostCliAgent = {
@@ -86,7 +87,7 @@ const hostCliAgent = {
 }
 
 function makeTask(overrides: Partial<TaskSummary>): TaskSummary {
-  return {
+  return makeTaskSummary({
     id: 'task-default',
     groupId: 'group-1',
     state: 'working',
@@ -97,7 +98,7 @@ function makeTask(overrides: Partial<TaskSummary>): TaskSummary {
     createdAt: '2026-05-24T08:00:00.000Z',
     updatedAt: '2026-05-24T08:30:00.000Z',
     ...overrides,
-  }
+  })
 }
 
 function expandAgentNextStep() {
@@ -466,9 +467,7 @@ describe('AgentDetailView', () => {
     ).toBeDefined()
     fireEvent.click(screen.getByRole('button', { name: /open live work/i }))
     expect(screen.getByText('Start project files to open Live work')).toBeDefined()
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Start project files to open Live work', exact: true })
-    )
+    fireEvent.click(screen.getByRole('button', { name: 'Start project files to open Live work' }))
     expect(
       screen.getByText(/start project files before this agent changes project files/i)
     ).toBeDefined()
