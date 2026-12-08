@@ -26,6 +26,12 @@ impl LicenseRepositoryPolicy {
     }
 }
 
+/// Fixed text for an unreadable license request body: the framework's own
+/// rejection text can quote the body, and with it the key.
+pub(crate) fn malformed_license_request() -> AppError {
+    ErrorKind::Validation("request body must be a JSON object with a license_key string".into()).into()
+}
+
 /// Validated license key input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LicenseKey<'a> {
@@ -153,6 +159,10 @@ mod tests {
         assert!(matches!(
             LicenseRepositoryPolicy::license_key_not_found().kind,
             ErrorKind::NotFound(message) if message == "license not found for this organization"
+        ));
+        assert!(matches!(
+            malformed_license_request().kind,
+            ErrorKind::Validation(message) if message == "request body must be a JSON object with a license_key string"
         ));
     }
 }

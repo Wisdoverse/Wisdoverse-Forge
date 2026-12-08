@@ -5,8 +5,8 @@ use agentforge_db::entities::License;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-pub(crate) use crate::domain::license::license_data_response;
 use crate::domain::license::{LicenseKey, LicenseValidation, LicenseValidityPolicy};
+pub(crate) use crate::domain::license::{license_data_response, malformed_license_request};
 use crate::repositories::license::LicenseRepository;
 
 /// Business logic layer for license operations.

@@ -144,15 +144,8 @@ async fn seed_license(pool: &PgPool, t: Tenant, license_key: &str) -> Uuid {
     id
 }
 
-/// Digest of the full row, so a failed comparison never prints the key.
-async fn license_digest(pool: &PgPool, id: Uuid) -> Option<String> {
-    sqlx::query_scalar::<_, String>("SELECT md5(to_jsonb(t)::text) FROM licenses t WHERE t.id = $1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .expect("read license digest")
-}
-
+/// Rows and results here carry keys, so every comparison is a boolean with a
+/// fixed message: a failure never prints a key.
 #[sqlx::test(migrations = "../db/migrations")]
 async fn license_key_lookups_are_constrained_by_organization(pool: PgPool) {
     let (a, b) = tenants(&pool).await;
@@ -161,7 +154,7 @@ async fn license_key_lookups_are_constrained_by_organization(pool: PgPool) {
     let a_id = seed_license(&pool, a, &a_key).await;
     let b_id = seed_license(&pool, b, &format!("LIC-TEST-{}", Uuid::new_v4())).await;
     let repo = LicenseRepository::new(pool.clone());
-    let before = (license_digest(&pool, a_id).await, license_digest(&pool, b_id).await);
+    let before = (row(&pool, "licenses", "id", a_id).await, row(&pool, "licenses", "id", b_id).await);
 
     // `POST /licenses/validate` reports a missing row as `unknown_key`.
     let foreign_lookup = repo.find_by_key(&b.scope(), &a_key).await.expect("foreign lookup");
@@ -170,9 +163,9 @@ async fn license_key_lookups_are_constrained_by_organization(pool: PgPool) {
     let foreign = repo.activate(&b.scope(), &a_key).await.map(|license| license.id);
     let missing = repo.activate(&b.scope(), &unknown_key).await.map(|license| license.id);
     assert!(foreign.is_err(), "activate: a key from another organization must fail");
-    assert_eq!(shape(&foreign, a_id), shape(&missing, a_id), "activate: a foreign key must look like an unknown key");
-    assert_eq!(license_digest(&pool, a_id).await, before.0, "organization A's license changed");
-    assert_eq!(license_digest(&pool, b_id).await, before.1, "organization B's license changed");
+    assert!(shape(&foreign, a_id) == shape(&missing, a_id), "activate: a foreign key must look like an unknown key");
+    assert!(row(&pool, "licenses", "id", a_id).await == before.0, "organization A's license changed");
+    assert!(row(&pool, "licenses", "id", b_id).await == before.1, "organization B's license changed");
 
     let own_lookup = repo.find_by_key(&a.scope(), &a_key).await.expect("own lookup");
     assert!(own_lookup.is_some(), "validate: the organization's own key must be found");
