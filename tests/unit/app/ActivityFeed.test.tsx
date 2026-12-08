@@ -3,6 +3,7 @@ import { render, screen, cleanup, fireEvent, within } from '@testing-library/rea
 import { ActivityFeed } from '@app/features/feed/ActivityFeed'
 import { useBoardStore } from '@app/entities/navigation/model/board.store'
 import { useFeedStore } from '@app/entities/feed'
+import { makeTaskSummary } from '../../support/builders/task-summary'
 
 const navigate = vi.hoisted(() => vi.fn())
 
@@ -46,7 +47,7 @@ describe('ActivityFeed', () => {
 
   test('opens task details from an attention item when the task is on the board', () => {
     useBoardStore.getState().setTasks([
-      {
+      makeTaskSummary({
         id: 't1',
         groupId: 'g1',
         state: 'blocked',
@@ -56,7 +57,7 @@ describe('ActivityFeed', () => {
         progress: 0,
         createdAt: '2026-06-20T00:00:00Z',
         updatedAt: '2026-06-20T00:00:00Z',
-      },
+      }),
     ])
     useFeedStore.getState().addAttentionItem({
       id: 't1',

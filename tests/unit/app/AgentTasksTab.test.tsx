@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { AgentTasksTab } from '@app/features/agents/AgentTasksTab'
 import type { TaskSummary } from '@app/shared/api/orchestration'
+import { makeTaskSummary } from '../../support/builders/task-summary'
 
 const getTasksByAgentMock = vi.hoisted(() => vi.fn())
 
@@ -20,7 +21,7 @@ beforeEach(() => {
 })
 
 function makeTask(overrides: Partial<TaskSummary>): TaskSummary {
-  return {
+  return makeTaskSummary({
     id: 'task-default',
     state: 'backlog',
     method: 'tasks/send',
@@ -30,7 +31,7 @@ function makeTask(overrides: Partial<TaskSummary>): TaskSummary {
     createdAt: new Date(Date.now() - 60000).toISOString(),
     updatedAt: new Date().toISOString(),
     ...overrides,
-  }
+  })
 }
 
 describe('AgentTasksTab', () => {

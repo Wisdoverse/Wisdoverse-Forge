@@ -1,22 +1,23 @@
 import { afterEach, describe, expect, test } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import { TaskMetadata } from '@app/features/detail/TaskMetadata'
+import { makeTaskSummary } from '../../support/builders/task-summary'
 
 afterEach(cleanup)
 
-const mockTask = {
+const mockTask = makeTaskSummary({
   id: 'task-1',
   groupId: 'g1',
-  state: 'backlog' as const,
+  state: 'backlog',
   method: 'tasks/send',
   params: { task: 'Review onboarding copy', message: 'Make the first run easier.' },
   assignedTo: undefined,
   assignedAgentName: undefined,
-  priority: 'normal' as const,
+  priority: 'normal',
   progress: 0,
   createdAt: new Date(Date.now() - 7200000).toISOString(),
   updatedAt: new Date().toISOString(),
-}
+})
 
 describe('TaskMetadata', () => {
   const previousBlockedStatusLabel = ['Block', 'ed'].join('')

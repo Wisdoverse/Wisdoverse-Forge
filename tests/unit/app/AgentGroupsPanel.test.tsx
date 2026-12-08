@@ -4,9 +4,10 @@ import { AgentGroupsPanel } from '@app/features/agents/AgentGroupsPanel'
 import { useNavigationStore } from '@app/entities/navigation'
 import { useBoardStore } from '@app/entities/navigation/model/board.store'
 import type { TaskSummary } from '@app/shared/api/orchestration'
+import { makeTaskSummary } from '../../support/builders/task-summary'
 
 function makeTask(overrides: Partial<TaskSummary>): TaskSummary {
-  return {
+  return makeTaskSummary({
     id: 'task-default',
     groupId: 'group-delivery',
     state: 'backlog',
@@ -17,7 +18,7 @@ function makeTask(overrides: Partial<TaskSummary>): TaskSummary {
     createdAt: '2026-05-24T08:00:00Z',
     updatedAt: '2026-05-24T08:00:00Z',
     ...overrides,
-  }
+  })
 }
 
 function seedRoutingState(tasks: TaskSummary[]) {

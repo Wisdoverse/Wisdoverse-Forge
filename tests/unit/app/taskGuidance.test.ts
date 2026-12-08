@@ -6,8 +6,9 @@ import {
   taskHasBrief,
 } from '@app/features/detail/model/taskGuidance'
 import type { TaskSummary } from '@app/shared/api/orchestration'
+import { makeTaskSummary } from '../../support/builders/task-summary'
 
-const baseTask: TaskSummary = {
+const baseTask: TaskSummary = makeTaskSummary({
   id: 'task-1',
   state: 'backlog',
   method: 'tasks/send',
@@ -17,7 +18,7 @@ const baseTask: TaskSummary = {
   createdAt: new Date().toISOString(),
   updatedAt: new Date().toISOString(),
   attempt: 1,
-}
+})
 
 function task(overrides: Partial<TaskSummary> = {}): TaskSummary {
   return { ...baseTask, ...overrides }

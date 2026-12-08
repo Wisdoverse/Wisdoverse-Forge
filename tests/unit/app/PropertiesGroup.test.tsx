@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { PropertiesGroup } from '@app/features/detail/rail/PropertiesGroup'
 import { useContextFeaturesStore } from '@app/entities/context/model/context-features.store'
 import { useBoardStore } from '@app/entities/navigation/model/board.store'
+import { makeTaskSummary } from '../../support/builders/task-summary'
 
 const orchestrationApiMock = vi.hoisted(() => ({
   retryTask: vi.fn(),
@@ -20,7 +21,7 @@ vi.mock('@app/shared/api/orchestration', async (importOriginal) => {
   }
 })
 
-const task = {
+const task = makeTaskSummary({
   id: 'task-1',
   state: 'queued',
   method: 'work',
@@ -30,7 +31,7 @@ const task = {
   createdAt: new Date().toISOString(),
   updatedAt: new Date().toISOString(),
   attempt: 1,
-} as const
+})
 
 beforeEach(() => {
   orchestrationApiMock.retryTask.mockResolvedValue({ ok: true, task: null })
