@@ -11,7 +11,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use agentforge_core::context_envelope::ContextEnvelope;
 use agentforge_core::orchestration_protocol::DEFAULT_ASSIGNMENT_LEASE_SECS;
-use agentforge_core::{AgentId, AppResult, TaskStatus, TenantScope};
+use agentforge_core::{AgentId, AppResult, ParticipantStatus, TaskStatus, TenantScope};
 use agentforge_db::entities::{OrchestrationTask, Participant, TaskRun};
 use agentforge_db::inbox_notifications::{TaskOwnerNotificationKind, upsert_task_owner_lifecycle_notification_in_tx};
 use agentforge_infra::NatsClient;
@@ -175,13 +175,13 @@ impl From<ContextInjectionCounts> for TaskContextCounts {
 impl From<OrchestrationTaskStats> for TaskStatsResponse {
     fn from(s: OrchestrationTaskStats) -> Self {
         let mut by_state = HashMap::new();
-        by_state.insert("backlog".into(), s.backlog);
-        by_state.insert("queued".into(), s.queued);
-        by_state.insert("working".into(), s.working);
-        by_state.insert("blocked".into(), s.blocked);
-        by_state.insert("completed".into(), s.completed);
-        by_state.insert("failed".into(), s.failed);
-        by_state.insert("canceled".into(), s.canceled);
+        by_state.insert(TaskStatus::Backlog.as_str().into(), s.backlog);
+        by_state.insert(TaskStatus::Queued.as_str().into(), s.queued);
+        by_state.insert(TaskStatus::Working.as_str().into(), s.working);
+        by_state.insert(TaskStatus::Blocked.as_str().into(), s.blocked);
+        by_state.insert(TaskStatus::Completed.as_str().into(), s.completed);
+        by_state.insert(TaskStatus::Failed.as_str().into(), s.failed);
+        by_state.insert(TaskStatus::Canceled.as_str().into(), s.canceled);
         Self { by_state }
     }
 }
@@ -1107,7 +1107,7 @@ impl OrchestrationService {
             scope,
             task_id,
             task.row_version,
-            "completed",
+            TaskStatus::Completed.as_str(),
             result,
         )
         .await?;
@@ -1212,9 +1212,15 @@ impl OrchestrationService {
             .begin()
             .await
             .map_err(|err| OrchestrationTransactionPolicy::begin_failed("fail_task", err))?;
-        let updated =
-            OrchestrationTaskRepository::set_result_in_tx(&mut tx, scope, task_id, task.row_version, "failed", error)
-                .await?;
+        let updated = OrchestrationTaskRepository::set_result_in_tx(
+            &mut tx,
+            scope,
+            task_id,
+            task.row_version,
+            TaskStatus::Failed.as_str(),
+            error,
+        )
+        .await?;
         self.task_run_repo.finish_current_in_tx(&mut tx, scope, task_id, "failed").await?;
         upsert_task_owner_lifecycle_notification_in_tx(&mut tx, &updated, None, TaskOwnerNotificationKind::Failed)
             .await?;
@@ -1321,8 +1327,7 @@ impl OrchestrationService {
         scope: &TenantScope,
         agent_id: AgentId,
     ) -> AppResult<Participant> {
-        ParticipantStatusPolicy::validate_filter("offline")?;
-        self.participant_repo.update_status(scope, agent_id, "offline").await
+        self.participant_repo.update_status(scope, agent_id, ParticipantStatus::Offline.as_str()).await
     }
 
     /// Resolve agent display names for a batch of tasks in a single query.
@@ -1658,7 +1663,7 @@ impl OrchestrationService {
                 params: params.as_ref(),
                 assigned_agent_id: None,
                 parent_task_id,
-                initial_status: "queued",
+                initial_status: TaskStatus::Queued.as_str(),
                 initial_blocked_reason: None,
                 initial_blocked_metadata: None,
                 requires_approval: false,

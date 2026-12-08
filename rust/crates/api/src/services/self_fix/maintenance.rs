@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use agentforge_core::{AppResult, TenantScope};
+use agentforge_core::{AppResult, TaskStatus, TenantScope};
 use chrono::Utc;
 use uuid::Uuid;
 
@@ -71,7 +71,7 @@ impl SelfFixService {
                 description: Some(&request.brief),
                 priority: "normal",
                 params: Some(&params),
-                initial_status: "backlog",
+                initial_status: TaskStatus::Backlog.as_str(),
                 self_fix: true,
                 ..Default::default()
             },
