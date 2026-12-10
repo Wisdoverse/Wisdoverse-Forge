@@ -1052,11 +1052,33 @@ describe('JetStream contract', () => {
 })
 
 describe('state machine end to end (fake executor)', () => {
+  // #1472: includes one interrupted recover for every first fault (about 1,400 runs, ~10 s).
   it('every injected failure and crash (op or journal write) ends consistent, nothing lost', async () => {
     const results = await faultMatrix()
     expect(results.length).toBeGreaterThan(200)
     expect(results.filter((r) => r.errors.length > 0)).toEqual([])
-  })
+    // The recovery sweep accounts for every boundary, counted here independently of the sweep.
+    const happy = ctxFor(createWorld(), {})
+    expect(await deploy(happy)).toBe(EXIT.OK)
+    const summary = results.find((r) => r.name.startsWith('recovery sweep:'))
+    const stats = summary?.stats
+    if (!stats) {
+      throw new Error('the fault matrix returned no recovery sweep summary')
+    }
+    expect(stats.firstFaults).toBe(2 * happy.exec.calls() + happy.exec.writes())
+    expect(stats.worlds.length + stats.duplicateWorlds).toBe(stats.firstFaults)
+    for (const w of stats.worlds) {
+      // Exactly these points, each once: every write, and before and after every indexed op.
+      const expected = [
+        ...Array.from({ length: w.writes }, (_, i) => `write ${i}`),
+        ...Array.from({ length: w.ops }, (_, k) => [`op ${k} before`, `op ${k} after`]).flat(),
+      ]
+      expect([...w.points].sort(), w.label).toEqual(expected.sort())
+      const own = results.filter((r) => r.name.startsWith(`${w.label}; `))
+      expect(own.map((r) => r.name)).toContain(`${w.label}; recover; recover`)
+      expect(own.length, w.label).toBe(1 + w.ran)
+    }
+  }, 120_000)
 
   it('rehearsal D: snapshot unavailable during rollback -> recovery_required, deploy refuses, recover after repair', async () => {
     const world = createWorld()

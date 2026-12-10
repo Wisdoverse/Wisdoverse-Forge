@@ -30,6 +30,10 @@ const NEW_AGENTS = [
   agent('00000000-0000-4000-8000-000000000003', '2026-11-24T00:06:00.000Z', false),
 ]
 
+// Snapshot-class volumes: the only volumes whose contents the model tracks (world.volumes). The
+// excluded compliance volume (CREATED_VOLUME) exists or not; it has no modelled contents.
+const TRACKED_VOLUMES = ['forge_nats-data', 'forge_agentforge-uploads']
+
 const IDENTITY = 'c'.repeat(64)
 const PREV_INPUTS = {
   generation: 'prevgen1',
@@ -69,6 +73,7 @@ export const fakeRecord = (rev, inputs) => ({
  * @property {ReturnType<typeof agent>[]} agents
  * @property {Record<string, string>} volumes
  * @property {Set<string>} dockerVolumes
+ * @property {string[]} volumesEver every volume name that ever existed in Docker (the oracle)
  * @property {Record<string, string>} tars
  * @property {string} webroot
  * @property {string | null} sqlHelper
@@ -96,9 +101,10 @@ export function createWorld() {
     nextOid: 200,
     running: 'prev',
     agents: [],
-    volumes: { 'forge_nats-data': 'prev', 'forge_agentforge-uploads': 'prev' },
+    volumes: Object.fromEntries(TRACKED_VOLUMES.map((v) => [v, 'prev'])),
     // Named volumes that exist in Docker. The target adds forge_agentforge-compliance (R4).
-    dockerVolumes: new Set(['forge_nats-data', 'forge_agentforge-uploads']),
+    dockerVolumes: new Set(TRACKED_VOLUMES),
+    volumesEver: [...TRACKED_VOLUMES],
     tars: {},
     webroot: 'prev',
     sqlHelper: null,
@@ -228,8 +234,11 @@ export function goodPreflight(world) {
 
 // failAt: op indices that throw before acting. crash: { at, when: 'before' | 'after' } models
 // SIGKILL around an op; crashWrite: index of a journal write after which the process dies.
+// indexHelpers: the SQL helper removal, start and stop also take an op index (failAt and crash
+// apply), so a crash can land around them; off by default to keep the deploy's op indices.
 export function fakeExecutor(world, opts = {}) {
   const { failAt = new Set(), crash = null, crashWrite = -1, agentAppears = -1 } = opts
+  const { indexHelpers = false } = opts
   const {
     helperDiesAt = -1,
     stopFails = false,
@@ -261,6 +270,31 @@ export function fakeExecutor(world, opts = {}) {
   const sql = () => {
     if (world.sqlHelper !== 'running') {
       throw new Error('SQL helper container is not running (No such container)')
+    }
+  }
+  // Every Crash this executor actually threw, by boundary (`write <i>`, `op <k> before|after`),
+  // recorded where it is thrown so the sweep's accounting sees what happened, not what it asked.
+  const thrown = []
+  const die = (point, message) => {
+    const error = new Crash(message)
+    thrown.push({ point, error })
+    return error
+  }
+  const indexed = (name, act) => () => {
+    if (!indexHelpers) {
+      return act()
+    }
+    const k = calls
+    calls += 1
+    if (failAt.has(k)) {
+      throw new Error(`injected failure at ${name}`)
+    }
+    if (crash?.at === k && crash.when === 'before') {
+      throw die(`op ${k} before`, `crash before ${name}`)
+    }
+    act()
+    if (crash?.at === k) {
+      throw die(`op ${k} after`, `crash after ${name}`)
     }
   }
   const SQL_OPS = new Set([
@@ -317,6 +351,9 @@ export function fakeExecutor(world, opts = {}) {
     migrate: (s) => {
       // `compose run` of the target creates the volumes its service mounts.
       world.dockerVolumes.add(CREATED_VOLUME)
+      if (!world.volumesEver.includes(CREATED_VOLUME)) {
+        world.volumesEver.push(CREATED_VOLUME)
+      }
       ;['forge', 'forge_orch'].forEach((name) => {
         need(name).schema = s.rev
       })
@@ -399,12 +436,12 @@ export function fakeExecutor(world, opts = {}) {
       world.stateJson = JSON.stringify(state)
       writes += 1
       if (writes - 1 === crashWrite) {
-        throw new Crash(`crash after journal write ${crashWrite}`)
+        throw die(`write ${writes - 1}`, `crash after journal write ${crashWrite}`)
       }
     },
-    removeHelpers: () => {
+    removeHelpers: indexed('removeHelpers', () => {
       world.sqlHelper = null
-    },
+    }),
     readStaged: () => {
       if (!/^[0-9a-f]{7,40}$/.test(staged.runner)) {
         throw new Error('the staged runner reference is not a commit id')
@@ -414,7 +451,7 @@ export function fakeExecutor(world, opts = {}) {
     activateStaged: (generation) => {
       world.generations.push(generation)
       if (crashAfterActivate) {
-        throw new Crash('crash after the staged inputs were renamed')
+        throw die('activate', 'crash after the staged inputs were renamed')
       }
       return { generation, ...staged }
     },
@@ -429,19 +466,19 @@ export function fakeExecutor(world, opts = {}) {
       }
     },
     baseline: () => ({ findings: [], record: fakeRecord('baseline') }),
-    startSql: () => {
+    startSql: indexed('startSql', () => {
       if (world.sqlHelper) {
         throw new Error('SQL helper name already in use')
       }
       world.sqlHelper = 'running'
       world.sqlStarts += 1
-    },
-    stopSql: () => {
+    }),
+    stopSql: indexed('stopSql', () => {
       if (stopFails) {
         throw new Error('SQL helper still present after removal')
       }
       world.sqlHelper = null
-    },
+    }),
     preflight: () => {
       sql()
       return goodPreflight(world)
@@ -472,19 +509,21 @@ export function fakeExecutor(world, opts = {}) {
         throw new Error(`injected failure at ${step.op}`)
       }
       if (crash?.at === k && crash.when === 'before') {
-        throw new Crash(`crash before ${step.op}`)
+        throw die(`op ${k} before`, `crash before ${step.op}`)
       }
       if (SQL_OPS.has(step.op)) {
         sql()
       }
       const result = op(step) ?? {}
       if (crash?.at === k) {
-        throw new Crash(`crash after ${step.op}`)
+        throw die(`op ${k} after`, `crash after ${step.op}`)
       }
       return result
     },
     calls: () => calls,
     writes: () => writes,
+    thrown: () => thrown.map((t) => t.point),
+    threw: (err) => thrown.some((t) => t.error === err),
   }
   function observed() {
     return {
@@ -538,8 +577,57 @@ export function outcomeErrors(world, wanted) {
   if (rev !== 'prev' && !world.dockerVolumes.has(CREATED_VOLUME)) {
     errors.push(`volume ${CREATED_VOLUME} of the new release is missing`)
   }
-  if (!['forge_nats-data', 'forge_agentforge-uploads'].every((v) => world.dockerVolumes.has(v))) {
+  if (!TRACKED_VOLUMES.every((v) => world.dockerVolumes.has(v))) {
     errors.push('a volume that existed before the attempt was removed')
+  }
+  // #1472: no volume that ever existed is gone, whenever it appeared (also mid-recovery).
+  world.volumesEver
+    .filter((v) => !world.dockerVolumes.has(v))
+    .forEach((v) => errors.push(`volume ${v} was removed`))
+  // By name: a missing contents entry is an error, not a skip.
+  TRACKED_VOLUMES.filter((v) => world.volumes[v] !== rev).forEach((v) =>
+    errors.push(`volume ${v} holds ${world.volumes[v]}, expected ${rev}`)
+  )
+  // #1472: a rolled-back attempt leaves none of its `<db>__snap_<attempt>` copies. A
+  // complete snapshot is renamed back into place (the new release's data stays, by design, as
+  // `<db>__failed_<attempt>` until a later deploy prunes it); a partial one is dropped
+  // (partialSnapshotSteps in plan.js). Only a committed attempt keeps its copies: they are the
+  // last-good rollback point (`protected.lastGood`) that prune spares: each one keeps its name
+  // and the OID it got when the snapshot was taken (world.snapshots, also in the journal).
+  if (rev === 'prev' && state.attempt) {
+    DBS.map((d) => `${d.name}__snap_${state.attempt.attemptId}`)
+      .filter((name) => world.databases[name])
+      .forEach((name) => errors.push(`snapshot copy ${name} was left behind`))
+  }
+  // A rolled-back attempt whose snapshot was complete was swapped: each `<db>__failed_<attempt>`
+  // holds the data the new release had, which is the original database (its OID). An incomplete
+  // snapshot is never swapped (partialSnapshotSteps only drops copies), so no failed copy exists.
+  if (rev === 'prev' && state.attempt) {
+    for (const d of DBS) {
+      const name = `${d.name}__failed_${state.attempt.attemptId}`
+      const want = state.attempt.snapshot.complete ? world.originals[d.name] : undefined
+      if (world.databases[name]?.oid !== want) {
+        errors.push(`${name} has OID ${world.databases[name]?.oid}, expected ${want}`)
+      }
+      // Runbook (What a rollback restores): kept with connections disabled.
+      if (want !== undefined && world.databases[name]?.allowConnections !== false) {
+        errors.push(`${name} accepts connections`)
+      }
+    }
+  }
+  if (rev === NEXT && state.attempt) {
+    for (const d of DBS) {
+      const name = `${d.name}__snap_${state.attempt.attemptId}`
+      const recorded = state.attempt.snapshot.databases.find((j) => j.source === d.name)
+      const oid = world.snapshots[d.name]
+      if (
+        oid === undefined ||
+        world.databases[name]?.oid !== oid ||
+        recorded?.snapshotOid !== oid
+      ) {
+        errors.push(`committed snapshot copy ${name} is not kept with OID ${oid}`)
+      }
+    }
   }
   if (rev === 'prev' && world.agents.some((a) => NEW_AGENTS.includes(a))) {
     errors.push('an agent container of the discarded release survived the rollback')
@@ -566,40 +654,154 @@ async function crashThenRecover(world, opts) {
   return recover(ctxFor(world, {}))
 }
 
-// Crash the run that `seed` describes, then interrupt `recover` after each of its journal writes
-// and check that one more `recover` ends at `rev`.
-async function recoverSweep(label, seed, rev) {
-  const crashed = async () => {
-    const world = createWorld()
-    await deploy(ctxFor(world, seed)).catch((err) => {
-      if (!(err instanceof Crash)) {
-        throw err
-      }
-    })
-    return world
+// Agents are compared by identity (NEW_AGENTS), so the array is copied, not its entries.
+const cloneWorld = (world) => ({
+  ...structuredClone({ ...world, agents: [] }),
+  agents: [...world.agents],
+})
+// World and journal as one comparable string (Sets as sorted arrays, so they are compared too).
+const worldSnapshot = (world) =>
+  JSON.stringify({
+    ...world,
+    dockerVolumes: [...world.dockerVolumes].sort(),
+    inspectFails: [...(world.inspectFails ?? [])].sort(),
+  })
+
+// One injected crash: `run` must reject with the very Crash the executor threw, which it threw
+// exactly once, at the `requested` boundary. Anything else is reported: resolving with an exit
+// code (the crash was swallowed), rejecting with another error, or crashing elsewhere.
+async function crashErrors(ctx, run, requested) {
+  const outcome = await run.then(
+    (code) => `resolved with exit ${code}`,
+    (err) => (ctx.exec.threw(err) ? null : `rejected with ${err?.message ?? err}`)
+  )
+  const actual = ctx.exec.thrown()
+  const errors = outcome ? [`${outcome} instead of the injected crash`] : []
+  if (actual.length !== 1 || actual[0] !== requested) {
+    errors.push(`crashed at [${actual}], requested ${requested}`)
   }
-  const probeWorld = await crashed()
-  const probeCtx = ctxFor(probeWorld, {})
-  await recover(probeCtx)
-  for (let w = 0; w < probeCtx.exec.writes(); w += 1) {
-    const world = await crashed()
-    await recover(ctxFor(world, { crashWrite: w })).catch((err) => {
-      if (!(err instanceof Crash)) {
-        throw err
-      }
-    })
-    const code = await recover(ctxFor(world, {}))
-    const errors = outcomeErrors(world, rev)
-    if (code !== EXIT.OK) {
-      errors.push(`exit ${code}, expected 0`)
+  return { errors, actual }
+}
+
+// `recover` until settled: it must end at `rev` with exit 0, and one more `recover` must exit 0
+// and change neither the world nor the journal.
+async function settleErrors(world, rev) {
+  const code = await recover(ctxFor(world, {}))
+  const errors = outcomeErrors(world, rev)
+  if (code !== EXIT.OK) {
+    errors.push(`exit ${code}, expected 0`)
+  }
+  const settled = worldSnapshot(world)
+  const again = await recover(ctxFor(world, {}))
+  if (again !== EXIT.OK || worldSnapshot(world) !== settled) {
+    errors.push(`one more recover exited ${again} or changed the world or journal`)
+  }
+  return errors
+}
+
+// The dedup key is the world snapshot only, so a first fault may use only these options.
+const SWEEP_FAULT_OPTIONS = ['crash', 'crashWrite']
+
+// #1472: one first fault (`firstFault`, fake-executor options for deploy). Every crashed world
+// gets the base scenario (recover, then recover again), and one scenario per interruption of
+// `recover`: after each of ITS journal writes and before/after each of its indexed operations
+// (step ops plus helper removal, start and stop), followed by the base scenario. The fake is
+// deterministic, so a crashed or interrupted world identical to one already swept (same expected
+// release) is run once: for example a crash before op k leaves the same world as a crash after
+// the journal write that announced op k. `stats` counts every boundary for the accounting check.
+async function recoverSweep(label, firstFault, results, seen, stats) {
+  if (!Object.keys(firstFault).every((k) => SWEEP_FAULT_OPTIONS.includes(k))) {
+    throw new Error(`recoverSweep keys worlds only; option not allowed: ${Object.keys(firstFault)}`)
+  }
+  stats.firstFaults += 1
+  const crashed = createWorld()
+  const deployCtx = ctxFor(crashed, firstFault)
+  const first = await crashErrors(
+    deployCtx,
+    deploy(deployCtx),
+    'crashWrite' in firstFault
+      ? `write ${firstFault.crashWrite}`
+      : `op ${firstFault.crash.at} ${firstFault.crash.when}`
+  )
+  if (first.errors.length > 0) {
+    results.push({ name: `${label}: first fault`, errors: first.errors })
+    return
+  }
+  const rev = committedPhase(crashed) ? 'next' : 'prev'
+  const firstKey = `first ${rev} ${worldSnapshot(crashed)}`
+  if (seen.has(firstKey)) {
+    stats.duplicateWorlds += 1
+    return
+  }
+  seen.add(firstKey)
+  results.push({
+    name: `${label}; recover; recover`,
+    errors: await settleErrors(cloneWorld(crashed), rev),
+  })
+  const probe = ctxFor(cloneWorld(crashed), { indexHelpers: true })
+  await recover(probe)
+  const world = { label, writes: probe.exec.writes(), ops: probe.exec.calls(), points: [], ran: 0 }
+  stats.worlds.push(world)
+  const interruptions = []
+  for (let w = 0; w < world.writes; w += 1) {
+    interruptions.push([`after its journal write ${w}`, `write ${w}`, { crashWrite: w }])
+  }
+  for (let k = 0; k < world.ops; k += 1) {
+    for (const when of ['before', 'after']) {
+      interruptions.push([`${when} its op ${k}`, `op ${k} ${when}`, { crash: { at: k, when } }])
     }
-    sweepResults.push({
-      name: `${label}: recover interrupted after its write ${w}, then recover`,
-      errors,
+  }
+  for (const [where, requested, opts] of interruptions) {
+    const interrupted = cloneWorld(crashed)
+    const ctx = ctxFor(interrupted, { ...opts, indexHelpers: true })
+    const { errors, actual } = await crashErrors(ctx, recover(ctx), requested)
+    // Accounting uses the boundaries where the executor actually threw, not the request.
+    world.points.push(...actual)
+    const key = `interrupted ${rev} ${worldSnapshot(interrupted)}`
+    if (errors.length === 0 && seen.has(key)) {
+      continue
+    }
+    seen.add(key)
+    world.ran += 1
+    results.push({
+      name: `${label}; recover interrupted ${where}; recover; recover`,
+      errors: [...errors, ...(await settleErrors(interrupted, rev))],
     })
   }
 }
-let sweepResults = []
+
+// Every interruption point a swept world must try, from its probe: each journal write, and
+// before and after each indexed op.
+const expectedPoints = (w) => [
+  ...Array.from({ length: w.writes }, (_, i) => `write ${i}`),
+  ...Array.from({ length: w.ops }, (_, k) => [`op ${k} before`, `op ${k} after`]).flat(),
+]
+
+// Every boundary of the sweep is accounted for: each first fault is swept or a duplicate, each
+// swept world tried exactly the points its probe implies (each once), and produced its base
+// scenario plus one scenario per interruption that was not a duplicate.
+export function sweepAccountingErrors(stats, total, totalWrites, scenarios) {
+  const errors = []
+  if (stats.firstFaults !== 2 * total + totalWrites) {
+    errors.push(`${stats.firstFaults} first faults, expected ${2 * total + totalWrites}`)
+  }
+  if (stats.worlds.length + stats.duplicateWorlds !== stats.firstFaults) {
+    errors.push('a first fault was neither swept nor a duplicate of a swept world')
+  }
+  for (const w of stats.worlds) {
+    const tried = [...w.points].sort().join()
+    if (tried !== expectedPoints(w).sort().join() || w.ran > w.points.length) {
+      errors.push(
+        `${w.label}: tried [${w.points}], expected each of ${w.writes} writes + 2 x ${w.ops} ops`
+      )
+    }
+    const own = scenarios.filter((r) => r.name.startsWith(`${w.label}; `)).length
+    if (own !== 1 + w.ran) {
+      errors.push(`${w.label}: ${own} scenarios, expected 1 base + ${w.ran} interrupted`)
+    }
+  }
+  return errors
+}
 
 const committedPhase = (world) =>
   ['verified', 'done'].includes(JSON.parse(world.stateJson).attempt?.phase)
@@ -609,8 +811,12 @@ const committedPhase = (world) =>
 const SEEN_OPS = new Set()
 export const VOLUME_OPS_ALLOWED = ['archive_volume', 'restore_volume']
 
+/**
+ * @typedef {{ label: string, writes: number, ops: number, points: string[], ran: number }} SweptWorld
+ * @typedef {{ firstFaults: number, duplicateWorlds: number, worlds: SweptWorld[] }} SweepStats
+ * @returns {Promise<{ name: string, errors: string[], stats?: SweepStats }[]>}
+ */
 export async function faultMatrix() {
-  sweepResults = []
   SEEN_OPS.clear()
   const probe = createWorld()
   const probeCtx = ctxFor(probe, {})
@@ -733,14 +939,28 @@ export async function faultMatrix() {
         rev
       )
     }
-    await recoverSweep(
-      `${regime} (snapshot incomplete)`,
-      { crash: { at: 12, when: 'before' } },
-      'prev'
-    )
   }
-  // Round 4: interrupted recovery of a COMPLETE snapshot (full rollback) and of a COMMITTED attempt.
-  await recoverSweep('complete snapshot', { crash: { at: 27, when: 'before' } }, 'prev')
+  // #1472: every single crash of the deploy, then one interrupted recover (replaces the hand-picked
+  // seeds of round 3 and 4: incomplete snapshot, complete snapshot, committed attempt).
+  const sweepResults = []
+  const seen = new Set()
+  const stats = { firstFaults: 0, duplicateWorlds: 0, worlds: [] }
+  for (let k = 0; k < total; k += 1) {
+    for (const when of ['before', 'after']) {
+      const fault = { crash: { at: k, when } }
+      await recoverSweep(`crash ${when} op ${k}`, fault, sweepResults, seen, stats)
+    }
+  }
+  for (let w = 0; w < totalWrites; w += 1) {
+    const fault = { crashWrite: w }
+    await recoverSweep(`crash after journal write ${w}`, fault, sweepResults, seen, stats)
+  }
+  const ran = stats.worlds.reduce((n, w) => n + w.ran, 0)
+  sweepResults.push({
+    name: `recovery sweep: ${stats.firstFaults} first faults, ${stats.worlds.length} distinct crashed worlds, ${ran} distinct interrupted recoveries`,
+    errors: sweepAccountingErrors(stats, total, totalWrites, sweepResults),
+    stats,
+  })
   const phases = []
   const phaseProbe = createWorld()
   const phaseCtx = ctxFor(phaseProbe, {})
@@ -751,7 +971,6 @@ export async function faultMatrix() {
   }
   await deploy(phaseCtx)
   const commitWrite = phases.indexOf('verified')
-  await recoverSweep('committed attempt', { crashWrite: commitWrite }, 'next')
 
   // Round 4, C1: the commit write fails. Rename done but not durable, re-read failing, or both:
   // the outcome is unknown, nothing is stopped; recover decides from the journal on disk.
@@ -836,24 +1055,26 @@ export async function faultMatrix() {
   }
   results.push({ name: 'first baseline interrupted after activating inputs', errors: freshErrors })
 
-  // Round-3 finding 2: a persistent journal write failure from write w on. Before the commit the
-  // deploy fails (rolled back later by recover); from the commit on the committed release keeps
-  // running, nothing is stopped, and recover confirms and closes it.
+  // Round-3 finding 2: a persistent journal write failure from write w on. Up to and including
+  // the commit write the deploy ends RECOVERY_REQUIRED with services stopped (rolled back later
+  // by recover); after it the committed release keeps running, nothing is stopped, and the
+  // deploy ends FINALIZE_FAILED; recover confirms and closes it.
   for (let w = 1; w < totalWrites; w += 1) {
     const world = createWorld()
     const code = await deploy(ctxFor(world, { failWritesFrom: w }))
-    const onDisk = committedPhase(world)
+    const committed = w > commitWrite
+    const [wantCode, wantRunning] = committed
+      ? [EXIT.FINALIZE_FAILED, NEXT]
+      : [EXIT.RECOVERY_REQUIRED, null]
     const errors = []
-    if (onDisk && (code !== EXIT.FINALIZE_FAILED || world.running !== NEXT)) {
-      errors.push(
-        `after commit: exit ${code} (want ${EXIT.FINALIZE_FAILED}), running ${world.running}`
-      )
+    if (code !== wantCode || world.running !== wantRunning) {
+      errors.push(`exit ${code} (want ${wantCode}), running ${world.running} (want ${wantRunning})`)
     }
-    if (!onDisk && code === EXIT.OK) {
-      errors.push('a deploy whose commit never reached disk reported success')
+    if (committedPhase(world) !== committed) {
+      errors.push(`the journal on disk ${committed ? 'lost' : 'shows'} the commit`)
     }
     const recovered = await recover(ctxFor(world, {}))
-    errors.push(...outcomeErrors(world, onDisk ? 'next' : 'prev'))
+    errors.push(...outcomeErrors(world, committed ? 'next' : 'prev'))
     if (recovered !== EXIT.OK) {
       errors.push(`recover exit ${recovered}`)
     }
