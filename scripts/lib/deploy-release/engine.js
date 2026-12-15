@@ -70,6 +70,9 @@ async function withSqlHelper(ctx, refusal, body) {
     await ctx.exec.removeHelpers()
     await ctx.exec.startSql()
   } catch (err) {
+    if (err instanceof Crash) {
+      throw err
+    }
     ctx.log(`refused: helper containers could not be replaced: ${err.message}`)
     ctx.log(
       'Remove them by hand (`docker ps -a --filter label=forge.deploy.project=<project>`), then retry.'
@@ -94,6 +97,9 @@ async function stopSqlHelper(ctx, code) {
     await ctx.exec.stopSql()
     return code
   } catch (err) {
+    if (err instanceof Crash) {
+      throw err
+    }
     ctx.log(`ERROR: the SQL helper container could not be removed: ${err.message}`)
     return code === EXIT.OK ? EXIT.FINALIZE_FAILED : code
   }
