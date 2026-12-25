@@ -536,12 +536,35 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          persist-credentials: false
       - uses: ./.github/actions/setup-node-cache
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: npm run build:client
+      - name: Build pull request base
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          base_sha=$(git rev-parse --verify HEAD^1)
+          if [[ "$base_sha" != "$PR_BASE_SHA" ]]; then
+            echo "Expected pull request base $PR_BASE_SHA, found $base_sha."
+            exit 1
+          fi
+          echo "Comparing merge commit $(git rev-parse HEAD) against base $base_sha"
+          git worktree add --detach "$RUNNER_TEMP/bundle-base" "$base_sha"
+          cd "$RUNNER_TEMP/bundle-base"
+          npm ci --no-audit
+          npm run build:client
       - name: Bundle size budget
-        run: npm run bundle:budget
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            npm run bundle:budget -- --base-dist "$RUNNER_TEMP/bundle-base/dist"
+          else
+            npm run bundle:budget
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: client-dist
