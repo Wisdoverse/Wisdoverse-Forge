@@ -16,6 +16,9 @@ This guide covers the operator record kept alongside a maintenance task: reporte
 
 If pull request preparation fails permanently, the panel shows **Last pull request preparation failure requiring action** and the reported cause. The failure does not undo or change a completed task execution. Ask the repository maintainer to resolve the cause, then choose **Refresh evidence** to read the current state from Forge.
 
+Forge retries temporary preparation failures with increasing delays. Permanent
+failures reach the panel without using the remaining automatic retry attempts.
+
 Record what is blocked and the next action in **Record handoff for a person to continue**. The handoff keeps a snapshot of the task, revision, run, reports, and recovery state at that time. A later successful pull request preparation clears the current failure after you refresh evidence; it does not change saved handoffs.
 
 ## When Forge refuses to merge a rejected revision

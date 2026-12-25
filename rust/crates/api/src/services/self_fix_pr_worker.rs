@@ -269,6 +269,45 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
+    async fn prop_error_classification_self_fix_pr_queue_retries_only_temporary_failures(pool: PgPool) {
+        let (payload, _) = seed_task(&pool).await;
+        let worker = SelfFixPrWorker::new(pool.clone(), Arc::new(build_service(&pool)), Recorder::new(&pool));
+
+        for self_fix in [false, true] {
+            sqlx::query("UPDATE orchestration_tasks SET self_fix = $1 WHERE id = $2")
+                .bind(self_fix)
+                .bind(payload.task_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let id = enqueue(&pool, &payload).await;
+            assert!(worker.dequeue_and_process().await.unwrap());
+            assert!(
+                sqlx::query_scalar::<_, String>("SELECT status FROM job_queue WHERE id = $1")
+                    .bind(id)
+                    .fetch_optional(&pool)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "permanent preparation failure must acknowledge the job (self_fix = {self_fix})"
+            );
+        }
+
+        let id = enqueue(&pool, &payload).await;
+        sqlx::query("ALTER TABLE orchestration_tasks RENAME TO unavailable_tasks").execute(&pool).await.unwrap();
+        let processed = worker.dequeue_and_process().await;
+        sqlx::query("ALTER TABLE unavailable_tasks RENAME TO orchestration_tasks").execute(&pool).await.unwrap();
+        assert!(processed.unwrap());
+        let job: (String, i32, bool) =
+            sqlx::query_as("SELECT status, attempts, run_at > updated_at FROM job_queue WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(job, ("pending".into(), 1, true));
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
     async fn worker_retains_permanent_failure_until_success(pool: PgPool) {
         let (payload, scope) = seed_task(&pool).await;
         let task_id = payload.task_id;
