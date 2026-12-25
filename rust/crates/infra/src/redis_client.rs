@@ -727,6 +727,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prop_concurrency_timing_redis_recovers_across_availability_changes() {
+        let cases: [(bool, &[bool]); 2] = [(true, &[false, true, false, true]), (false, &[true, false, true])];
+        let mut missed_recoveries = Vec::new();
+
+        for (starts_available, transitions) in cases {
+            let mut fake = FakeRedis::start().await;
+            if !starts_available {
+                fake.stop().await;
+            }
+            let client = RedisClient::connect_with(Some(&fake.url()), FAST).await;
+            assert_eq!(client.probe_read_write().await, starts_available, "initial Redis availability");
+
+            for (step, &available) in transitions.iter().enumerate() {
+                if !available {
+                    fake.stop().await;
+                    assert!(!client.check_health().await, "health during outage at step {step}");
+                    continue;
+                }
+
+                fake.restart().await;
+                let recovered = tokio::time::timeout(FAST.recovery_bound() + SLACK, async {
+                    while !client.probe_read_write().await {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await;
+                if recovered.is_err() {
+                    missed_recoveries.push((starts_available, step));
+                    break;
+                }
+            }
+        }
+
+        assert!(
+            missed_recoveries.is_empty(),
+            "Redis failed to recover (initially available, step): {missed_recoveries:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn recovers_after_repeated_outages_and_logs_each_change_once() {
         let (logs, _guard) = Logs::capture();
         let mut fake = FakeRedis::start().await;

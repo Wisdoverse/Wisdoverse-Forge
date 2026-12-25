@@ -119,6 +119,30 @@ The Temporal gate completed in 0.142 seconds. An anonymous Temporal workflow cre
 
 This result does not qualify production Redis or power-loss recovery. It does not prove complete OAuth or provider login, and the 2026-10-11 run predates automatic reconnection. It does not qualify presence state or multi-replica behavior. The [runtime validation guide](runtime-validation.md) tracks other runtime evidence.
 
+## Local Redis recovery property
+
+Use the repository's Rust toolchain. Run the property from the repository root.
+It starts its own Redis fixture on a loopback port.
+
+```bash
+(
+  cd rust
+  cargo test --locked -p agentforge-infra \
+    redis_client::tests::prop_concurrency_timing_redis_recovers_across_availability_changes -- --exact
+)
+```
+
+Expect one passing test. One case starts with Redis available and restarts it
+twice. The other starts with Redis stopped, starts it, then restarts it. The
+test checks that the health probe fails during an outage and that the same
+client can write and consume a key after each recovery.
+
+A narrow historical comparison used the Redis client source and locked
+dependency versions from each revision. Both cases failed to recover at
+`7acb223ed39fb01901cc40a9d3e620be74521899`. Both passed at
+`89790d902711bdc43943cc57e7b7b6f40c532703` and
+`d448bb8ca30adaa697a34b1a59ac2bdb1a575e87`.
+
 ## Local GETDEL deadline test
 
 Run from the repository root with its Rust toolchain.
