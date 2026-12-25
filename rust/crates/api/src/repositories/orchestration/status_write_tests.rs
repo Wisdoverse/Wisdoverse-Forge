@@ -42,7 +42,15 @@ struct Fixture {
 }
 
 async fn seed_fixture(pool: &PgPool) -> Fixture {
-    let fixture = Fixture { org_id: Uuid::new_v4(), user_id: Uuid::new_v4(), agent_id: Uuid::new_v4() };
+    let user_id = sqlx::query_scalar("INSERT INTO users (email) VALUES ('dev@example.com') RETURNING id")
+        .fetch_one(pool)
+        .await
+        .expect("seed user");
+    seed_fixture_for_user(pool, user_id).await
+}
+
+async fn seed_fixture_for_user(pool: &PgPool, user_id: Uuid) -> Fixture {
+    let fixture = Fixture { org_id: Uuid::new_v4(), user_id, agent_id: Uuid::new_v4() };
     sqlx::query("INSERT INTO organizations (id, name, slug) VALUES ($1, 'Status Org', $2)")
         .bind(fixture.org_id)
         .bind(format!("status-{}", fixture.org_id))
@@ -54,12 +62,6 @@ async fn seed_fixture(pool: &PgPool) -> Fixture {
         .execute(pool)
         .await
         .expect("seed workspace");
-    sqlx::query("INSERT INTO users (id, email) VALUES ($1, $2)")
-        .bind(fixture.user_id)
-        .bind(format!("u-{}@example.com", fixture.user_id))
-        .execute(pool)
-        .await
-        .expect("seed user");
     sqlx::query(
         "INSERT INTO agents (id, organization_id, workspace_id, user_id, name, status) \
          VALUES ($1, $2, $2, $3, 'status-agent', 'idle')",
@@ -133,7 +135,7 @@ async fn assignment_starts_only_from_queued_or_blocked(pool: PgPool) {
     let missing = assign(Uuid::new_v4()).await;
     assert_eq!(error_status(missing), StatusCode::NOT_FOUND, "a missing task is not found");
 
-    let foreign = seed_fixture(&pool).await;
+    let foreign = seed_fixture_for_user(&pool, fixture.user_id).await;
     let foreign_task = seed_task(&pool, &foreign, "queued", None).await;
     assert_eq!(error_status(assign(foreign_task).await), StatusCode::NOT_FOUND, "a foreign task is not found");
     let foreign_scope = tenant_scope_for_ids(foreign.org_id, foreign.user_id);
