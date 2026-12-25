@@ -350,6 +350,18 @@ impl OrchestrationRepositoryPolicy {
         ErrorKind::Conflict("only queued or blocked tasks can be assigned; refresh and try again".into()).into()
     }
 
+    pub(crate) fn ensure_status_move(from: TaskStatus, to: TaskStatus) -> AppResult<()> {
+        if from.can_move_to(to) {
+            return Ok(());
+        }
+        Err(ErrorKind::Internal(anyhow::anyhow!("task status write outside the transition table")).into())
+    }
+
+    pub(crate) fn expected_status(raw: &str) -> AppResult<TaskStatus> {
+        stored_task_status(raw)
+            .ok_or_else(|| ErrorKind::Internal(anyhow::anyhow!("stored task status outside the vocabulary")).into())
+    }
+
     pub(crate) fn participant_not_found(agent_id: AgentId) -> AppError {
         ErrorKind::NotFound(format!("participant for agent {agent_id}")).into()
     }
