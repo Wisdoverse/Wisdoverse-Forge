@@ -20,9 +20,11 @@ use agentforge_api::repositories::license::LicenseRepository;
 use agentforge_api::repositories::memory::{MemoryRepository, UpdateMemoryRecord};
 use agentforge_api::repositories::orchestration::TaskRunRepository;
 use agentforge_api::repositories::skill::{SkillRepository, SkillSnapshot, UpdateSkillRecord};
+use agentforge_api::repositories::user::UserRepository;
 use agentforge_api::test_support::tenant_scope_for_ids_with_axes;
 use agentforge_core::{
-    AgentId, AppResult, GroupId, MemoryItemId, ProjectId, ScopedRead, ScopedWrite, TenantScope, UserId, WorkspaceId,
+    AgentId, AppResult, ErrorKind, GroupId, MemoryItemId, ProjectId, ScopedRead, ScopedWrite, TenantScope, UserId,
+    WorkspaceId,
 };
 use agentforge_db::entities::{OrchestrationTask, Skill};
 use chrono::{Duration, Utc};
@@ -125,6 +127,53 @@ async fn assert_foreign_is_unknown(
     assert_eq!(foreign, unknown, "{table}: a foreign id must look exactly like an unknown id");
     assert_eq!(row(pool, table, key, a_id).await, before.0, "{table}: organization A's row changed");
     assert_eq!(row(pool, table, key, b_id).await, before.1, "{table}: organization B's row changed");
+}
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn profile_writes_require_membership_in_the_scoped_organization(pool: PgPool) {
+    let (a, b) = tenants(&pool).await;
+    let repo = UserRepository::new(pool.clone());
+    let a_scope = a.scope();
+    let b_scope = b.scope();
+    let user_id = UserId::from(a.user);
+    let unknown_id = Uuid::new_v4();
+    let before = (row(&pool, "users", "id", a.user).await, row(&pool, "users", "id", b.user).await);
+
+    let foreign = repo.update_profile(&b_scope, user_id, Some("Foreign")).await;
+    let unknown = repo.update_profile(&b_scope, unknown_id.into(), Some("Unknown")).await;
+    assert!(matches!(&unknown, Err(error) if matches!(&error.kind, ErrorKind::NotFound(_))));
+    assert_foreign_is_unknown(
+        &pool,
+        ("users", "id", a.user, b.user),
+        shape(&foreign, a.user),
+        shape(&unknown, unknown_id),
+        before,
+    )
+    .await;
+
+    let updated = repo.update_profile(&a_scope, user_id, Some("Renamed")).await.expect("rename member");
+    assert_eq!(updated.id, user_id);
+    assert_eq!(updated.display_name.as_deref(), Some("Renamed"));
+
+    exec(
+        &pool,
+        "INSERT INTO organization_members (organization_id, user_id, role) VALUES ($1, $2, 'member')",
+        &[b.org, a.user],
+    )
+    .await;
+    let other_scope = Tenant { org: b.org, user: a.user }.scope();
+    let unchanged = repo.update_profile(&other_scope, user_id, None).await.expect("keep shared display name");
+    assert_eq!(unchanged.display_name.as_deref(), Some("Renamed"));
+    let updated = repo.update_profile(&other_scope, user_id, Some("Shared")).await.expect("rename shared profile");
+    assert_eq!(updated.display_name.as_deref(), Some("Shared"));
+    let stored = repo.find_by_id(&a_scope, user_id).await.expect("read shared profile from first organization");
+    assert_eq!(stored.display_name.as_deref(), Some("Shared"));
+
+    exec(&pool, "UPDATE users SET deleted_at = NOW() WHERE id = $1", &[a.user]).await;
+    let before = row(&pool, "users", "id", a.user).await;
+    let deleted = repo.update_profile(&a_scope, user_id, Some("Deleted")).await;
+    assert_eq!(shape(&deleted, a.user), shape(&unknown, unknown_id));
+    assert_eq!(row(&pool, "users", "id", a.user).await, before, "deleted user changed");
 }
 
 // --------------------------------------------------------------- license ----

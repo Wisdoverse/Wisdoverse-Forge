@@ -85,6 +85,10 @@ Organization rename (`OrganizationRepository::update`) is allowed only for a
 live owner or admin membership of that organization, checked in the `UPDATE`
 statement itself.
 
+`UserRepository::update_profile` requires membership in the scoped organization
+in the `UPDATE` predicate. The display name belongs to the account and is shared
+across its organizations.
+
 ### Legitimately unscoped writes
 
 These repository writes do not take a request scope. Each is listed with the

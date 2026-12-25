@@ -209,28 +209,20 @@ impl UserRepository {
         Ok(())
     }
 
-    /// Update a user's display name (tenant-scoped).
+    /// Update a member's account-wide display name.
     pub async fn update_profile(&self, scope: &TenantScope, id: UserId, display_name: Option<&str>) -> AppResult<User> {
-        // Verify user belongs to the org first
-        let membership: i64 = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM organization_members WHERE user_id = $1 AND organization_id = $2",
-        )
-        .bind(id.as_uuid())
-        .bind(scope.org_id().as_uuid())
-        .fetch_one(&self.pool)
-        .await?;
-
-        if membership == 0 {
-            return Err(UserRepositoryPolicy::user_not_found(id));
-        }
-
         sqlx::query_as::<_, User>(
             r#"UPDATE users SET display_name = COALESCE($2, display_name), updated_at = NOW()
                WHERE id = $1 AND deleted_at IS NULL
+                 AND EXISTS (
+                     SELECT 1 FROM organization_members om
+                     WHERE om.user_id = users.id AND om.organization_id = $3
+                 )
                RETURNING *"#,
         )
         .bind(id.as_uuid())
         .bind(display_name)
+        .bind(scope.org_id().as_uuid())
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| UserRepositoryPolicy::user_not_found(id))
