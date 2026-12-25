@@ -15,17 +15,25 @@ or an audit error.
 Install `cargo-audit` and Python 3, then run `make -C rust audit` to run the same
 Rust gate as CI.
 
-### Temporary exception for the NATS dependency chain
+### Rust audit status on 2026-12-25
+
+With advisory database revision `bc59f0e1a`, `cargo audit` reports one vulnerability after the `lettre` update.
+Version `0.11.26` clears `RUSTSEC-2026-0665` through `RUSTSEC-2026-0669`.
+The audit still reports unmaintained `chrono` and `humantime` and yanked `pin-project-lite` and `sha2`.
+
+### Expired exception for the NATS dependency chain
+
+The exception expired on **2026-12-16 at 00:00 UTC**.
+`make -C rust audit` fails because the lockfile still includes the affected `curve25519-dalek` 4.1.3 copy.
 
 The Platform CLI's TUF signing dependency resolves to `curve25519-dalek`
 5.1.0 through `ed25519-dalek` 3.0.0. The remaining 4.1.3 copy is used by
 `nkeys`, through `ed25519-dalek` 2.2.0 and `crypto_box` 0.9.1.
 
-Until **2026-12-16 00:00 UTC**, the audit may accept the crates.io 4.1.3 copy
-for [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
-when it is the only vulnerability and Cargo reports a stable Linux x86_64 GNU
-build with the qualified SIMD configuration and no nightly flag. The affected
-AVX-512 backend in 4.1.3 requires nightly. The gate checks the effective
+Before expiry, the crates.io 4.1.3 copy was eligible for the exception when
+[RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html) was the only vulnerability.
+The exception also required a stable Linux x86_64 GNU build with the qualified SIMD configuration and no nightly flag.
+The affected AVX-512 backend in 4.1.3 requires nightly. The gate checks the effective
 configuration of the locked crate on each qualifying audit run. This evidence
 applies to the audited build environment. Use the same direct `rustc`
 configuration for the audit and the build it qualifies. If the build uses a
@@ -40,8 +48,8 @@ block use of the exception.
 
 Track removal in [#1334](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1334)
 and follow the [upstream crypto_box upgrade](https://github.com/RustCrypto/nacl-compat/pull/193).
-The exception expires automatically. Update the NATS dependency chain and
-remove this exception when the locked 4.1.3 copy is gone.
+Update the NATS dependency chain.
+Remove the exception after the lockfile no longer includes 4.1.3.
 
 Renovate auto-creates MRs for updates (see Issue #1 Dependency Dashboard).
 
