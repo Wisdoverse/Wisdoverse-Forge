@@ -432,9 +432,6 @@ describe('first live deploy through the real executor (legacy, address-less base
       expect(state().attempt).toBeNull()
       expect(state().records.baseline.images['agentforge-server']).toBe(id('a'))
 
-      // (c) the first deploy of the target, with a forced verify failure. The target's own
-      // listener drops connections on 127.0.0.1:newPort. Rollback must verify the old
-      // release on its address-less bindings (probed on 127.0.0.1:oldPort).
       stage()
       const before = srv.hits.old ?? 0
       run = ctx(true)
