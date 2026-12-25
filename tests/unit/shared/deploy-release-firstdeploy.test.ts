@@ -151,7 +151,7 @@ const migration = (dir: string, name: string) => {
   }
 }
 
-function servers(ports: Record<string, number>, webRoot: () => string) {
+function servers(webRoot: () => string) {
   const contract = {
     EVENTS: [],
     CREDENTIALS: [],
@@ -183,30 +183,32 @@ function servers(ports: Record<string, number>, webRoot: () => string) {
     return { ok: true, workflowRuntime: 'up' }
   }
   const hits: Record<string, number> = {}
-  const listen = (port: number, label: string, web = false) =>
-    new Promise<http.Server>((resolve) => {
+  const up = { new: false }
+  const listen = (label: 'old' | 'new' | 'web') =>
+    new Promise<number>((resolve, reject) => {
       const s = http.createServer((req, res) => {
         hits[label] = (hits[label] ?? 0) + 1
-        if (web) {
+        if (label === 'web') {
           res.end(fs.readFileSync(path.join(webRoot(), 'index.html')))
           return
         }
         res.setHeader('content-type', 'application/json')
         res.end(JSON.stringify(answer(req.url)))
       })
-      s.listen(port, '127.0.0.1', () => resolve(s))
+      if (label === 'new') {
+        s.on('connection', (socket) => {
+          if (!up.new) socket.destroy()
+        })
+      }
+      s.once('error', reject)
+      s.listen(0, '127.0.0.1', () => {
+        s.off('error', reject)
+        open.push(s)
+        resolve((s.address() as { port: number }).port)
+      })
     })
-  return { listen, hits, ports }
+  return { listen, hits, up }
 }
-
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const s = http.createServer()
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address() as { port: number }
-      s.close(() => resolve(port))
-    })
-  })
 
 function compose(published: number, hostIp?: string, extraServerVolumes: object[] = []) {
   const port = (target: number) => ({
@@ -261,9 +263,10 @@ let srv: ReturnType<typeof servers>
 
 beforeAll(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-first-deploy-'))
-  ;[oldPort, newPort, webPort] = [await freePort(), await freePort(), await freePort()]
-  srv = servers({ oldPort, newPort }, () => p('www'))
-  open.push(await srv.listen(oldPort, 'old'), await srv.listen(webPort, 'web', true))
+  srv = servers(() => p('www'))
+  oldPort = await srv.listen('old')
+  newPort = await srv.listen('new')
+  webPort = await srv.listen('web')
 })
 afterAll(() => {
   open.forEach((s) => s.close())
@@ -428,8 +431,8 @@ describe('first live deploy through the real executor (legacy, address-less base
       expect(state().records.baseline.images['agentforge-server']).toBe(id('a'))
 
       // (c) the first deploy of the target, with a forced verify failure. The target's own
-      // bindings (127.0.0.1:newPort) have nothing listening: the rollback must verify the old
-      // release on ITS address-less bindings (probed on 127.0.0.1:oldPort).
+      // listener drops connections on 127.0.0.1:newPort. Rollback must verify the old
+      // release on its address-less bindings (probed on 127.0.0.1:oldPort).
       stage()
       const before = srv.hits.old ?? 0
       run = ctx(true)
@@ -456,7 +459,7 @@ describe('first live deploy through the real executor (legacy, address-less base
       expect(fs.readFileSync(p('www/index.html'), 'utf8')).toBe('<p>baseline</p>')
 
       // (d) the target's endpoints are up now: the deploy succeeds and verifies on 127.0.0.1:newPort.
-      open.push(await srv.listen(newPort, 'new'))
+      srv.up.new = true
       stage()
       run = ctx()
       expect(await deploy(run.c), run.log.join('\n')).toBe(EXIT.OK)

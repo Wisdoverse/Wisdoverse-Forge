@@ -95,6 +95,17 @@ Test sources are type-checked too. `npm run typecheck:tests` checks every `.ts` 
 
 For npm dependency updates, run `npm audit --audit-level=high` from the repository root with access to the configured registry. The required Dependency Audit check fails on high or critical findings or if npm cannot complete the audit. Lower-severity findings remain visible in the report.
 
+### Deploy release tests
+
+With npm dependencies installed, run the first-deploy fixture alongside the
+release tests to exercise their loopback listeners in the same Vitest run.
+
+```sh
+npx vitest run --config tests/vitest.config.ts --project unit \
+  tests/unit/shared/deploy-release-firstdeploy.test.ts \
+  tests/unit/shared/deploy-release.test.ts
+```
+
 ### Deletion PRs
 
 A PR that deletes code must show it broke nothing. In practice that means:
