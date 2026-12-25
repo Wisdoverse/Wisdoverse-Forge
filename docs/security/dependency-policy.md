@@ -70,7 +70,14 @@ Renovate auto-creates MRs for updates (see Issue #1 Dependency Dashboard).
 - Renovate MRs: review changelog, merge if CI passes, close if superseded by manual fix
 
 On 2026-12-25, `parse5` 8.1.1 cleared `GHSA-wp8c-jm64-5g84` in the jsdom test dependency chain.
-`npm audit --audit-level=high` passed with eight moderate findings.
+
+The same day's lockfile refresh moved `typescript-eslint` to 8.73.0 and its
+parser dependency `minimatch` to 11.0.10. This resolves
+[GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249) and
+[GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4)
+for [#1334](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1334).
+`npm audit --audit-level=high` passed with one existing moderate finding,
+[GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6) in `semver`.
 
 ## Operator-installed artifacts
 
