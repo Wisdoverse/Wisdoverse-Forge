@@ -529,6 +529,61 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
+    async fn prop_error_classification_pr_preparation_reason_survives_acknowledgment(pool: PgPool) {
+        use agentforge_core::ErrorKind;
+
+        let (payload, scope) = seed_task(&pool).await;
+        let task_id = payload.task_id;
+        let delivery = MaintenanceDeliveryRepository::new(pool.clone());
+        let worker = SelfFixPrWorker::new(pool.clone(), Arc::new(build_service(&pool)), Recorder::new(&pool));
+
+        let id = enqueue(&pool, &payload).await;
+        assert!(worker.dequeue_and_process().await.unwrap());
+        assert!(
+            !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM job_queue WHERE id = $1)")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        );
+        let bridge = delivery.bridge(&scope, task_id).await.unwrap().expect("reason must remain after acknowledgment");
+        let mut previous = bridge.failure.expect("acknowledged failure must have a reason").0;
+        assert_eq!(previous.code, "errors.self_fix.github_not_configured");
+
+        for (code, message) in [
+            ("errors.self_fix.empty_change", "The task's changes match the base revision."),
+            ("errors.self_fix.repository_access", "The GitHub App cannot read the repository or its default branch."),
+        ] {
+            let error = ErrorKind::ValidationWithCode { code, message: "Synthetic provider detail".into() }.into();
+            let result = Err(SelfFixPolicy::permanent_open_pr_failure(&error).unwrap());
+
+            let id = enqueue(&pool, &payload).await;
+            let stale = queue::dequeue(&pool, SELF_FIX_PR_QUEUE, &worker.worker_id).await.unwrap().unwrap();
+            sqlx::query("UPDATE job_queue SET locked_at = now() - interval '1 hour' WHERE id = $1")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(queue::release_stale_locks(&pool, 60).await.unwrap(), 1);
+            let current = queue::dequeue(&pool, SELF_FIX_PR_QUEUE, &worker.worker_id).await.unwrap().unwrap();
+            assert_eq!(current.id, id);
+
+            assert!(!worker.finish_claim(&scope, task_id, &stale, &result).await.unwrap());
+            let running = delivery.bridge(&scope, task_id).await.unwrap().unwrap();
+            assert_eq!(running.status, "running");
+            assert!(running.failure.unwrap().0 == previous, "stale claim changed the retained reason");
+
+            assert!(worker.finish_claim(&scope, task_id, &current, &result).await.unwrap());
+            let retained = delivery.bridge(&scope, task_id).await.unwrap().unwrap();
+            assert_eq!((retained.status.as_str(), retained.attempts, retained.max_attempts), ("dead", 1, 5));
+            assert!(retained.run_at.is_none());
+            previous = retained.failure.unwrap().0;
+            assert_eq!(previous.code, code);
+            assert!(previous.message == message, "retained reason must use the fixed operator message for {code}");
+        }
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
     async fn recorded_failure_announces_a_plain_task_update(pool: PgPool) {
         let (payload, scope) = seed_task(&pool).await;
         let task_id = payload.task_id;

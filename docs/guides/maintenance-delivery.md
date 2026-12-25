@@ -18,6 +18,8 @@ If pull request preparation fails permanently, the panel shows **Last pull reque
 
 Forge retries temporary preparation failures with increasing delays. Permanent
 failures reach the panel without using the remaining automatic retry attempts.
+The panel keeps showing the saved reason after the queue entry is removed or
+a worker loses its claim. A replacement worker can record a new outcome.
 
 Record what is blocked and the next action in **Record handoff for a person to continue**. The handoff keeps a snapshot of the task, revision, run, reports, and recovery state at that time. A later successful pull request preparation clears the current failure after you refresh evidence; it does not change saved handoffs.
 
