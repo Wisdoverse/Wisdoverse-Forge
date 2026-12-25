@@ -61,6 +61,9 @@ Renovate auto-creates MRs for updates (see Issue #1 Dependency Dashboard).
 - Always run full test suite (`npm run test:unit` and `cd rust && cargo test --workspace`) after dependency updates
 - Renovate MRs: review changelog, merge if CI passes, close if superseded by manual fix
 
+On 2026-12-25, `parse5` 8.1.1 cleared `GHSA-wp8c-jm64-5g84` in the jsdom test dependency chain.
+`npm audit --audit-level=high` passed with eight moderate findings.
+
 ## Operator-installed artifacts
 
 The release workflow signs artifacts with Sigstore keyless cosign.
