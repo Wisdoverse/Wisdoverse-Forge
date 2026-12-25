@@ -131,6 +131,18 @@ Use a fresh server because the suite creates and deletes test databases.
 The disposable server has no published ports.
 Expect every case in `deploy-release-pg.test.ts` to pass.
 
+### Deploy release tests
+
+With npm dependencies installed, run the first-deploy and bind-address cases
+together to exercise their loopback listeners in the same Vitest run.
+
+```sh
+npx vitest run --config tests/vitest.config.ts --project unit --maxWorkers=2 \
+  tests/unit/shared/deploy-release-firstdeploy.test.ts \
+  tests/unit/shared/deploy-release.test.ts \
+  -t 'first live deploy through the real executor|a release that moved BIND_ADDRESS'
+```
+
 ### Deletion PRs
 
 A PR that deletes code must show it broke nothing. In practice that means:
