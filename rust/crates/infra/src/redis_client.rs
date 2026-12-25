@@ -1091,12 +1091,20 @@ mod tests {
             .with_ansi(false)
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
-        let hour = Duration::from_secs(3600);
-        let quiet = Timings { probe_interval: hour, backoff_min: hour, backoff_max: hour, ..FAST };
-        let mut fake = FakeRedis::start().await;
-        let client = RedisClient::connect_with(Some(&fake.url()), quiet).await;
-        let shared = &client.connected.as_ref().expect("configured").shared;
-        fake.stop().await;
+        // Only this test drives transitions, so its local recorder sees every change.
+        let client = Client::open("redis://127.0.0.1:0/").expect("Redis URL");
+        let config = ConnectionManagerConfig::new();
+        let manager = ConnectionManager::new_lazy_with_config(client.clone(), config.clone()).expect("lazy manager");
+        let (events, receiver) = mpsc::channel(EVENT_BUFFER);
+        let shared = Shared {
+            client,
+            config,
+            state: Mutex::new(State { usable: true, manager, epoch: 0, generation: 0, down_since: None }),
+            wake: Notify::new(),
+            events,
+            dropped: Arc::default(),
+        };
+        tokio::spawn(report(receiver, shared.dropped.clone()).with_current_subscriber());
         set_gate(false);
 
         // Far more transitions than the event channel holds while the log writer is stuck.
