@@ -64,6 +64,9 @@ the migration needs to be safe to re-run.
    5. The entry ships tests for row preservation, for a re-run or restart
       after a crash, and for the ledger guard.
 
+   The migration 089 regression test compares archived row values, linked notes,
+   and the owned sequence before and after repeated startup.
+
    Otherwise, write a normal corrective migration.
 
 6. **The PostgreSQL job queue (`agentforge-jobs`)** uses `FOR UPDATE SKIP

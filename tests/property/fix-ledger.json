@@ -137,7 +137,7 @@
     },
     "91660b4158177e9b94a7cac2b5a3c10e3eca15d0": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_legacy_team_invites_survive_089_from_84"
     },
     "b77f78533ba7edb06cdb131f9cae264798650e86": {
       "class": null,

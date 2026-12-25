@@ -297,15 +297,103 @@ async fn ledger_entry_for_089_blocks_the_move(pool: PgPool) {
     assert_eq!(count(&pool, "public.team_invites").await, 2);
 }
 
+struct LegacyInviteSnapshot {
+    rows_and_notes: Vec<(String, Option<String>)>,
+    sequence: (i64, bool, i64),
+    foreign_key_target: i64,
+}
+
+async fn legacy_invite_snapshot(pool: &PgPool, schema: &str) -> LegacyInviteSnapshot {
+    let rows_and_notes = sqlx::query_as(&format!(
+        "SELECT row_to_json(invite)::text, note.body FROM {schema}.team_invites AS invite
+         LEFT JOIN public.legacy_invite_notes AS note ON note.invite_id = invite.id
+         ORDER BY invite.id"
+    ))
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let sequence = sqlx::query_as(&format!(
+        "SELECT last_value, is_called, pg_get_serial_sequence($1, 'id')::regclass::oid::bigint
+         FROM {schema}.team_invites_id_seq"
+    ))
+    .bind(format!("{schema}.team_invites"))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let foreign_key_target = sqlx::query_scalar(
+        "SELECT confrelid::bigint FROM pg_constraint
+         WHERE conrelid = 'public.legacy_invite_notes'::regclass AND contype = 'f'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    LegacyInviteSnapshot { rows_and_notes, sequence, foreign_key_target }
+}
+
 /// Rehearsal database version: 85..88 are still pending when the step runs.
 #[sqlx::test(migrations = false)]
-async fn legacy_table_at_ledger_84_is_moved_and_migrations_apply(pool: PgPool) {
+async fn prop_migration_schema_legacy_team_invites_survive_089_from_84(pool: PgPool) {
     migrate_up_to(&pool, 84).await;
-    create_legacy_table(&pool, "public", 2).await;
+    create_legacy_table(&pool, "public", 0).await;
+    sqlx::raw_sql(
+        "CREATE TABLE public.legacy_invite_notes (
+           invite_id integer PRIMARY KEY REFERENCES public.team_invites(id),
+           body text NOT NULL
+         );",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
-    agentforge_db::run_migrations(&pool).await.unwrap();
+    for (team_index, team) in ["team-a", "team-b"].into_iter().enumerate().rev() {
+        for (role_index, role) in ["member", "admin"].into_iter().enumerate() {
+            for (note_index, with_note) in [false, true].into_iter().enumerate().rev() {
+                let id = (team_index * 4 + role_index * 2 + note_index + 1) as i32;
+                sqlx::query(
+                    "INSERT INTO public.team_invites (id, team_id, email, role, token)
+                     VALUES ($1, $2, 'dev@example.com', $3, $4)",
+                )
+                .bind(id)
+                .bind(team)
+                .bind(role)
+                .bind(format!("fixture-{id}"))
+                .execute(&pool)
+                .await
+                .unwrap();
+                if with_note {
+                    sqlx::query("INSERT INTO public.legacy_invite_notes (invite_id, body) VALUES ($1, $2)")
+                        .bind(id)
+                        .bind(format!("note-{id}"))
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+    }
 
-    assert_eq!(count(&pool, "legacy_pre_089.team_invites").await, 2);
-    assert!(has_column(&pool, "public", "token_hash").await);
-    assert!(ledger_has(&pool, latest_version()).await);
+    sqlx::query("SELECT setval('public.team_invites_id_seq', 42)").execute(&pool).await.unwrap();
+    let before = legacy_invite_snapshot(&pool, "public").await;
+    assert_eq!(before.rows_and_notes.len(), 8);
+    assert_eq!(before.rows_and_notes.iter().filter(|(_, note)| note.is_some()).count(), 4);
+
+    for startup in 1..=2 {
+        agentforge_db::run_migrations(&pool).await.unwrap();
+        let after = legacy_invite_snapshot(&pool, "legacy_pre_089").await;
+        assert!(
+            after.rows_and_notes.iter().map(|(row, _)| row).eq(before.rows_and_notes.iter().map(|(row, _)| row)),
+            "archived invite values changed on startup {startup}",
+        );
+        assert!(
+            after.rows_and_notes.iter().map(|(_, note)| note).eq(before.rows_and_notes.iter().map(|(_, note)| note)),
+            "legacy note associations changed on startup {startup}",
+        );
+        assert_eq!(after.sequence, before.sequence);
+        assert_eq!(after.foreign_key_target, before.foreign_key_target);
+        assert_eq!(reconciled_tables(&pool).await, ["legacy_pre_089.team_invites"]);
+        assert!(has_column(&pool, "public", "token_hash").await);
+        assert_eq!(count(&pool, "public.team_invites").await, 0);
+        assert!(ledger_has(&pool, latest_version()).await);
+    }
 }
