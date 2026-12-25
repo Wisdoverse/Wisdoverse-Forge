@@ -6,16 +6,8 @@
  * Compose stack, volumes or a web root are faked. Skipped unless these are set:
  *
  *   FORGE_DEPLOY_IT_NETWORK     Docker network the throwaway server is on
- *   FORGE_DEPLOY_IT_PGHOST      its container name on that network
+ *   FORGE_DEPLOY_IT_PGHOST      its container name or alias on that network
  *   FORGE_DEPLOY_IT_PGPASSWORD  its `postgres` superuser password
- *
- * Throwaway server (no published ports, nothing outside the `rehearsal-1319-` prefix):
- *   docker network create --internal rehearsal-1319-net
- *   docker run -d --name rehearsal-1319-pg --network rehearsal-1319-net \
- *     --mount type=tmpfs,dst=/var/lib/postgresql -e POSTGRES_PASSWORD="$PW" postgres:18-alpine
- *   FORGE_DEPLOY_IT_NETWORK=rehearsal-1319-net FORGE_DEPLOY_IT_PGHOST=rehearsal-1319-pg \
- *     FORGE_DEPLOY_IT_PGPASSWORD="$PW" npx vitest run --config tests/vitest.config.ts \
- *     --project integration tests/integration/deploy-release-pg.test.ts
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'

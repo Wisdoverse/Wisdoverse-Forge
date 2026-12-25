@@ -48,12 +48,14 @@ description and `CHANGELOG` are the right home for those.
 
 ## Index
 
-| ADR                                        | Status   | Title                                     |
-| ------------------------------------------ | -------- | ----------------------------------------- |
-| [0001](0001-rust-backend-ownership.md)     | Accepted | Rust workspace owns backend behavior      |
-| [0002](0002-ddd-layering.md)               | Accepted | DDD layering for the API crate            |
-| [0003](0003-three-layer-error-handling.md) | Accepted | Three-layer error handling in Rust        |
-| [0004](0004-tenant-scope-pattern.md)       | Accepted | TenantScope guards tenant-scoped queries  |
-| [0005](0005-aggregate-grouping.md)         | Accepted | Repository aggregate grouping convention  |
-| [0006](0006-sqlx-migration-policy.md)      | Accepted | SQLx migration policy                     |
-| [0007](0007-frontend-fsd-layering.md)      | Accepted | Frontend Feature-Sliced Design boundaries |
+| ADR                                                     | Status   | Title                                         |
+| ------------------------------------------------------- | -------- | --------------------------------------------- |
+| [0001](0001-rust-backend-ownership.md)                  | Accepted | Rust workspace owns backend behavior          |
+| [0002](0002-ddd-layering.md)                            | Accepted | DDD layering for the API crate                |
+| [0003](0003-three-layer-error-handling.md)              | Accepted | Three-layer error handling in Rust            |
+| [0004](0004-tenant-scope-pattern.md)                    | Accepted | TenantScope guards tenant-scoped queries      |
+| [0005](0005-aggregate-grouping.md)                      | Accepted | Repository aggregate grouping convention      |
+| [0006](0006-sqlx-migration-policy.md)                   | Accepted | SQLx migration policy                         |
+| [0007](0007-frontend-fsd-layering.md)                   | Accepted | Frontend Feature-Sliced Design boundaries     |
+| [0008](0008-orchestration-presence-liveness-scaling.md) | Accepted | Orchestration presence/liveness write scaling |
+| [0009](0009-d8-surface-retention.md)                    | Accepted | D8 surface retention and retirement criteria  |
