@@ -340,6 +340,10 @@ impl OrchestrationTaskRepository {
                     ORDER BY updated_at ASC
                     LIMIT $4
                )
+                 AND organization_id = $1 AND group_id = $2
+                 AND status IN ('backlog', 'queued')
+                 AND progress = 0
+                 AND updated_at < NOW() - ($3 || ' days')::interval
                RETURNING id"#,
         )
         .bind(scope.org_id().as_uuid())
@@ -545,21 +549,6 @@ impl OrchestrationTaskRepository {
         .fetch_all(&self.pool)
         .await?;
         Ok(rows)
-    }
-
-    /// Update a task's status (tenant-scoped).
-    pub async fn update_status(&self, scope: &TenantScope, id: Uuid, status: &str) -> AppResult<OrchestrationTask> {
-        sqlx::query_as::<_, OrchestrationTask>(
-            r#"UPDATE orchestration_tasks SET status = $3, updated_at = NOW()
-               WHERE id = $1 AND organization_id = $2
-               RETURNING *"#,
-        )
-        .bind(id)
-        .bind(scope.org_id().as_uuid())
-        .bind(status)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| OrchestrationRepositoryPolicy::task_not_found(id))
     }
 
     /// Mark task `blocked` and record reason + metadata (tenant-scoped).
