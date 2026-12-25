@@ -80,6 +80,10 @@ The workspace suites cover:
 - WAL buffer resilience
 - Type system invariants
 
+The Docker stop timeout contract test sends requests to a loopback HTTP
+fixture. It checks that timeouts within the signed 32-bit range reach the
+`t` query parameter unchanged and that wider values fail before a request.
+
 ### Agent lifecycle lock test
 
 Set `DATABASE_URL` to a disposable PostgreSQL 18 instance with a role that can
