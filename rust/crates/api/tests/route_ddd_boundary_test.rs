@@ -5,6 +5,9 @@ use std::sync::LazyLock;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
+#[path = "support/retention_write_inventory.rs"]
+mod retention_write_inventory;
+
 // ── DDD-4: the structural guards match a CLASS of boundary leak, not an
 // enumerated allowlist of known type names. These unit checks pin that
 // contract so the enumerated string-lists can be collapsed into regex class

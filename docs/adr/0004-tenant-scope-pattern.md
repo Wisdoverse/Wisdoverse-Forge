@@ -126,6 +126,24 @@ refresh runs the same query and re-issues only the axes that are still readable,
 so the reconnect gets a narrower scope instead of being refused. See the
 [threat model](../security/threat-model.md#websocket).
 
+### Retention write inventory
+
+The [retention write inventory](../../rust/crates/api/tests/fixtures/retention-write-inventory.tsv)
+covers the three instance-wide deletes in
+`rust/crates/api/src/repositories/retention.rs`. Its first row records the
+`production-module` SHA-256 of the Rust tokens after removing top-level test-only
+items. Each later row records the owning method and binding, operation, table,
+SHA-256 of the full let statement's Rust tokens, and reason for running across
+organizations.
+
+Run `cargo test -p agentforge-api --test route_ddd_boundary_test retention_`
+from `rust/`. When the test reports drift, review the entire production module,
+including any new helper calls or indirect writes, before updating fingerprints.
+The test pairs each top-level let binding in an impl method with one row.
+Reviewers verify the operation, table, and reason from the source. If a change
+introduces a write outside that shape or multiple targets at one binding,
+extend the inventory and guard before accepting the new module fingerprint.
+
 ## Consequences
 
 - Cross-tenant data leaks require active circumvention, not omission. A new
