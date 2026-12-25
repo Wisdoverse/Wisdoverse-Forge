@@ -1866,6 +1866,35 @@ mod tests {
     }
 
     #[test]
+    fn prop_parsing_bounds_container_nats_uses_first_nonblank_url() {
+        const CONTAINER: &str = "nats://container.example.com:4222";
+        const AGENT: &str = "nats://agent.example.com:4223";
+        const BACKEND: &str = "nats://backend.example.com:4224";
+
+        let [container_inputs, agent_inputs, backend_inputs] =
+            [CONTAINER, AGENT, BACKEND].map(|url| [None, Some(""), Some(" \t\n"), Some(url)]);
+
+        for container in container_inputs {
+            for agent in agent_inputs {
+                for backend in backend_inputs {
+                    let expected = match (container, agent, backend) {
+                        (Some(CONTAINER), _, _) => Some(CONTAINER),
+                        (_, Some(AGENT), _) => Some(AGENT),
+                        (_, _, Some(BACKEND)) => Some(BACKEND),
+                        _ => None,
+                    };
+
+                    assert_eq!(
+                        AgentContainerEnvPolicy::pick_container_nats_base_url(container, agent, backend).as_deref(),
+                        expected,
+                        "container={container:?}, agent={agent:?}, backend={backend:?}",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn agent_container_env_includes_identity_and_hmac_only_without_nats() {
         let agent = Uuid::new_v4();
         let org = Uuid::new_v4();

@@ -180,6 +180,15 @@ describe('rust runtime defaults', () => {
     )
   })
 
+  it('forwards the container NATS URL to the Rust API with an empty default', () => {
+    const compose = parseCompose(baseComposePath)
+    const rustApi = compose.services?.['agentforge-server'] as { environment?: unknown }
+
+    expect(collectStrings(rustApi?.environment)).toContain(
+      'NATS_CONTAINER_URL=${NATS_CONTAINER_URL:-}'
+    )
+  })
+
   it('exposes a host-reachable Ollama endpoint to the Rust API', () => {
     const compose = parseCompose(baseComposePath)
     const services = compose.services ?? {}

@@ -815,7 +815,7 @@
     },
     "535368088a879cef19b2f9a6ca2fbfd3a5e9f5ce": {
       "class": "parsing-bounds",
-      "property": null
+      "property": "prop_parsing_bounds_container_nats_uses_first_nonblank_url"
     },
     "6281f906d253b449b58b393f5a24d111779502d2": {
       "class": "ui-state",
