@@ -19,24 +19,11 @@
 //! dependency. We don't duplicate it here, only layer our error contract on
 //! top and add regression coverage for CVE-2023-46129.
 //!
-//! # Implementation path
+//! # Implementation
 //!
-//! **Path A (chosen): `nkeys::XKey`.** The Rust `nkeys` crate version 0.4.5
-//! re-exports `XKey` from its `xkeys` module with `seal(&self, input,
-//! &recipient_xkey)` and `open(&self, input, &sender_xkey)` methods that emit
-//! and consume exactly the wire format above. Internally it uses
-//! `crypto_box::SalsaBox` on borrowed `&PublicKey` / `&SecretKey` references,
-//! which cannot trigger the pre-0.4.6 Go buffer-by-value mutation class of bug
-//! behind CVE-2023-46129 — but we pin `nkeys >= 0.4.5` in
-//! `rust/Cargo.toml` anyway so the floor is explicit, and we add a regression
-//! test that asserts 10 seals with varied plaintexts produce distinct
-//! ciphertexts with non-zero 32-byte prefixes (`"xkv1"` + nonce).
-//!
-//! Path B (driving `crypto_box` directly and re-deriving the `"xkv1"` prefix
-//! plus 24-byte nonce layout) was considered as a fallback if `XKey::seal` /
-//! `open` did not exist in the published crate; since they do, we skip the
-//! fallback and all its adjacent risk of re-implementing the wire format
-//! incorrectly.
+//! The workspace enables the `nkeys` crate's `xkeys` feature. `XKey::seal`
+//! and `XKey::open` implement the wire format above. See
+//! `docs/security/dependency-policy.md` for the workspace dependency pin.
 //!
 //! # API contract
 //!
