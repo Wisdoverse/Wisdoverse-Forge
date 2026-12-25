@@ -1091,7 +1091,6 @@ mod tests {
             .with_ansi(false)
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
-        // Only this test drives transitions, so its local recorder sees every change.
         let client = Client::open("redis://127.0.0.1:0/").expect("Redis URL");
         let config = ConnectionManagerConfig::new();
         let manager = ConnectionManager::new_lazy_with_config(client.clone(), config.clone()).expect("lazy manager");
