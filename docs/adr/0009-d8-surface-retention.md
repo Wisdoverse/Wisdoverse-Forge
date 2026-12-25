@@ -36,8 +36,8 @@ router](../../rust/crates/api/src/router.rs#L122-L131), [extension WebSocket
 path](../../vscode-extension/src/extension.ts#L367-L379), and [orchestrator
 WebSocket route](../../rust/crates/orchestrator/src/realtime.rs#L455-L458).
 
-The repository has local compile and packaging scripts, but no extension
-specific Dependabot entry or release workflow. Missing repository callers do
+The repository has local compile and packaging scripts, but no Dependabot
+entry for the extension or extension release workflow. Missing repository callers do
 not prove that the extension has no deployed users. Reconsider retirement only
 after an owner-backed deployment and user inventory. [Package scripts](../../vscode-extension/package.json#L153-L158),
 [Dependabot entries](../../.github/dependabot.yml#L16-L28), and [workflow directory](../../.github/workflows/).
