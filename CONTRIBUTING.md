@@ -97,13 +97,14 @@ For npm dependency updates, run `npm audit --audit-level=high` from the reposito
 
 ### Deploy release tests
 
-With npm dependencies installed, run the first-deploy fixture alongside the
-release tests to exercise their loopback listeners in the same Vitest run.
+With npm dependencies installed, run the first-deploy and bind-address cases
+together to exercise their loopback listeners in the same Vitest run.
 
 ```sh
-npx vitest run --config tests/vitest.config.ts --project unit \
+npx vitest run --config tests/vitest.config.ts --project unit --maxWorkers=2 \
   tests/unit/shared/deploy-release-firstdeploy.test.ts \
-  tests/unit/shared/deploy-release.test.ts
+  tests/unit/shared/deploy-release.test.ts \
+  -t 'first live deploy through the real executor|a release that moved BIND_ADDRESS'
 ```
 
 ### Deletion PRs

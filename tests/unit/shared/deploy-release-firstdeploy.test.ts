@@ -187,6 +187,8 @@ function servers(webRoot: () => string) {
   const listen = (label: 'old' | 'new' | 'web') =>
     new Promise<number>((resolve, reject) => {
       const s = http.createServer((req, res) => {
+        // Synchronous fake Docker calls can outlive idle keep-alives.
+        res.setHeader('connection', 'close')
         hits[label] = (hits[label] ?? 0) + 1
         if (label === 'web') {
           res.end(fs.readFileSync(path.join(webRoot(), 'index.html')))
