@@ -1,8 +1,9 @@
-import { spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import zlib from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -197,8 +198,7 @@ describe('check-bundle-budget.mjs', () => {
   })
 })
 
-describe('pull request bundle budget CLI', () => {
-  const cli = fileURLToPath(new URL('../../../scripts/check-bundle-budget.mjs', import.meta.url))
+describe('pull request bundle budget', () => {
   const script = (value: string) => `export const x = '${value}'\n`
   const base = {
     'index.html': '<script type="module" src="/entry.js"></script>',
@@ -207,9 +207,15 @@ describe('pull request bundle budget CLI', () => {
   }
 
   function run(head: Record<string, string>, baseDist: string) {
-    return spawnSync(process.execPath, [cli, '--dist', fixture(head), '--base-dist', baseDist], {
-      encoding: 'utf8',
+    const stdout = sink()
+    const stderr = sink()
+    const status = runBundleBudget({
+      distDir: fixture(head),
+      baseDistDir: baseDist,
+      stdout,
+      stderr,
     })
+    return { status, stdout: stdout.text(), stderr: stderr.text() }
   }
 
   it.each([
@@ -241,4 +247,19 @@ describe('pull request bundle budget CLI', () => {
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('Invalid baseline: No entry chunk')
   })
+
+  it('passes --dist and --base-dist to the budget gate and exits 1 on growth', async () => {
+    const cli = fileURLToPath(new URL('../../../scripts/check-bundle-budget.mjs', import.meta.url))
+    const dist = fixture({ ...base, 'entry.js': script('abc') })
+    const baseDist = fixture(base)
+
+    await expect(
+      promisify(execFile)(process.execPath, [cli, '--dist', dist, '--base-dist', baseDist], {
+        timeout: 45_000,
+      })
+    ).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining('entry scripts (entry.js) grew from 40 to 43 bytes gzip'),
+    })
+  }, 50_000)
 })
