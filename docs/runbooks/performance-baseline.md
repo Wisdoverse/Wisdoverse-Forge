@@ -24,6 +24,29 @@ Use the job duration when evaluating the 420-second CI target. Record the runner
 | Assignment enqueue to publish                                                   | `82703868`, 100 deliveries acknowledged on both JetStream subjects       | 5.304 ms p50 and 131.407 ms p99 through commit visibility. See [the assignment cohort](#hosted-assignment-sample-december-2-2026). |
 | Ingest, JetStream consumer backlog, WebSocket shedding, database pool occupancy | December 1, before the F1 instrumentation phase                          | Unmeasured, blocked by F1. See [SLI coverage](observability-slo.md#not-implemented-indicators).                                    |
 
+## Rust CI timing trial (F2), December 25, 2026
+
+The first five distinct successful Rust Tests jobs on `main` pushes after
+#1440 had a median duration of **1,308 seconds** against a 420-second target.
+The trial compared the current CI sequence with building the clone image's
+OpenSSH stage during Clippy. Job durations exclude runner queue time.
+
+| Cold pair |                                                                              Current sequence (s) |                                                                        Prebuild during Clippy (s) |
+| --------- | ------------------------------------------------------------------------------------------------: | ------------------------------------------------------------------------------------------------: |
+| 1         | [1,664](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51834148746/job/160249603581) | [1,324](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51834148587/job/160249602383) |
+| 2         | [1,114](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51838966846/job/160265039461) | [1,339](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51838966694/job/160265037385) |
+| 3         | [1,083](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51843659972/job/160280026171) | [1,038](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51843660232/job/160280026830) |
+
+Each pair used matching runner images, toolchains and service images for
+PostgreSQL, Redis and NATS. Test names and outcomes matched in the workspace
+and the separate doctest and integration suites. Nextest executed 3,120 tests
+across 159 binaries, with 17 ignored.
+
+The repeats missed the Rust cache even with a cache seed uploaded on the same
+branch under the same key. The candidate ranged from 340 seconds faster to 225
+seconds slower across the three cold pairs. Keep the current workflow based on
+these results.
+
 ## Hosted shell and database sample, December 1, 2026
 
 [CI run 46704263624](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46704263624) exercised the production client, a debug Rust API, and disposable PostgreSQL 18. The measurement head was `0c7d232e`, based on `9b247816`. The runner used the fixed [browser profile](frontend-quality.md#run-the-measurement) with Chromium 156.0.8078.4 and a seeded account.
