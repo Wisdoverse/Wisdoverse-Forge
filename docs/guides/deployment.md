@@ -131,6 +131,9 @@ port:
    Docker network instead of the public address.
 4. Start the stack the way you normally do, for example `make prod-pull`.
 
+Container Agents try `NATS_CONTAINER_URL` first, then `NATS_AGENT_URL`, then
+`NATS_URL`. Empty and whitespace-only values fall through to the next setting.
+
 The bundled NATS server (`docker/nats.conf`) has no TLS, so this traffic is not
 encrypted. Host CLI enrollment rejects a `NATS_AGENT_URL` that does not start
 with `tls://` unless `ALLOW_PLAINTEXT_HOST_NATS=true`. For anything but an
