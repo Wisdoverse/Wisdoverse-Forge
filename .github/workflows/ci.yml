@@ -166,7 +166,6 @@ jobs:
     needs: [unit-test]
     runs-on: ubuntu-latest
     env:
-      # Disposable test credential for the job-local PostgreSQL service.
       FORGE_DEPLOY_IT_PGPASSWORD: forge-integration-test
     services:
       postgres:
@@ -186,7 +185,6 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - name: Run integration tests
         env:
-          # The test starts its own SQL helpers on the service network.
           FORGE_DEPLOY_IT_NETWORK: ${{ job.services.postgres.network }}
           FORGE_DEPLOY_IT_PGHOST: postgres
         run: npm run test:integration -- --reporter=default --reporter=junit --outputFile=junit-integration.xml

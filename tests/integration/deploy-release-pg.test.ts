@@ -8,8 +8,6 @@
  *   FORGE_DEPLOY_IT_NETWORK     Docker network the throwaway server is on
  *   FORGE_DEPLOY_IT_PGHOST      its container name or alias on that network
  *   FORGE_DEPLOY_IT_PGPASSWORD  its `postgres` superuser password
- *
- * See CONTRIBUTING.md for a local run with a disposable PostgreSQL server.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
