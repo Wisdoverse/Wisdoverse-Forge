@@ -346,6 +346,10 @@ impl OrchestrationRepositoryPolicy {
         ErrorKind::Conflict("task changed while retrying; refresh and try again".into()).into()
     }
 
+    pub(crate) fn assignment_conflict() -> AppError {
+        ErrorKind::Conflict("only queued or blocked tasks can be assigned; refresh and try again".into()).into()
+    }
+
     pub(crate) fn participant_not_found(agent_id: AgentId) -> AppError {
         ErrorKind::NotFound(format!("participant for agent {agent_id}")).into()
     }
@@ -957,16 +961,16 @@ impl TaskLifecyclePolicy {
 
     pub(crate) fn ensure_can_cancel(status: &str) -> AppResult<()> {
         let current = stored_task_status(status);
+        if current.is_some_and(|current| current.can_move_to(TaskStatus::Canceled)) {
+            return Ok(());
+        }
         if current == Some(TaskStatus::Working) {
             return Err(ErrorKind::Validation(
                 "cannot cancel active execution until the Agent cancellation protocol is available".into(),
             )
             .into());
         }
-        if matches!(current, Some(TaskStatus::Completed | TaskStatus::Failed)) {
-            return Err(ErrorKind::Validation(format!("cannot cancel {status} tasks")).into());
-        }
-        Ok(())
+        Err(ErrorKind::Validation(format!("cannot cancel {status} tasks")).into())
     }
 
     pub(crate) fn ensure_can_retry(
@@ -2165,6 +2169,18 @@ mod tests {
         assert!(TaskLifecyclePolicy::ensure_no_active_delivery("working", Some(Uuid::new_v4())).is_err());
         assert!(TaskLifecyclePolicy::ensure_no_active_delivery("working", None).is_ok());
         assert!(TaskLifecyclePolicy::ensure_no_active_delivery("blocked", Some(Uuid::new_v4())).is_ok());
+    }
+
+    #[test]
+    fn cancel_policy_follows_the_move_table() {
+        for status in TaskStatus::ALL {
+            assert_eq!(
+                TaskLifecyclePolicy::ensure_can_cancel(status.as_str()).is_ok(),
+                status.can_move_to(TaskStatus::Canceled),
+                "{status}"
+            );
+        }
+        assert!(TaskLifecyclePolicy::ensure_can_cancel("pending").is_err());
     }
 
     #[test]

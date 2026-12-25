@@ -13,6 +13,8 @@ pub(crate) use maintenance_request::{CreateMaintenanceRequestRow, MaintenanceReq
 #[cfg(test)]
 mod retire_stale_tests;
 pub mod run_context_injection;
+#[cfg(test)]
+mod status_write_tests;
 pub mod task_comment;
 pub mod task_context;
 pub mod task_review_check;
@@ -90,6 +92,7 @@ pub(crate) const ASSIGN_TASK_SQL: &str = r#"UPDATE orchestration_tasks
                    retryable = FALSE,
                    updated_at = NOW()
                WHERE id = $1 AND organization_id = $2
+                 AND status IN ('queued', 'blocked')
                RETURNING *"#;
 
 pub(crate) const MARK_BLOCKED_RETRYABLE_SQL: &str = r#"UPDATE orchestration_tasks
@@ -118,8 +121,7 @@ pub(crate) const CANCEL_TASK_SQL: &str = r#"UPDATE orchestration_tasks
                WHERE id = $1
                  AND organization_id = $2
                  AND row_version = $3
-                 AND status NOT IN ('completed', 'failed')
-                 AND (status <> 'working' OR last_assignment_id IS NULL)
+                 AND status IN ('backlog', 'queued', 'blocked', 'canceled')
                RETURNING *"#;
 
 pub(crate) const INVALIDATE_ACTIVE_WORK_FOR_QUARANTINE_SQL: &str = r#"
@@ -742,21 +744,7 @@ impl OrchestrationTaskRepository {
         })
     }
 
-    /// Assign an agent to a task and atomically promote it from queued → working.
-    pub async fn assign_agent(
-        &self,
-        scope: &TenantScope,
-        task_id: Uuid,
-        agent_id: AgentId,
-        delivery_id: Uuid,
-        lease_secs: i64,
-    ) -> AppResult<OrchestrationTask> {
-        let mut tx = self.pool.begin().await?;
-        let task = Self::assign_agent_in_tx(&mut tx, scope, task_id, agent_id, delivery_id, lease_secs).await?;
-        tx.commit().await?;
-        Ok(task)
-    }
-
+    /// Assign an agent and move a queued or blocked task to working.
     pub async fn assign_agent_in_tx(
         tx: &mut Transaction<'_, Postgres>,
         scope: &TenantScope,
@@ -765,15 +753,21 @@ impl OrchestrationTaskRepository {
         delivery_id: Uuid,
         lease_secs: i64,
     ) -> AppResult<OrchestrationTask> {
-        sqlx::query_as::<_, OrchestrationTask>(ASSIGN_TASK_SQL)
+        let assigned = sqlx::query_as::<_, OrchestrationTask>(ASSIGN_TASK_SQL)
             .bind(task_id)
             .bind(scope.org_id().as_uuid())
             .bind(agent_id.as_uuid())
             .bind(delivery_id)
             .bind(lease_secs.to_string())
             .fetch_optional(&mut **tx)
-            .await?
-            .ok_or_else(|| OrchestrationRepositoryPolicy::task_not_found(task_id))
+            .await?;
+        match assigned {
+            Some(task) => Ok(task),
+            None => {
+                Self::find_by_id_on(tx, scope, task_id).await?;
+                Err(OrchestrationRepositoryPolicy::assignment_conflict())
+            }
+        }
     }
 
     /// Set a task's result inside a caller-owned transaction.
@@ -1689,6 +1683,92 @@ mod participant_list_runtime_tests {
                 .expect("expired lease should release admission");
         assert_eq!(claimed.status, "busy");
         admitted_tx.rollback().await.expect("rollback admitted claim");
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn concurrent_assignments_commit_only_one_claim_run_and_delivery(pool: PgPool) {
+        let fixture = seed_dispatch_fixture(&pool).await;
+        let task_id = seed_task(&pool, &fixture, Some(fixture.group_a), "Concurrent assignment").await;
+        let first = seed_participant(&pool, &fixture, fixture.workspace_a, Some(fixture.project_a), &["codex"]).await;
+        let second = seed_participant(&pool, &fixture, fixture.workspace_a, Some(fixture.project_a), &["codex"]).await;
+        let mut holder = pool.begin().await.expect("begin task lock");
+        let holder_pid: i32 =
+            sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *holder).await.expect("task locker pid");
+        sqlx::query("SELECT id FROM orchestration_tasks WHERE id = $1 FOR UPDATE")
+            .bind(task_id)
+            .fetch_one(&mut *holder)
+            .await
+            .expect("hold task lock");
+
+        let assign = |agent_id| {
+            let service = crate::services::orchestration::OrchestrationService::new(
+                OrchestrationTaskRepository::new(pool.clone()),
+                ParticipantRepository::new(pool.clone()),
+            )
+            .with_context_injection_enabled(false);
+            let scope = tenant_scope_for_ids(fixture.org_id, fixture.user_id);
+            tokio::spawn(async move {
+                service.update_task(&scope, task_id, None, None, None, Some(Some(AgentId::from(agent_id)))).await
+            })
+        };
+        let first_assign = assign(first);
+        let second_assign = assign(second);
+        let waiting = "SELECT count(*) = 2 AND COALESCE(bool_or($1 = ANY(pg_blocking_pids(pid))), false)
+                         FROM pg_stat_activity WHERE datname = current_database()
+                          AND query LIKE 'WITH locked_participant AS MATERIALIZED (%'
+                          AND cardinality(pg_blocking_pids(pid)) > 0";
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while !sqlx::query_scalar::<_, bool>(waiting).bind(holder_pid).fetch_one(&pool).await.expect("lock probe") {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("both assignments must wait for the same task lock");
+        holder.commit().await.expect("release task lock");
+        let first_outcome = first_assign.await.expect("join first assignment");
+        let second_outcome = second_assign.await.expect("join second assignment");
+        let (winner, loser, assigned, rejected) = match (first_outcome, second_outcome) {
+            (Ok(assigned), Err(rejected)) => (first, second, assigned, rejected),
+            (Err(rejected), Ok(assigned)) => (second, first, assigned, rejected),
+            outcomes => panic!("expected one successful assignment, got {outcomes:?}"),
+        };
+        assert!(matches!(rejected.kind, agentforge_core::ErrorKind::NotFound(_)));
+        let delivery = assigned.last_assignment_id.expect("winning delivery id");
+        let task: (String, Uuid, Uuid) = sqlx::query_as(
+            "SELECT status, assigned_agent_id, last_assignment_id FROM orchestration_tasks WHERE id = $1",
+        )
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("read committed assignment");
+        assert_eq!(task, ("working".into(), winner, delivery));
+
+        let runs: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT agent_id, idempotency_key FROM task_runs WHERE organization_id = $1 AND orchestration_task_id = $2",
+        )
+        .bind(fixture.org_id)
+        .bind(task_id)
+        .fetch_all(&pool)
+        .await
+        .expect("read committed task runs");
+        assert_eq!(runs, vec![(winner, delivery.to_string())]);
+        let outbox: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM orchestration_outbox WHERE organization_id = $1 AND aggregate_id = $2 AND event_type = 'assignment'",
+        )
+        .bind(fixture.org_id)
+        .bind(task_id)
+        .fetch_all(&pool)
+        .await
+        .expect("read committed deliveries");
+        assert_eq!(outbox, vec![delivery]);
+        for (agent, expected) in [(winner, "busy"), (loser, "available")] {
+            let status: String = sqlx::query_scalar("SELECT status FROM participants WHERE agent_id = $1")
+                .bind(agent)
+                .fetch_one(&pool)
+                .await
+                .expect("read participant reservation");
+            assert_eq!(status, expected);
+        }
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
