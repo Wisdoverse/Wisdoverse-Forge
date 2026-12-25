@@ -7,14 +7,14 @@ Accepted.
 ## Context
 
 The D8 review considered the Rust orchestrator, the VS Code extension, and the
-Workshop 3D task view for retirement. Repository code and documentation show
-active contracts, but do not establish deployment use or zero users.
+Workshop 3D task view for retirement. The sources below document their current
+contracts. Operator records are needed to measure deployment use.
 
 ## Decision
 
 ### Retain the Rust orchestrator
 
-Keep the orchestrator and its workflow API. It owns the Temporal runtime and
+Keep the Rust orchestrator on port `4010` and its workflow API. It owns the Temporal runtime and
 serves workflow operations, while the architecture also assigns it task,
 review, team, metrics, and knowledge routes. Retire it only after supported
 callers migrate and runtime evidence shows the replacement handles workflow
@@ -24,22 +24,19 @@ and [workflow routes](../../rust/crates/orchestrator/src/workflow/handler.rs#L21
 
 ### Keep the VS Code extension as a source preview
 
-Keep the extension in source as an optional preview, without claiming a
-supported packaged client. Its default server is `http://localhost:4003`, but
-its task calls use `/api/v1/tasks`; the Rust API registers the corresponding
-task contract at `/api/v1/orchestration/tasks`. Its WebSocket request is
-`/ws/orchestrator`, while the Rust API exposes `/ws` and the orchestrator
-exposes `/ws/events`. [Extension defaults](../../vscode-extension/src/config.ts#L12-L16),
+The extension is an optional source-built preview. By default it connects to
+`http://localhost:4003` and calls `/api/v1/tasks`. The Rust API serves tasks at
+`/api/v1/orchestration/tasks`. The extension opens `/ws/orchestrator`. The Rust
+API serves WebSocket clients at `/ws` and the orchestrator at `/ws/events`. [Extension defaults](../../vscode-extension/src/config.ts#L12-L16),
 [extension requests](../../vscode-extension/src/api/client.ts#L96-L142), [Rust API
 task routes](../../rust/crates/api/src/routes/orchestration.rs#L640-L650), [API
 router](../../rust/crates/api/src/router.rs#L122-L131), [extension WebSocket
 path](../../vscode-extension/src/extension.ts#L367-L379), and [orchestrator
 WebSocket route](../../rust/crates/orchestrator/src/realtime.rs#L455-L458).
 
-The repository has local compile and packaging scripts, but no Dependabot
-entry for the extension or extension release workflow. Missing repository callers do
-not prove that the extension has no deployed users. Reconsider retirement only
-after an owner-backed deployment and user inventory. [Package scripts](../../vscode-extension/package.json#L153-L158),
+The package provides local compile and packaging scripts. The repository has no
+extension release workflow or dedicated Dependabot entry. Reconsider retirement
+after the owner inventories deployments and users. [Package scripts](../../vscode-extension/package.json#L153-L158),
 [Dependabot entries](../../.github/dependabot.yml#L16-L28), and [workflow directory](../../.github/workflows/).
 
 ### Retain the Workshop 3D task view
@@ -55,11 +52,9 @@ dependency](../../package.json#L96-L97).
 
 ## Consequences
 
-The orchestrator and Workshop 3D view remain part of the repository's current
-runtime and browser contracts. The extension remains available as source with
-documented compatibility limits. Repository evidence does not establish
-deployment use or user counts; retirement therefore requires owner and runtime
-evidence as stated above.
+The orchestrator and Workshop Map remain supported runtime paths. The extension
+needs compatible task and WebSocket routes before it can offer a supported
+packaged release.
 
 ## References
 
