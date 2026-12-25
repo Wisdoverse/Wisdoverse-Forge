@@ -268,7 +268,7 @@ async fn maintenance_intake_and_trace_preserve_tenant_authority_and_atomic_linea
     // An older task has no source. Use it to prove the tenant FK itself, rather
     // than accidentally failing on a task/source uniqueness constraint first.
     let legacy = Uuid::new_v4();
-    sqlx::query("INSERT INTO orchestration_tasks (id,organization_id,title,created_by,self_fix) VALUES ($1,$2,'Older maintenance',$3,true)").bind(legacy).bind(org).bind(user).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO orchestration_tasks (id,organization_id,title,created_by,self_fix,status) VALUES ($1,$2,'Older maintenance',$3,true,'backlog')").bind(legacy).bind(org).bind(user).execute(&pool).await.unwrap();
     let legacy_trace =
         call(&app, Some(&jwt), "GET", &format!("/api/v1/self-fix/tasks/{legacy}/trace"), Value::Null).await;
     assert_eq!(legacy_trace.0, StatusCode::OK);

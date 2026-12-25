@@ -15,33 +15,41 @@ or an audit error.
 Install `cargo-audit` and Python 3, then run `make -C rust audit` to run the same
 Rust gate as CI.
 
-### Temporary exception for the NATS dependency chain
+### Rust audit status on 2026-12-25
 
-The Platform CLI's TUF signing dependency resolves to `curve25519-dalek`
-5.1.0 through `ed25519-dalek` 3.0.0. The remaining 4.1.3 copy is used by
-`nkeys`, through `ed25519-dalek` 2.2.0 and `crypto_box` 0.9.1.
+At advisory database revision `bc59f0e1a`, the lockfile has zero reported
+vulnerabilities. `lettre` 0.11.26 clears `RUSTSEC-2026-0665` through
+`RUSTSEC-2026-0669`. The NATS and Platform CLI signing dependencies now
+resolve to `curve25519-dalek` 5.1.0, so the expired `RUSTSEC-2026-0620`
+exception has been removed. The audit still reports unmaintained `chrono`
+and `humantime` and yanked `pin-project-lite` and `sha2`.
 
-Until **2026-12-16 00:00 UTC**, the audit may accept the crates.io 4.1.3 copy
-for [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
-when it is the only vulnerability and Cargo reports a stable Linux x86_64 GNU
-build with the qualified SIMD configuration and no nightly flag. The affected
-AVX-512 backend in 4.1.3 requires nightly. The gate checks the effective
-configuration of the locked crate on each qualifying audit run. This evidence
-applies to the audited build environment. Use the same direct `rustc`
-configuration for the audit and the build it qualifies. If the build uses a
-compiler wrapper such as sccache, clearing the wrapper for the audit alone
-does not qualify that build.
+### Temporary NATS dependency pin
 
-The first scan remains unfiltered. A second scan on the same lockfile and
-advisory database enforces the scanner's ordinary warning policy. The existing
-`chrono` and `humantime` unmaintained warnings and the `sha2` yanked warning
-remain visible. If the scanner denies them, the gate fails. New warnings also
-block use of the exception.
+Forge uses the crates.io releases of `async-nats` 0.53.0 and `nkeys` 0.6.0.
+The `async-nats` client keeps every default feature except the unused helpers
+for NKey seeds, JWTs, and credentials files. Forge uses the direct `nkeys`
+dependency with `xkeys` for signed, encrypted auth callout messages.
 
-Track removal in [#1334](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1334)
-and follow the [upstream crypto_box upgrade](https://github.com/RustCrypto/nacl-compat/pull/193).
-The exception expires automatically. Update the NATS dependency chain and
-remove this exception when the locked 4.1.3 copy is gone.
+Cargo obtains `crypto_box` 0.9.1 and its path dependency `crypto_secretbox`
+0.1.1 at `b0791e0aff44c6ec175ca922e7fcbb92b2ded70a` from the official
+RustCrypto repository. This revision comes from the unmerged
+[upstream pull request](https://github.com/RustCrypto/nacl-compat/pull/193).
+Its parent is the `crypto_box-v0.9.1` tag
+(`85607c6566b8673fcc1427fda8293851e4c7b269`). The revision changes the
+`crypto_box` dependency manifest and upstream lockfile. The `crypto_box`
+source tree matches the crates.io release byte for byte. The
+`crypto_secretbox` source tree drops one documentation example.
+
+Remove the patch when the published NATS dependency chain can resolve
+`crypto_box` against `curve25519-dalek` 5 or later. Refresh the lockfile,
+then verify that `make -C rust audit` passes with the unfiltered report.
+Use `cargo tree --locked -i curve25519-dalek` in `rust/` to confirm that
+the lockfile resolves a single copy. Run the
+[NATS auth callout integration tests](../runbooks/nats-auth.md#auth-callout-integration-tests)
+against a disposable broker. The broker must authenticate a known Agent
+through an encrypted callout and deliver its heartbeat. Track removal in
+[#1334](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1334).
 
 Renovate auto-creates MRs for updates (see Issue #1 Dependency Dashboard).
 
@@ -60,6 +68,16 @@ Renovate auto-creates MRs for updates (see Issue #1 Dependency Dashboard).
 - `cargo update -p <crate>` for Rust deps (verify with `cd rust && cargo audit`)
 - Always run full test suite (`npm run test:unit` and `cd rust && cargo test --workspace`) after dependency updates
 - Renovate MRs: review changelog, merge if CI passes, close if superseded by manual fix
+
+On 2026-12-25, `parse5` 8.1.1 cleared `GHSA-wp8c-jm64-5g84` in the jsdom test dependency chain.
+
+The same day's lockfile refresh moved `typescript-eslint` to 8.73.0 and its
+parser dependency `minimatch` to 11.0.10. This resolves
+[GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249) and
+[GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4)
+for [#1334](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1334).
+`npm audit --audit-level=high` passed with one existing moderate finding,
+[GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6) in `semver`.
 
 ## Operator-installed artifacts
 

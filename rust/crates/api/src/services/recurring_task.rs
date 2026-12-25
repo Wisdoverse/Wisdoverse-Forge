@@ -135,7 +135,7 @@ impl RecurringTaskService {
                         params: None,
                         assigned_agent_id: None,
                         parent_task_id: None,
-                        initial_status: initial.initial_status,
+                        initial_status: initial.initial_status.as_str(),
                         initial_blocked_reason: initial.initial_blocked_reason,
                         initial_blocked_metadata: initial.initial_blocked_metadata,
                         requires_approval: row.requires_approval,

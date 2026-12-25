@@ -1,5 +1,6 @@
 //! Runtime tests for team invites: creation, token lookup, membership grant,
 //! acceptance, and the email-match rule.
+#![cfg(test)]
 
 use crate::services::resource_member::{InviteOutcome, ResourceMemberService};
 use crate::test_support::tenant_scope_for_ids;

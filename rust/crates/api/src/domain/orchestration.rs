@@ -9,7 +9,10 @@ use std::collections::HashMap;
 use agentforge_core::context_envelope::ContextEnvelope;
 use agentforge_core::orchestration_protocol::{TaskAssignment, container_generation_fingerprint};
 use agentforge_core::ws_protocol::{OrchestrationTaskUpdatePayload, ServerMessage};
-use agentforge_core::{AgentId, AppError, AppResult, ErrorKind, OrgId, RuntimeKind, TenantScope, WorkspaceId};
+use agentforge_core::{
+    AgentId, AppError, AppResult, ErrorKind, OrgId, ParticipantStatus, RuntimeKind, TaskStatus, TenantScope,
+    WorkspaceId,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,10 +28,20 @@ use crate::domain::context_resolver::ResolvedContext;
 pub(crate) use agentforge_core::orchestration_view::{BlockedTaskPolicy, TaskInstruction};
 pub use agentforge_core::ws_protocol::{TaskContextCounts, TaskSummary, TaskWaitEstimate};
 
-const VALID_TASK_STATUSES: &[&str] = &["backlog", "queued", "working", "blocked", "completed", "failed", "canceled"];
-const KANBAN_DROP_STATUSES: &[&str] = &["backlog", "queued", "working", "blocked", "completed"];
 const VALID_PRIORITIES: &[&str] = &["low", "normal", "high", "urgent"];
-const VALID_PARTICIPANT_STATUSES: &[&str] = &["available", "busy", "offline"];
+
+/// Reads a stored `orchestration_tasks.status`. Rows keep the text, so a value outside
+/// the vocabulary (the legacy column default `pending`) can exist; it reads as `None`.
+/// `None` equals no variant, so every rule treats such a row exactly as the former
+/// string comparison did. This never fails and never panics.
+pub(crate) fn stored_task_status(raw: &str) -> Option<TaskStatus> {
+    raw.parse().ok()
+}
+
+/// Reads a stored `participants.status` with the same rule as [`stored_task_status`].
+pub(crate) fn stored_participant_status(raw: &str) -> Option<ParticipantStatus> {
+    raw.parse().ok()
+}
 
 /// Batch retirement parameters: stale (never-started, untouched) tasks in a
 /// group older than `older_than_days` can be retired to `canceled` in one go.
@@ -171,9 +184,11 @@ impl TaskDependencyPolicy {
     /// A prerequisite is resolved only by `completed` (failed/canceled does not
     /// release dependents — a person must re-plan).
     pub(crate) fn unresolved(dependencies: &[Uuid], task_statuses: &[(Uuid, String)]) -> bool {
-        dependencies
-            .iter()
-            .any(|id| !task_statuses.iter().any(|(candidate, status)| candidate == id && status == "completed"))
+        dependencies.iter().any(|id| {
+            !task_statuses
+                .iter()
+                .any(|(candidate, status)| candidate == id && stored_task_status(status) == Some(TaskStatus::Completed))
+        })
     }
 }
 
@@ -198,7 +213,7 @@ pub(crate) struct TaskCreationPolicy;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TaskCreationInitialState {
-    pub(crate) initial_status: &'static str,
+    pub(crate) initial_status: TaskStatus,
     pub(crate) initial_blocked_reason: Option<&'static str>,
     pub(crate) initial_blocked_metadata: Option<serde_json::Value>,
 }
@@ -271,7 +286,7 @@ impl TaskCreationPolicy {
             initial_blocked_reason = Some("waiting_dependency");
             initial_blocked_metadata = Some(json!({ "dependency_ids": prerequisites }));
         }
-        let initial_status = if initial_blocked_reason.is_some() { "blocked" } else { "backlog" };
+        let initial_status = if initial_blocked_reason.is_some() { TaskStatus::Blocked } else { TaskStatus::Backlog };
 
         TaskCreationInitialState { initial_status, initial_blocked_reason, initial_blocked_metadata }
     }
@@ -880,26 +895,21 @@ impl TaskStatusPolicy {
         if !Self::is_valid(status) {
             return Err(ErrorKind::Validation(format!(
                 "invalid task status: {status}. Valid: {}",
-                VALID_TASK_STATUSES.join(", ")
+                TaskStatus::ALL.map(TaskStatus::as_str).join(", ")
             ))
             .into());
         }
         Ok(())
     }
 
-    pub(crate) fn validate_patch_state(state: &str) -> AppResult<()> {
-        if !Self::is_patch_state(state) {
-            return Err(ErrorKind::Validation(format!("invalid state: {state}")).into());
-        }
-        Ok(())
+    /// Every status is a PATCH target at this step; `ensure_current_allows_transition`
+    /// then rejects `blocked` and the moves the current status forbids.
+    pub(crate) fn validate_patch_state(state: &str) -> AppResult<TaskStatus> {
+        state.parse().map_err(|_| ErrorKind::Validation(format!("invalid state: {state}")).into())
     }
 
     pub(crate) fn is_valid(status: &str) -> bool {
-        VALID_TASK_STATUSES.contains(&status)
-    }
-
-    pub(crate) fn is_patch_state(state: &str) -> bool {
-        KANBAN_DROP_STATUSES.contains(&state) || matches!(state, "canceled" | "failed")
+        status.parse::<TaskStatus>().is_ok()
     }
 
     // The auto-pickup dispatchable-status set (`queued` | `blocked`, `backlog`
@@ -908,7 +918,7 @@ impl TaskStatusPolicy {
     // and this domain share one owner.
 
     pub(crate) fn can_complete_or_fail(status: &str) -> bool {
-        status == "working"
+        stored_task_status(status) == Some(TaskStatus::Working)
     }
 }
 
@@ -920,7 +930,7 @@ impl TaskLifecyclePolicy {
     /// to the outbox. Only the matching Agent result or lease recovery may end
     /// that execution until a real Agent cancellation protocol exists.
     pub(crate) fn ensure_no_active_delivery(status: &str, last_assignment_id: Option<Uuid>) -> AppResult<()> {
-        if status == "working" && last_assignment_id.is_some() {
+        if stored_task_status(status) == Some(TaskStatus::Working) && last_assignment_id.is_some() {
             return Err(ErrorKind::Validation(
                 "active Agent execution must finish through its result or lease recovery".into(),
             )
@@ -935,7 +945,7 @@ impl TaskLifecyclePolicy {
     /// accepting the suspect result. Without this carve-out the "mark it done" the
     /// FE copy advertises is a dead click — the held card stays `blocked`.
     pub(crate) fn ensure_can_complete(status: &str, blocked_reason: Option<&str>) -> AppResult<()> {
-        if status == "blocked" && blocked_reason == Some("waiting_verification") {
+        if stored_task_status(status) == Some(TaskStatus::Blocked) && blocked_reason == Some("waiting_verification") {
             return Ok(());
         }
         Self::ensure_working_action(status, "complete")
@@ -946,13 +956,14 @@ impl TaskLifecyclePolicy {
     }
 
     pub(crate) fn ensure_can_cancel(status: &str) -> AppResult<()> {
-        if status == "working" {
+        let current = stored_task_status(status);
+        if current == Some(TaskStatus::Working) {
             return Err(ErrorKind::Validation(
                 "cannot cancel active execution until the Agent cancellation protocol is available".into(),
             )
             .into());
         }
-        if matches!(status, "completed" | "failed") {
+        if matches!(current, Some(TaskStatus::Completed | TaskStatus::Failed)) {
             return Err(ErrorKind::Validation(format!("cannot cancel {status} tasks")).into());
         }
         Ok(())
@@ -964,11 +975,12 @@ impl TaskLifecyclePolicy {
         requires_approval: bool,
         retryable: bool,
     ) -> AppResult<()> {
-        if status == "blocked" && blocked_reason == Some("waiting_approval") && requires_approval {
+        let current = stored_task_status(status);
+        if current == Some(TaskStatus::Blocked) && blocked_reason == Some("waiting_approval") && requires_approval {
             return Err(ErrorKind::Validation("approve or cancel approval-blocked tasks before retry".into()).into());
         }
-        if matches!(status, "failed" | "canceled")
-            || (status == "blocked" && (retryable || blocked_reason == Some("waiting_verification")))
+        if matches!(current, Some(TaskStatus::Failed | TaskStatus::Canceled))
+            || (current == Some(TaskStatus::Blocked) && (retryable || blocked_reason == Some("waiting_verification")))
         {
             return Ok(());
         }
@@ -983,7 +995,7 @@ impl TaskLifecyclePolicy {
         blocked_reason: Option<&str>,
         requires_approval: bool,
     ) -> AppResult<()> {
-        if status != "blocked" || blocked_reason != Some("waiting_approval") {
+        if stored_task_status(status) != Some(TaskStatus::Blocked) || blocked_reason != Some("waiting_approval") {
             return Err(ErrorKind::Validation("task is not waiting for approval".into()).into());
         }
         if !requires_approval {
@@ -1020,7 +1032,7 @@ impl ParticipantStatusPolicy {
         if !Self::is_valid(status) {
             return Err(ErrorKind::Validation(format!(
                 "invalid participant status: {status}. Valid: {}",
-                VALID_PARTICIPANT_STATUSES.join(", ")
+                ParticipantStatus::ALL.map(ParticipantStatus::as_str).join(", ")
             ))
             .into());
         }
@@ -1028,11 +1040,11 @@ impl ParticipantStatusPolicy {
     }
 
     pub(crate) fn is_valid(status: &str) -> bool {
-        VALID_PARTICIPANT_STATUSES.contains(&status)
+        status.parse::<ParticipantStatus>().is_ok()
     }
 
     pub(crate) fn should_sweep_after_heartbeat(status: &str) -> bool {
-        status == "available"
+        stored_participant_status(status) == Some(ParticipantStatus::Available)
     }
 }
 
@@ -1047,7 +1059,11 @@ pub(crate) struct DispatchSweepPolicy;
 
 impl DispatchSweepPolicy {
     pub(crate) fn after_dispatch_attempt(status: &str) -> DispatchSweepDecision {
-        if status == "working" { DispatchSweepDecision::ClaimedTask } else { DispatchSweepDecision::Stop }
+        if stored_task_status(status) == Some(TaskStatus::Working) {
+            DispatchSweepDecision::ClaimedTask
+        } else {
+            DispatchSweepDecision::Stop
+        }
     }
 }
 
@@ -1076,7 +1092,7 @@ impl ParticipantAvailabilityPolicy {
         participant_status: &str,
         action: ParticipantAvailabilityAction,
     ) -> AppResult<()> {
-        if participant_status == "available" {
+        if stored_participant_status(participant_status) == Some(ParticipantStatus::Available) {
             return Ok(());
         }
         Err(ErrorKind::Validation(format!(
@@ -1106,11 +1122,12 @@ impl TaskPatchPolicy {
         assigned_to.is_some()
     }
 
-    pub(crate) fn is_business_transition(state: Option<&str>, assigned_to: &Option<Option<AgentId>>) -> bool {
-        matches!(state, Some("working" | "completed" | "failed" | "canceled")) || matches!(assigned_to, Some(Some(_)))
+    pub(crate) fn is_business_transition(state: Option<TaskStatus>, assigned_to: &Option<Option<AgentId>>) -> bool {
+        matches!(state, Some(TaskStatus::Working | TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Canceled))
+            || matches!(assigned_to, Some(Some(_)))
     }
 
-    pub(crate) fn requires_current_task(state: Option<&str>, assigned_to: &Option<Option<AgentId>>) -> bool {
+    pub(crate) fn requires_current_task(state: Option<TaskStatus>, assigned_to: &Option<Option<AgentId>>) -> bool {
         state.is_some() || Self::touches_assignment(assigned_to)
     }
 
@@ -1125,37 +1142,38 @@ impl TaskPatchPolicy {
 
     /// Direct operator-resolution targets allowed out of a verification hold.
     /// Re-running uses Retry so assignment/run state is reset atomically.
-    const VERIFICATION_HOLD_RESOLUTIONS: &'static [&'static str] = &["completed", "working"];
+    const VERIFICATION_HOLD_RESOLUTIONS: &'static [TaskStatus] = &[TaskStatus::Completed, TaskStatus::Working];
 
     pub(crate) fn ensure_current_allows_transition(
         current_status: &str,
         current_blocked_reason: Option<&str>,
-        transition_state: Option<&str>,
+        transition_state: Option<TaskStatus>,
     ) -> AppResult<()> {
-        if matches!(current_status, "completed" | "failed" | "canceled")
-            && transition_state.is_some_and(|next| next != current_status)
-        {
+        let current = stored_task_status(current_status);
+        if current.is_some_and(TaskStatus::is_closed) && transition_state.is_some_and(|next| Some(next) != current) {
             return Err(ErrorKind::Validation(format!(
                 "{current_status} tasks are terminal and cannot change lanes; use Retry task for failed or canceled work"
             ))
             .into());
         }
-        if transition_state == Some("blocked") {
+        if transition_state == Some(TaskStatus::Blocked) {
             return Err(ErrorKind::Validation("blocked state requires a reason-specific workflow".into()).into());
         }
-        if current_status == "working"
-            && transition_state.is_some_and(|next| !matches!(next, "working" | "completed" | "failed" | "canceled"))
+        if current == Some(TaskStatus::Working)
+            && transition_state.is_some_and(|next| {
+                !matches!(next, TaskStatus::Working | TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Canceled)
+            })
         {
             return Err(ErrorKind::Validation(
                 "working tasks can only complete, fail, or cancel through lifecycle actions".into(),
             )
             .into());
         }
-        if current_status != "blocked" || BlockedTaskPolicy::reason_allows_dispatch(current_blocked_reason) {
+        if current != Some(TaskStatus::Blocked) || BlockedTaskPolicy::reason_allows_dispatch(current_blocked_reason) {
             return Ok(());
         }
         // Cancel is the universal escape hatch for any held task.
-        if matches!(transition_state, Some("canceled")) {
+        if transition_state == Some(TaskStatus::Canceled) {
             return Ok(());
         }
         // #793/#875: a `waiting_verification` hold is human-gated, not a dispatch
@@ -1176,7 +1194,7 @@ impl TaskPatchPolicy {
     }
 
     pub(crate) fn plan(
-        state: Option<&str>,
+        state: Option<TaskStatus>,
         priority: Option<&str>,
         progress: Option<i16>,
         assigned_to: &Option<Option<AgentId>>,
@@ -1187,7 +1205,7 @@ impl TaskPatchPolicy {
             )
             .into());
         }
-        if Self::touches_assignment(assigned_to) && !matches!(state, None | Some("working")) {
+        if Self::touches_assignment(assigned_to) && !matches!(state, None | Some(TaskStatus::Working)) {
             return Err(ErrorKind::Validation(
                 "assignedTo changes must use dispatch semantics; combine only with state=working or omit state".into(),
             )
@@ -1195,23 +1213,23 @@ impl TaskPatchPolicy {
         }
 
         match (state, *assigned_to) {
-            (Some("working"), Some(Some(agent_id))) | (None, Some(Some(agent_id))) => {
+            (Some(TaskStatus::Working), Some(Some(agent_id))) | (None, Some(Some(agent_id))) => {
                 Ok(TaskPatchAction::AssignToParticipant(agent_id))
             }
-            (Some("working"), Some(None)) => {
+            (Some(TaskStatus::Working), Some(None)) => {
                 Err(ErrorKind::Validation("cannot unassign while dispatching to working".into()).into())
             }
-            (Some("working"), None) => Ok(TaskPatchAction::Dispatch),
-            (Some("completed"), None) => Ok(TaskPatchAction::Complete),
-            (Some("failed"), None) => Ok(TaskPatchAction::Fail),
-            (Some("canceled"), None) => Ok(TaskPatchAction::Cancel),
+            (Some(TaskStatus::Working), None) => Ok(TaskPatchAction::Dispatch),
+            (Some(TaskStatus::Completed), None) => Ok(TaskPatchAction::Complete),
+            (Some(TaskStatus::Failed), None) => Ok(TaskPatchAction::Fail),
+            (Some(TaskStatus::Canceled), None) => Ok(TaskPatchAction::Cancel),
             (None, Some(None)) => Ok(TaskPatchAction::Unassign),
             _ => Ok(TaskPatchAction::Patch),
         }
     }
 
     pub(crate) fn ensure_can_unassign(current_status: &str) -> AppResult<()> {
-        if current_status == "working" {
+        if stored_task_status(current_status) == Some(TaskStatus::Working) {
             return Err(ErrorKind::Validation(
                 "cannot unassign a working task; cancel, complete, or fail it first".into(),
             )
@@ -1232,10 +1250,10 @@ impl TaskPatchPolicy {
     }
 
     pub(crate) fn should_auto_dispatch_after_patch(
-        next_state: Option<&str>,
+        next_state: Option<TaskStatus>,
         assigned_agent_id: Option<AgentId>,
     ) -> bool {
-        matches!(next_state, Some("queued") | Some("backlog")) && assigned_agent_id.is_none()
+        matches!(next_state, Some(TaskStatus::Queued | TaskStatus::Backlog)) && assigned_agent_id.is_none()
     }
 }
 
@@ -1608,7 +1626,7 @@ mod tests {
     fn task_creation_initial_state_keeps_ready_unassigned_tasks_in_backlog() {
         let state = TaskCreationPolicy::initial_unassigned_state(&[], false, None, &[]);
 
-        assert_eq!(state.initial_status, "backlog");
+        assert_eq!(state.initial_status, TaskStatus::Backlog);
         assert_eq!(state.initial_blocked_reason, None);
         assert_eq!(state.initial_blocked_metadata, None);
     }
@@ -1619,7 +1637,7 @@ mod tests {
         let state =
             TaskCreationPolicy::initial_unassigned_state(&missing_inputs, true, Some("working"), &[Uuid::nil()]);
 
-        assert_eq!(state.initial_status, "blocked");
+        assert_eq!(state.initial_status, TaskStatus::Blocked);
         assert_eq!(state.initial_blocked_reason, Some("waiting_input"));
         assert_eq!(state.initial_blocked_metadata, Some(json!({ "missing": ["api_key", "region"] })));
     }
@@ -1628,7 +1646,7 @@ mod tests {
     fn task_creation_initial_state_blocks_approval_before_dependency() {
         let state = TaskCreationPolicy::initial_unassigned_state(&[], true, Some("working"), &[Uuid::nil()]);
 
-        assert_eq!(state.initial_status, "blocked");
+        assert_eq!(state.initial_status, TaskStatus::Blocked);
         assert_eq!(state.initial_blocked_reason, Some("waiting_approval"));
         assert_eq!(state.initial_blocked_metadata, Some(json!({ "approver": "管理员" })));
     }
@@ -1637,7 +1655,7 @@ mod tests {
     fn task_creation_initial_state_blocks_unfinished_parent() {
         let state = TaskCreationPolicy::initial_unassigned_state(&[], false, Some("working"), &[]);
 
-        assert_eq!(state.initial_status, "blocked");
+        assert_eq!(state.initial_status, TaskStatus::Blocked);
         assert_eq!(state.initial_blocked_reason, Some("waiting_dependency"));
         assert_eq!(state.initial_blocked_metadata, Some(json!({ "pending": 1 })));
     }
@@ -2137,9 +2155,13 @@ mod tests {
         assert!(TaskLifecyclePolicy::ensure_can_cancel("canceled").is_ok());
         assert!(TaskLifecyclePolicy::ensure_can_cancel("completed").is_err());
         assert!(TaskLifecyclePolicy::ensure_can_cancel("failed").is_err());
-        assert!(TaskPatchPolicy::ensure_current_allows_transition("completed", None, Some("queued")).is_err());
-        assert!(TaskPatchPolicy::ensure_current_allows_transition("failed", None, Some("backlog")).is_err());
-        assert!(TaskPatchPolicy::ensure_current_allows_transition("canceled", None, Some("canceled")).is_ok());
+        assert!(
+            TaskPatchPolicy::ensure_current_allows_transition("completed", None, Some(TaskStatus::Queued)).is_err()
+        );
+        assert!(TaskPatchPolicy::ensure_current_allows_transition("failed", None, Some(TaskStatus::Backlog)).is_err());
+        assert!(
+            TaskPatchPolicy::ensure_current_allows_transition("canceled", None, Some(TaskStatus::Canceled)).is_ok()
+        );
         assert!(TaskLifecyclePolicy::ensure_no_active_delivery("working", Some(Uuid::new_v4())).is_err());
         assert!(TaskLifecyclePolicy::ensure_no_active_delivery("working", None).is_ok());
         assert!(TaskLifecyclePolicy::ensure_no_active_delivery("blocked", Some(Uuid::new_v4())).is_ok());
@@ -2173,33 +2195,43 @@ mod tests {
     fn task_patch_policy_plans_transition_actions() {
         let agent_id = AgentId::new();
         assert_eq!(
-            TaskPatchPolicy::plan(Some("working"), None, None, &Some(Some(agent_id))).unwrap(),
+            TaskPatchPolicy::plan(Some(TaskStatus::Working), None, None, &Some(Some(agent_id))).unwrap(),
             TaskPatchAction::AssignToParticipant(agent_id)
         );
-        assert_eq!(TaskPatchPolicy::plan(Some("working"), None, None, &None).unwrap(), TaskPatchAction::Dispatch);
-        assert_eq!(TaskPatchPolicy::plan(Some("completed"), None, None, &None).unwrap(), TaskPatchAction::Complete);
-        assert_eq!(TaskPatchPolicy::plan(Some("failed"), None, None, &None).unwrap(), TaskPatchAction::Fail);
-        assert_eq!(TaskPatchPolicy::plan(Some("canceled"), None, None, &None).unwrap(), TaskPatchAction::Cancel);
+        assert_eq!(
+            TaskPatchPolicy::plan(Some(TaskStatus::Working), None, None, &None).unwrap(),
+            TaskPatchAction::Dispatch
+        );
+        assert_eq!(
+            TaskPatchPolicy::plan(Some(TaskStatus::Completed), None, None, &None).unwrap(),
+            TaskPatchAction::Complete
+        );
+        assert_eq!(TaskPatchPolicy::plan(Some(TaskStatus::Failed), None, None, &None).unwrap(), TaskPatchAction::Fail);
+        assert_eq!(
+            TaskPatchPolicy::plan(Some(TaskStatus::Canceled), None, None, &None).unwrap(),
+            TaskPatchAction::Cancel
+        );
         assert_eq!(TaskPatchPolicy::plan(None, None, None, &Some(None)).unwrap(), TaskPatchAction::Unassign);
         assert_eq!(
-            TaskPatchPolicy::plan(Some("queued"), Some("high"), Some(50), &None).unwrap(),
+            TaskPatchPolicy::plan(Some(TaskStatus::Queued), Some("high"), Some(50), &None).unwrap(),
             TaskPatchAction::Patch
         );
     }
 
     #[test]
     fn task_patch_policy_rejects_incoherent_patch_shapes() {
-        let mixed_error = match &TaskPatchPolicy::plan(Some("completed"), Some("high"), None, &None).unwrap_err().kind {
-            ErrorKind::Validation(message) => message.clone(),
-            other => panic!("expected validation error, got {other:?}"),
-        };
+        let mixed_error =
+            match &TaskPatchPolicy::plan(Some(TaskStatus::Completed), Some("high"), None, &None).unwrap_err().kind {
+                ErrorKind::Validation(message) => message.clone(),
+                other => panic!("expected validation error, got {other:?}"),
+            };
         let assignment_scope_error =
-            match &TaskPatchPolicy::plan(Some("queued"), None, None, &Some(None)).unwrap_err().kind {
+            match &TaskPatchPolicy::plan(Some(TaskStatus::Queued), None, None, &Some(None)).unwrap_err().kind {
                 ErrorKind::Validation(message) => message.clone(),
                 other => panic!("expected validation error, got {other:?}"),
             };
         let working_unassign_error =
-            match &TaskPatchPolicy::plan(Some("working"), None, None, &Some(None)).unwrap_err().kind {
+            match &TaskPatchPolicy::plan(Some(TaskStatus::Working), None, None, &Some(None)).unwrap_err().kind {
                 ErrorKind::Validation(message) => message.clone(),
                 other => panic!("expected validation error, got {other:?}"),
             };
@@ -2212,23 +2244,34 @@ mod tests {
     #[test]
     fn task_patch_policy_guards_blocked_transitions_and_unassign() {
         assert!(
-            TaskPatchPolicy::ensure_current_allows_transition("blocked", Some("waiting_agent"), Some("working"))
-                .is_ok()
+            TaskPatchPolicy::ensure_current_allows_transition(
+                "blocked",
+                Some("waiting_agent"),
+                Some(TaskStatus::Working)
+            )
+            .is_ok()
         );
         assert!(
-            TaskPatchPolicy::ensure_current_allows_transition("blocked", Some("waiting_input"), Some("canceled"))
-                .is_ok()
+            TaskPatchPolicy::ensure_current_allows_transition(
+                "blocked",
+                Some("waiting_input"),
+                Some(TaskStatus::Canceled)
+            )
+            .is_ok()
         );
         assert!(TaskPatchPolicy::ensure_can_unassign("queued").is_ok());
 
-        let blocked_error =
-            match &TaskPatchPolicy::ensure_current_allows_transition("blocked", Some("waiting_input"), Some("working"))
-                .unwrap_err()
-                .kind
-            {
-                ErrorKind::Validation(message) => message.clone(),
-                other => panic!("expected validation error, got {other:?}"),
-            };
+        let blocked_error = match &TaskPatchPolicy::ensure_current_allows_transition(
+            "blocked",
+            Some("waiting_input"),
+            Some(TaskStatus::Working),
+        )
+        .unwrap_err()
+        .kind
+        {
+            ErrorKind::Validation(message) => message.clone(),
+            other => panic!("expected validation error, got {other:?}"),
+        };
         let unassign_error = match &TaskPatchPolicy::ensure_can_unassign("working").unwrap_err().kind {
             ErrorKind::Validation(message) => message.clone(),
             other => panic!("expected validation error, got {other:?}"),
@@ -2245,7 +2288,7 @@ mod tests {
                 TaskPatchPolicy::ensure_current_allows_transition(
                     "blocked",
                     Some("waiting_verification"),
-                    Some(target),
+                    Some(target.parse().unwrap()),
                 )
                 .is_ok(),
                 "waiting_verification hold must allow operator transition to {target}",
@@ -2256,7 +2299,7 @@ mod tests {
                 TaskPatchPolicy::ensure_current_allows_transition(
                     "blocked",
                     Some("waiting_verification"),
-                    Some(target),
+                    Some(target.parse().unwrap()),
                 )
                 .is_err(),
                 "verification retry must use the dedicated Retry path",
@@ -2272,13 +2315,18 @@ mod tests {
         for reason in ["waiting_input", "waiting_approval", "waiting_dependency", "quota_exceeded"] {
             for blocked_target in ["completed", "queued", "working", "backlog"] {
                 assert!(
-                    TaskPatchPolicy::ensure_current_allows_transition("blocked", Some(reason), Some(blocked_target))
-                        .is_err(),
+                    TaskPatchPolicy::ensure_current_allows_transition(
+                        "blocked",
+                        Some(reason),
+                        Some(blocked_target.parse().unwrap())
+                    )
+                    .is_err(),
                     "{reason} must still reject → {blocked_target}",
                 );
             }
             assert!(
-                TaskPatchPolicy::ensure_current_allows_transition("blocked", Some(reason), Some("canceled")).is_ok(),
+                TaskPatchPolicy::ensure_current_allows_transition("blocked", Some(reason), Some(TaskStatus::Canceled))
+                    .is_ok(),
                 "{reason} must still allow → canceled",
             );
         }
@@ -2308,10 +2356,10 @@ mod tests {
     fn task_patch_policy_auto_dispatches_only_unassigned_dispatchable_lanes() {
         let agent_id = AgentId::from(Uuid::nil());
 
-        assert!(TaskPatchPolicy::should_auto_dispatch_after_patch(Some("queued"), None));
-        assert!(TaskPatchPolicy::should_auto_dispatch_after_patch(Some("backlog"), None));
-        assert!(!TaskPatchPolicy::should_auto_dispatch_after_patch(Some("queued"), Some(agent_id)));
-        assert!(!TaskPatchPolicy::should_auto_dispatch_after_patch(Some("working"), None));
+        assert!(TaskPatchPolicy::should_auto_dispatch_after_patch(Some(TaskStatus::Queued), None));
+        assert!(TaskPatchPolicy::should_auto_dispatch_after_patch(Some(TaskStatus::Backlog), None));
+        assert!(!TaskPatchPolicy::should_auto_dispatch_after_patch(Some(TaskStatus::Queued), Some(agent_id)));
+        assert!(!TaskPatchPolicy::should_auto_dispatch_after_patch(Some(TaskStatus::Working), None));
         assert!(!TaskPatchPolicy::should_auto_dispatch_after_patch(None, None));
     }
 

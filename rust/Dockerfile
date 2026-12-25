@@ -6,7 +6,7 @@
 # stages do not block on rustup network traffic during every build.
 # Clang + mold linker speed up the final link step 2-5x; they cost ~30s to
 # install but pay back on every rebuild.
-FROM rust:1.100.0-bookworm AS chef
+FROM rust:1.100.1-bookworm AS chef
 RUN apt-get update && apt-get install -y musl-tools protobuf-compiler clang mold && rm -rf /var/lib/apt/lists/*
 RUN cargo install cargo-chef cargo-auditable --locked
 RUN rustup set profile minimal && rustup target add x86_64-unknown-linux-musl
@@ -47,7 +47,7 @@ RUN --mount=type=cache,id=agentforge-cargo-registry,target=/usr/local/cargo/regi
     && cp /app/target/x86_64-unknown-linux-musl/release/agentforge-server /usr/local/bin/agentforge-server
 
 # Stage 4: Minimal alpine runtime (~8MB base, static binary = no libc required)
-FROM alpine:3.24 AS runtime
+FROM alpine:3.25 AS runtime
 # `apk upgrade` applies Alpine security updates on top of the upstream
 # alpine:3.23 layer (e.g. libssl3/libcrypto3 ship in the base and can lag behind
 # active OpenSSL CVEs until the base image is refreshed). The Trivy image scan

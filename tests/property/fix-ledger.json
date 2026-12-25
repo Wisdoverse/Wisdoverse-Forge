@@ -116,7 +116,7 @@
     },
     "5d9aab1c83a2087541d4055cc9726063160a56bf": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_latest_agent_history_wins"
     },
     "4935596a2c01a29e480e6d3ac628eb495c7c1ce6": {
       "class": null,
@@ -219,7 +219,7 @@
     },
     "a8c233b3c40c3609689259ccbdc8387e6920095a": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_pr_heads_stay_with_their_own_items"
     },
     "840134276b1d4c7a5cfed72bfe64d2c9c1b054bd": {
       "class": "parsing-bounds",
@@ -904,7 +904,7 @@
     },
     "6f802afcc7ac18e44ad8d937bb424bcc25de0ba9": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_preflight_matches_runtime_kind_check"
     },
     "cf941423b85c3dea00d4585c93415e905c591084": {
       "class": "tenant-authz",

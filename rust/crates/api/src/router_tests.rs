@@ -3,6 +3,7 @@
 //! These tests exercise HTTP routing, middleware layers, CORS, error handling,
 //! and panic recovery WITHOUT requiring a running database or external services.
 //! Instead, we construct minimal routers with just the layers/handlers under test.
+#![cfg(test)]
 
 use axum::Router;
 use axum::body::Body;

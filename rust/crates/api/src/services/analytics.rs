@@ -86,8 +86,11 @@ impl AnalyticsService {
     ) -> AppResult<TaskReliabilityReport> {
         let window = AgentReliabilityWindow::normalize(hours);
         let row = self.repo.task_reliability_row(scope, window.hours()).await?;
-        let terminal_persistence_rate = (row.coverage_complete && row.started_tasks > 0)
-            .then(|| row.terminal_with_persisted_results as f64 / row.started_tasks as f64);
+        let terminal_persistence_rate = if row.coverage_complete && row.started_tasks > 0 {
+            Some(row.terminal_with_persisted_results as f64 / row.started_tasks as f64)
+        } else {
+            None
+        };
         Ok(TaskReliabilityReport {
             window_hours: window.hours(),
             window_started_at: row.window_started_at,
@@ -113,8 +116,11 @@ impl AnalyticsService {
         let window = AgentReliabilityWindow::normalize(hours);
         let row = self.repo.frontend_reliability_row(scope, window.hours()).await?;
         let observed_crash_free_rate =
-            (row.started_sessions > 0 && row.orphan_sessions == 0 && row.invalid_observations == 0)
-                .then(|| row.ended_without_observed_crash as f64 / row.started_sessions as f64);
+            if row.started_sessions > 0 && row.orphan_sessions == 0 && row.invalid_observations == 0 {
+                Some(row.ended_without_observed_crash as f64 / row.started_sessions as f64)
+            } else {
+                None
+            };
         Ok(FrontendReliabilityReport {
             window_hours: window.hours(),
             window_started_at: row.window_started_at,

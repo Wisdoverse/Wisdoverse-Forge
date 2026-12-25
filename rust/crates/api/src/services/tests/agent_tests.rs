@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use agentforge_core::AgentStatus;
 
 use crate::domain::agent::{AgentCollaboratorPermission, AgentLifecycle, AgentListPage, AgentName};

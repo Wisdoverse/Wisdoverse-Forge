@@ -37,7 +37,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use agentforge_auth::AuthUser;
-use agentforge_core::{AgentId, AppResult};
+use agentforge_core::{AgentId, AppResult, TaskStatus};
 
 use crate::domain::orchestration::TaskAssignmentPatchPolicy;
 use crate::health::AppState;
@@ -452,7 +452,7 @@ async fn patch_task(
     Json(req): Json<UpdateTaskRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     let service = make_service(&state);
-    if req.state.as_deref() == Some("completed") {
+    if req.state.as_deref().and_then(|state| state.parse().ok()) == Some(TaskStatus::Completed) {
         let gates = required_review_gates(&state);
         service.assert_review_gates(&auth.scope, id, &gates).await?;
     }

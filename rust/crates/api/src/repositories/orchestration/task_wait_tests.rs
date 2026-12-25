@@ -3,6 +3,7 @@
 //!
 //! `sqlx::test` creates a fresh database per test from the crate migrations,
 //! so these are the authoritative checks for the exact SQL the service runs.
+#![cfg(test)]
 
 use super::*;
 use crate::test_support::tenant_scope_for_ids;

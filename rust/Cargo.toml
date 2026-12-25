@@ -130,7 +130,11 @@ tar = "0.4"
 
 # Infrastructure
 redis = { version = "1", features = ["tokio-comp", "connection-manager"] }
-async-nats = "0.53"
+# Keep the client defaults except the unused seed, JWT, and credentials-file helpers.
+async-nats = { version = "0.53", default-features = false, features = [
+    "server_2_10", "server_2_11", "server_2_12", "server_2_14", "service",
+    "ring", "jetstream", "crypto", "object-store", "kv", "websockets", "nuid",
+] }
 aws-credential-types = "1"
 aws-sdk-s3 = { version = "1.131.0", default-features = false, features = [
     "default-https-client",
@@ -138,12 +142,8 @@ aws-sdk-s3 = { version = "1.131.0", default-features = false, features = [
     "rt-tokio",
 ] }
 
-# NATS primitives — nkeys >=0.4.5 avoids CVE-2023-46129 (all-zero-key bug fixed
-# upstream in 0.4.6 Go; Rust path was never affected, but pinning the floor
-# makes the class-of-bug non-reintroducible via dep resolution).
-# The `xkeys` feature gates the Curve25519 seal/open primitives used by the
-# NATS auth callout end-to-end encryption layer (issue #38 phase 2).
-nkeys = { version = ">=0.4.5", features = ["xkeys"] }
+# Forge uses these keys to sign and encrypt NATS auth callout messages.
+nkeys = { version = "0.6", features = ["xkeys"] }
 
 # Configuration
 config = "0.15"
@@ -188,6 +188,9 @@ humantime = "2"
 proptest = "1"
 
 [patch.crates-io]
+# Temporary pin to unmerged RustCrypto/nacl-compat PR #193. Replace with a
+# published crypto_box that resolves to curve25519-dalek 5. See dependency-policy.md.
+crypto_box = { git = "https://github.com/RustCrypto/nacl-compat", rev = "b0791e0aff44c6ec175ca922e7fcbb92b2ded70a" }
 # Pin sqlx-macros-core to a vendored fork that drops the unused MySQL and
 # SQLite optional deps. See rust/third_party/sqlx-macros-core-nomysql/Cargo.toml
 # for the full justification and re-sync procedure.

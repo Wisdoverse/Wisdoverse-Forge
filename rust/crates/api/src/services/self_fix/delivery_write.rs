@@ -1,6 +1,6 @@
 //! Append-only writes: authority and task locks are held through commit.
 
-use agentforge_core::{AppResult, TenantScope};
+use agentforge_core::{AppResult, TaskStatus, TenantScope};
 use agentforge_db::entities::OrchestrationTask;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -9,6 +9,7 @@ use super::SelfFixService;
 use super::delivery::{decision, decode, ensure_current, handoff, json, report, report_is_current, revision};
 use crate::domain::admin::AdminRolePolicy;
 use crate::domain::maintenance_delivery::*;
+use crate::domain::orchestration::stored_task_status;
 use crate::repositories::orchestration::OrchestrationTaskRepository;
 use crate::repositories::orchestration::maintenance_delivery::{
     CreateDecisionRow, CreateHandoffRow, MaintenanceDeliveryRepository as Repo, ReportRow,
@@ -241,7 +242,9 @@ impl SelfFixService {
             run.as_ref(),
             run.as_ref().map(|r| r.id),
         )?;
-        if current.row_version != task.row_version || matches!(current.status.as_str(), "working" | "queued") {
+        if current.row_version != task.row_version
+            || matches!(stored_task_status(&current.status), Some(TaskStatus::Working | TaskStatus::Queued))
+        {
             return Err(delivery_conflict());
         }
         let snapshot = HandoffSnapshot {

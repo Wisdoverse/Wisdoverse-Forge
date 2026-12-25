@@ -1,4 +1,5 @@
 //! Runtime tests for batch retirement of stale tasks.
+#![cfg(test)]
 
 use super::*;
 use crate::test_support::tenant_scope_for_ids;

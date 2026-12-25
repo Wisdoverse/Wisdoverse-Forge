@@ -193,3 +193,63 @@ gh api "repos/$repo/actions/runs/$run_id/jobs" --paginate \
 Use total job time, including the CLI build and service tests, for the 420-second median target.
 
 The December 2 [runner comparison](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46783093958/job/143131695500) produced byte-identical Cargo and nextest inventories for 157 targets, including four empty targets. Nextest ran 3,088 tests successfully and listed 17 as ignored. Cargo retained the same 13 doctest harnesses and five ignored examples. All eleven explicit service cases passed. The full PR job took 1,371 seconds, including 261 seconds running the nextest cases. The five-run median on `main` must be measured after integration.
+
+### Integration target grouping pilot
+
+Keep the existing `agentforge-jobs` integration targets. The #1411 pilot combined
+seven binaries into one. Both layouts listed 45 cases, including seven ignored
+cases, with no missing or duplicate cases after removing one module prefix from
+each aggregate case name.
+
+The Rust Tests job runs `cargo test -p agentforge-jobs --test presence_redis_test -- --ignored`.
+An aggregate-only layout removes the `presence_redis_test` target, so that command
+fails before it can select its five ignored cases. The new name
+`orchestration_durable_delivery_test::measure_assignment_outbox_latency` also
+changes the `--exact` filter for `measure_assignment_outbox_latency`. Keeping the
+aggregate and all seven old targets in Cargo's default discovery registers every
+case twice.
+
+The pilot used revision `58f9ff6e320a43383a84b50f50738ce0d344065c`, its committed
+lockfile, Rust and Cargo 1.95.0 on Linux x86-64, the workspace test profile, and two
+Cargo jobs. Both layouts used the default linker and disabled sccache. Each build
+recompiled the package and reused the same dependency artifacts. No test bodies
+ran. Child CPU seconds include user and system time for Cargo and its
+descendants through compilation and linking.
+
+| Pair | Reference wall (s) | Aggregate wall (s) | Reference child CPU (s) | Aggregate child CPU (s) |
+| ---: | -----------------: | -----------------: | ----------------------: | ----------------------: |
+|    1 |            217.051 |            237.875 |                  46.917 |                  29.839 |
+|    2 |            150.622 |             89.469 |                  44.610 |                  25.041 |
+|    3 |             97.675 |             86.775 |                  42.728 |                  26.680 |
+|    4 |            107.671 |            175.403 |                  41.954 |                  29.503 |
+|    5 |            134.985 |            160.928 |                  43.216 |                  28.254 |
+
+The seven reference executables totaled 496,385,240 file bytes. The pilot
+executable was 84,645,392 file bytes in every trial. The aggregate used less
+CPU in each pair. The 10-second CPU pressure average ranged from 82.06% to
+93.99% at the trial boundaries, and the wall-time ranges overlap. The 420-second
+target still uses the total hosted Rust Tests job duration, including the CLI
+build and service tests.
+
+To reproduce the compile and discovery comparison, use a disposable checkout
+at the pinned revision and an absolute `CARGO_TARGET_DIR` on disk reserved for
+the pilot. Set `CARGO_BUILD_RUSTC_WRAPPER=` and run from `rust/`. First warm the
+dependencies, then clean only `agentforge-jobs` before each timed build.
+
+```sh
+cargo test --locked --offline -j 2 -p agentforge-jobs --no-run --lib
+cargo clean --offline -p agentforge-jobs
+cargo test --locked --offline -j 2 -p agentforge-jobs --no-run --message-format json --timings \
+  --test dependency_release_benchmark --test event_consumer_contract \
+  --test orchestration_durable_delivery_test --test orchestration_lease_recovery_test \
+  --test orchestration_result_contract --test participant_heartbeat_liveness_test \
+  --test presence_redis_test
+```
+
+For the candidate, add `crates/jobs/tests/pilot/main.rs`. For each target above,
+add `#[path = "../<target>.rs"] mod <target>;` with the target name substituted.
+Keep the same flags and replace the seven `--test` selectors with `--test pilot`.
+Alternate layouts in the same checkout and remove the aggregate file for each
+reference build. Both layouts should reuse every dependency artifact. List the
+emitted executables with the libtest commands above and compare the old target
+name, case name, and ignored flag after stripping the candidate module prefix.

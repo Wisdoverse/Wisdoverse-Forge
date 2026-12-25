@@ -19,7 +19,7 @@ async fn maintenance_source_upgrade_and_explicit_deletion(pool: PgPool) {
         .await
         .unwrap();
     sqlx::query("INSERT INTO users(id,email) VALUES ($1,'dev@example.com')").bind(user).execute(&pool).await.unwrap();
-    let task: Uuid = sqlx::query_scalar("INSERT INTO orchestration_tasks(organization_id,title,created_by) VALUES ($1,'Maintenance deletion contract',$2) RETURNING id")
+    let task: Uuid = sqlx::query_scalar("INSERT INTO orchestration_tasks(organization_id,title,created_by,status) VALUES ($1,'Maintenance deletion contract',$2,'backlog') RETURNING id")
         .bind(org).bind(user).fetch_one(&pool).await.unwrap();
     let report = Uuid::new_v4();
     sqlx::query("INSERT INTO maintenance_requests(organization_id,task_id,repository,source_kind,source_reference,default_branch,starting_sha) VALUES ($1,$2,'example-org/example-repo','request','delete-contract','main',$3)")

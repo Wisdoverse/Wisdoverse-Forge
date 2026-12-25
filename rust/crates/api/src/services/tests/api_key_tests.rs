@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use crate::domain::credential::{ApiKeyFormat, ApiKeyName, ApiKeyScopePolicy};
 use crate::services::api_key::{generate_api_key, generate_api_key_parts, hash_key};
 
