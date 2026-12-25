@@ -31,6 +31,8 @@ Choose checks from the changed behavior and its dependencies.
 - Identify checks blocked by the environment.
 
 `make -C rust ci` runs format, Clippy, workspace tests, and dependency audit checks.
+GitHub installs current stable Rust for the **Rust Tests** job.
+If the hosted version differs from your local default, use `cargo +VERSION` with that version for reproduction.
 The [dependency policy](../security/dependency-policy.md) defines audit requirements.
 `package.json`, `Makefile`, and `rust/Makefile` contain the current commands.
 
