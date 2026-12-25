@@ -195,6 +195,8 @@ The command prints the base and merge commit gzip sizes in bytes.
 If it reports growth above the limit, reduce the affected JavaScript and rebuild.
 If it reports an invalid baseline, rebuild the base checkout and use its `dist` directory.
 For the absolute budgets alone, run `npm run bundle:budget` after the client build.
+When raising an absolute budget, update `scripts/bundle-budget.json` in the same PR
+and explain the increase in the PR description.
 
 ## Route chunk measurement (2026-12-01)
 

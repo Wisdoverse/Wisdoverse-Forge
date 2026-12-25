@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-// Bundle budget gate (#1402).
-//
-// Reads the built client in `dist/`, measures the gzip size of the entry
-// scripts (every external `<script type="module" src>` in dist/index.html,
-// summed) and of all JavaScript (`.js` and `.mjs`), and fails when either
-// exceeds the absolute budget in `scripts/bundle-budget.json`. Runs in the
-// required "Build Client" CI job. On pull requests, --base-dist also limits
-// growth in each metric to 5% of the same measurement on the base build.
-//
-// To raise a budget deliberately, edit scripts/bundle-budget.json in the same
-// PR and say why in the PR description.
-
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL, URL } from 'node:url'
