@@ -129,6 +129,42 @@ describe('PR status summary', () => {
     expect(classifyPullRequest(pr({ headRefOid })).headSha).toBeNull()
   })
 
+  it('prop_contract_drift_pr_heads_stay_with_their_own_items', () => {
+    const groups = [
+      ['ACTION', { mergeStateStatus: 'DIRTY' }],
+      ['WAIT', {}],
+      ['DONE', { state: 'MERGED' }],
+    ] as const
+    const cases = groups.flatMap(([status, overrides], group) =>
+      Array.from({ length: 3 }, (_, variant) => {
+        const number = 201 + group * 3 + variant
+        const { headRefOid: _defaultHead, ...fields } = pr({ ...overrides, number })
+        const head = `abcdef${String(number).padStart(34, '0')}`
+        const input =
+          variant === 0
+            ? { ...fields, headRefOid: head.toUpperCase() }
+            : variant === 1
+              ? { ...fields, headRefOid: 'g'.repeat(40) }
+              : fields
+        return { input, expected: { number, status, headSha: variant === 0 ? head : null } }
+      })
+    )
+    const expected = cases.map((entry) => entry.expected)
+    const inputs = cases.map((entry) => entry.input)
+
+    for (const order of [inputs, [...inputs].reverse()]) {
+      for (let offset = 0; offset < order.length; offset++) {
+        const batch = [...order.slice(offset), ...order.slice(0, offset)]
+        const summary = summarizePullRequests(batch)
+        const actual = Object.values(summary)
+          .flat()
+          .map(({ number, status, headSha }) => ({ number, status, headSha }))
+          .sort((a, b) => a.number - b.number)
+        expect(actual).toEqual(expected)
+      }
+    }
+  })
+
   it('propagates the head SHA through the CLI input snapshot', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'pr-summary-input-'))
     const inputFile = join(tmp, 'prs.json')

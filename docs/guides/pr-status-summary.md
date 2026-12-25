@@ -273,6 +273,10 @@ npm run pr:summary -- --input /tmp/prs.json
 Use the JSON form when another system already collected the PR state and you
 want the agent to read only the compact summary.
 
+In a batch of ACTION, WAIT, and DONE items, match each head SHA to its PR
+number. Reordering the input or encountering a missing or malformed ID leaves
+each other item's head SHA unchanged.
+
 Every JSON item includes `headSha`: a valid 40-character hexadecimal
 `headRefOid` is normalized to lowercase, and a missing or malformed value is
 `null`. It identifies the PR head represented by the snapshot; it does not

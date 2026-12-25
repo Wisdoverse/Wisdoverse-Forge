@@ -15,8 +15,11 @@
 //! cargo test -p agentforge-db --test schema_hardening_contract
 //! ```
 
-use sqlx::PgPool;
-use uuid::Uuid;
+use std::path::Path;
+
+use sqlx::migrate::Migrator;
+use sqlx::types::Uuid;
+use sqlx::{PgConnection, PgPool};
 
 /// Postgres SQLSTATE for `check_violation`.
 const SQLSTATE_CHECK_VIOLATION: &str = "23514";
@@ -142,4 +145,132 @@ async fn hardening_constraints_and_indexes_present(pool: PgPool) {
         .await
         .expect("validate fixture");
     assert!(unvalidated_constraints(&pool).await.is_empty());
+}
+
+#[derive(Debug)]
+struct AgentShape {
+    cli_tool: Option<&'static str>,
+    container_id: Option<&'static str>,
+    runtime_id: Option<&'static str>,
+    provider: Option<&'static str>,
+}
+
+async fn insert_agent(
+    conn: &mut PgConnection,
+    workspace_id: Uuid,
+    user_id: Uuid,
+    shape: &AgentShape,
+    runtime_kind: Option<&str>,
+) -> Result<Uuid, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO agents (organization_id, workspace_id, user_id, cli_tool, container_id, runtime_id, provider, runtime_kind)
+         SELECT organization_id, id, $2, $3, $4, $5, $6, $7 FROM workspaces WHERE id = $1
+         RETURNING id",
+    )
+    .bind(workspace_id)
+    .bind(user_id)
+    .bind(shape.cli_tool)
+    .bind(shape.container_id)
+    .bind(shape.runtime_id)
+    .bind(shape.provider)
+    .bind(runtime_kind)
+    .fetch_one(conn)
+    .await
+}
+
+#[sqlx::test(migrations = false)]
+async fn prop_migration_schema_preflight_matches_runtime_kind_check(pool: PgPool) {
+    let mut prefix = Migrator::new(Path::new("migrations")).await.unwrap();
+    let preflight = prefix.iter().find(|migration| migration.version == 62).unwrap().sql.clone();
+    let check = prefix.iter().find(|migration| migration.version == 63).unwrap().sql.clone();
+    prefix.migrations.to_mut().retain(|migration| migration.version < 62);
+    prefix.run(&pool).await.unwrap();
+
+    let (org_id, user_id) = seed_org_user(&pool).await;
+    let workspace_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (organization_id, name) VALUES ($1, 'Migration parity') RETURNING id",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed workspace");
+
+    let legacy = [
+        (None, "api", None, None),
+        (None, "api", None, Some("host-node")),
+        (None, "api", None, Some("af-node")),
+        (None, "container", Some("claude"), None),
+        (None, "cli", Some("claude"), Some("host-node")),
+        (None, "container", Some("claude"), Some("af-node")),
+    ];
+    let explicit = ["api", "cli", "container", "unknown"].into_iter().flat_map(|kind| {
+        [None, Some("claude")].into_iter().flat_map(move |cli_tool| {
+            [None, Some("host-node"), Some("af-node")].map(|runtime_id| (Some(kind), kind, cli_tool, runtime_id))
+        })
+    });
+
+    for (stored_kind, expected_kind, cli_tool, runtime_id) in legacy.into_iter().chain(explicit) {
+        for container_id in [Some("stale-container"), None] {
+            for provider in [Some("openai"), None] {
+                let shape = AgentShape { cli_tool, container_id, runtime_id, provider };
+                let case = format!("stored kind {stored_kind:?}, final kind {expected_kind:?}, {shape:?}");
+
+                let mut seeded = pool.begin().await.unwrap();
+                sqlx::query("ALTER TABLE agents ADD COLUMN runtime_kind TEXT").execute(&mut *seeded).await.unwrap();
+                let id = insert_agent(&mut seeded, workspace_id, user_id, &shape, stored_kind).await.unwrap();
+                let preflight_accepts = match sqlx::raw_sql(&preflight).execute(&mut *seeded).await {
+                    Ok(_) => {
+                        let kind: String = sqlx::query_scalar("SELECT runtime_kind FROM agents WHERE id = $1")
+                            .bind(id)
+                            .fetch_one(&mut *seeded)
+                            .await
+                            .unwrap();
+                        assert_eq!(kind, expected_kind, "{case}");
+                        true
+                    }
+                    Err(error) => {
+                        let db = error.as_database_error().expect("062 returned a database error");
+                        assert!(
+                            db.code().as_deref() == Some("P0001")
+                                && db
+                                    .message()
+                                    .starts_with("Migration 062: 1 rows would violate agents_runtime_kind_invariants."),
+                            "unexpected pre-flight failure for {case}: {error}"
+                        );
+                        false
+                    }
+                };
+                seeded.rollback().await.unwrap();
+
+                let mut guarded = pool.begin().await.unwrap();
+                sqlx::raw_sql(&preflight).execute(&mut *guarded).await.unwrap();
+                sqlx::raw_sql(&check).execute(&mut *guarded).await.unwrap();
+                let check_accepts =
+                    match insert_agent(&mut guarded, workspace_id, user_id, &shape, Some(expected_kind)).await {
+                        Ok(_) => true,
+                        Err(error) => {
+                            let db = error.as_database_error().expect("guarded INSERT returned a database error");
+                            assert!(
+                                db.code().as_deref() == Some(SQLSTATE_CHECK_VIOLATION)
+                                    && matches!(
+                                        db.constraint(),
+                                        Some("agents_runtime_kind_check" | "agents_runtime_kind_invariants")
+                                    ),
+                                "unexpected guarded INSERT failure for {case}: {error}"
+                            );
+                            false
+                        }
+                    };
+                guarded.rollback().await.unwrap();
+
+                assert_eq!(
+                    preflight_accepts, check_accepts,
+                    "062 pre-flight and 063 guarded INSERT disagree for {case}"
+                );
+                if stored_kind.is_none() && cli_tool.is_none() && container_id.is_some() && provider.is_some() {
+                    assert!(!check_accepts, "the 063 CHECK must reject a provider agent with a stale container ID");
+                }
+            }
+        }
+    }
 }

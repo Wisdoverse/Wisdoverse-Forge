@@ -5,9 +5,11 @@
 Run `agentforge migrate doctor` first. It will:
 
 - count agent rows and refuse without `--force` if > 100,000
-- report any agent row that would fail the post-062 invariant CHECK
+- report agent rows that would fail the invariant CHECK when `runtime_kind` exists
 - estimate lock duration
 - verify replication subscribers are reachable
+
+When `runtime_kind` is absent, use the offender query below before migration 062.
 
 ## During migration
 
@@ -22,18 +24,32 @@ The three migrations land in order:
 ## If 062's pre-flight assertion fails
 
 The migration aborts with a row count of agents that would later violate
-the invariant. To find the offenders:
+the invariant. Use the query below to find the offenders. If `runtime_kind`
+is absent or NULL, the query derives its value with the 062 backfill rules.
 
-    SELECT id, runtime_kind, cli_tool, container_id, runtime_id
-    FROM agents
-    WHERE NOT (
-        (runtime_kind = 'container' AND cli_tool IS NOT NULL)
-        OR (runtime_kind = 'cli'    AND cli_tool IS NOT NULL AND container_id IS NULL)
-        OR (runtime_kind = 'api'    AND cli_tool IS NULL)
-    );
+```sql
+WITH candidates AS (
+    SELECT id, cli_tool, container_id, runtime_id,
+           COALESCE(to_jsonb(a)->>'runtime_kind', CASE
+               WHEN cli_tool IS NULL THEN 'api'
+               WHEN runtime_id LIKE 'host-%' THEN 'cli'
+               ELSE 'container'
+           END) AS runtime_kind
+    FROM agents a
+)
+SELECT id, runtime_kind, cli_tool, container_id, runtime_id
+FROM candidates
+WHERE NOT (
+    (runtime_kind = 'container' AND cli_tool IS NOT NULL)
+    OR (runtime_kind = 'cli'    AND cli_tool IS NOT NULL AND container_id IS NULL)
+    OR (runtime_kind = 'api'    AND cli_tool IS NULL    AND container_id IS NULL)
+);
+```
 
 Fix each row manually (most commonly: an api row that has cli_tool from a
-pre-018-rename era — clear cli_tool and set runtime_kind='api'). Then re-run.
+pre-018-rename era — clear cli_tool and set runtime_kind='api').
+For a provider agent with a stale container ID, confirm the container is out
+of use before you clear `container_id`. Then rerun migration 062.
 
 ## Restore from a pre-062 backup into a post-062 schema
 
@@ -123,3 +139,23 @@ offenders, OK`.
 Timings are from a 4-row scratch DB and are not representative of production
 volume; re-estimate with `agentforge migrate doctor` (which gates on row count)
 before a real run.
+
+## Pre-flight parity test
+
+Set `DATABASE_URL` to a disposable PostgreSQL instance. The role must have
+permission to create test databases.
+
+```sh
+cd rust
+cargo test --locked -p agentforge-db --test schema_hardening_contract \
+  prop_migration_schema_preflight_matches_runtime_kind_check -- --exact
+```
+
+The test compares 062 pre-flight with an INSERT under 063 across 120 agent
+shapes. It includes legacy backfill, explicit and unknown runtime kinds,
+and nullable CLI tool, container ID, runtime ID, and provider fields.
+
+On PostgreSQL 18.7, the same test binary failed with migrations from
+`cf941423b85c` and passed with migrations from `6f802afcc7ac` and `58f9ff6e320a`.
+The parent accepted a provider agent with a stale container ID during 062.
+The 063 CHECK rejected the same shape. A pass reports one test passed.
