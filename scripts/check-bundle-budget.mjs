@@ -5,7 +5,8 @@
 // scripts (every external `<script type="module" src>` in dist/index.html,
 // summed) and of all JavaScript (`.js` and `.mjs`), and fails when either
 // exceeds the absolute budget in `scripts/bundle-budget.json`. Runs in the
-// required "Build Client" CI job right after `npm run build:client`.
+// required "Build Client" CI job. On pull requests, --base-dist also limits
+// growth in each metric to 5% of the same measurement on the base build.
 //
 // To raise a budget deliberately, edit scripts/bundle-budget.json in the same
 // PR and say why in the PR description.
@@ -13,11 +14,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL, URL } from 'node:url'
+import { parseArgs } from 'node:util'
 import zlib from 'node:zlib'
 import { JSDOM } from 'jsdom'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BUDGET_FILE = 'scripts/bundle-budget.json'
+const MAX_GROWTH_PERCENT = 5
 
 function gzipSize(file) {
   return zlib.gzipSync(fs.readFileSync(file), { level: 9 }).length
@@ -64,6 +67,7 @@ export function resolveInDist(distDir, src) {
 
 // Returns { entry, entryGzip, totalJsGzip, jsFiles } or { error }.
 export function measureDist(distDir) {
+  if (distDir === '') return { error: 'The build output directory is empty.' }
   const indexHtml = path.join(distDir, 'index.html')
   if (!fs.existsSync(indexHtml)) {
     return { error: `No build output: ${indexHtml} is missing. Run \`npm run build\` first.` }
@@ -81,6 +85,9 @@ export function measureDist(distDir) {
     entryFiles.push(file)
   }
   const jsFiles = listJs(distDir)
+  if (jsFiles.length === 0) {
+    return { error: `No JavaScript files (.js or .mjs) in ${distDir}.` }
+  }
   return {
     entry: entryFiles
       .map((file) => path.relative(distDir, file).split(path.sep).join('/'))
@@ -92,17 +99,19 @@ export function measureDist(distDir) {
 }
 
 // Pure comparison: returns { ok, rows, errors }.
-export function checkBudgets(measured, budgets) {
+export function checkBudgets(measured, budgets, baseline) {
   const rows = [
     {
       label: `entry scripts (${measured.entry})`,
       size: measured.entryGzip,
       budget: budgets.entryGzipBytes,
+      baseSize: baseline?.entryGzip,
     },
     {
       label: `all JS (${measured.jsFiles} files)`,
       size: measured.totalJsGzip,
       budget: budgets.totalJsGzipBytes,
+      baseSize: baseline?.totalJsGzip,
     },
   ]
   const errors = []
@@ -116,6 +125,12 @@ export function checkBudgets(measured, budgets) {
           'in this PR and give the reason in the PR description.'
       )
     }
+    if (row.baseSize !== undefined && row.size * 100 > row.baseSize * (100 + MAX_GROWTH_PERCENT)) {
+      errors.push(
+        `${row.label} grew from ${row.baseSize} to ${row.size} bytes gzip, over ` +
+          `the ${MAX_GROWTH_PERCENT}% growth limit. Shrink the bundle before merging.`
+      )
+    }
   }
   return { ok: errors.length === 0, rows, errors }
 }
@@ -123,10 +138,11 @@ export function checkBudgets(measured, budgets) {
 const kb = (bytes) => (Number.isInteger(bytes) ? `${(bytes / 1000).toFixed(1)} kB` : '?')
 
 /**
- * @param {{ distDir?: string, budgetFile?: string, stdout?: { write(chunk: string): unknown }, stderr?: { write(chunk: string): unknown } }} [options]
+ * @param {{ distDir?: string, baseDistDir?: string, budgetFile?: string, stdout?: { write(chunk: string): unknown }, stderr?: { write(chunk: string): unknown } }} [options]
  */
 export function runBundleBudget({
   distDir = path.join(repoRoot, 'dist'),
+  baseDistDir,
   budgetFile = path.join(repoRoot, BUDGET_FILE),
   stdout = process.stdout,
   stderr = process.stderr,
@@ -136,18 +152,30 @@ export function runBundleBudget({
     stderr.write(`[bundle-budget] FAIL: ${measured.error}\n`)
     return 1
   }
+  const baseline = baseDistDir === undefined ? undefined : measureDist(baseDistDir)
+  if (baseline?.error) {
+    stderr.write(`[bundle-budget] FAIL: Invalid baseline: ${baseline.error}\n`)
+    return 1
+  }
   const budgets = JSON.parse(fs.readFileSync(budgetFile, 'utf8'))
-  const result = checkBudgets(measured, budgets)
+  const result = checkBudgets(measured, budgets, baseline)
 
-  stdout.write('| Chunk | Gzip | Budget | Used |\n|---|---|---|---|\n')
+  stdout.write(
+    baseline
+      ? '| Chunk | Gzip | Budget | Used | Base gzip | Change |\n|---|---|---|---|---|---|\n'
+      : '| Chunk | Gzip | Budget | Used |\n|---|---|---|---|\n'
+  )
   for (const row of result.rows) {
     const used = Number.isInteger(row.budget)
       ? `${((row.size / row.budget) * 100).toFixed(1)}%`
       : '?'
-    stdout.write(`| ${row.label} | ${kb(row.size)} | ${kb(row.budget)} | ${used} |\n`)
+    const size = baseline ? `${row.size} B` : kb(row.size)
+    const comparison = baseline ? ` ${row.baseSize} B | ${row.size - row.baseSize} B |` : ''
+    stdout.write(`| ${row.label} | ${size} | ${kb(row.budget)} | ${used} |${comparison}\n`)
   }
   if (result.ok) {
-    stdout.write('[bundle-budget] OK: every chunk is within its budget.\n')
+    const limit = baseline ? ` and the ${MAX_GROWTH_PERCENT}% growth limit` : ''
+    stdout.write(`[bundle-budget] OK: every chunk is within its budget${limit}.\n`)
     return 0
   }
   for (const error of result.errors) stderr.write(`[bundle-budget] FAIL: ${error}\n`)
@@ -155,5 +183,8 @@ export function runBundleBudget({
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exit(runBundleBudget())
+  const { values } = parseArgs({
+    options: { dist: { type: 'string' }, 'base-dist': { type: 'string' } },
+  })
+  process.exitCode = runBundleBudget({ distDir: values.dist, baseDistDir: values['base-dist'] })
 }

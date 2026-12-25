@@ -1,12 +1,9 @@
 # =============================================================================
 # Bundle-size report (comment only)
 # =============================================================================
-# Builds the frontend on the PR head and the merge base, then comments a
-# size-delta table on the PR. It does not fail the PR on size growth: the action
-# only posts the comment. The enforcing gate is `npm run bundle:budget`
-# (scripts/check-bundle-budget.mjs) in the required "Build Client" CI job,
-# which fails when the entry chunk or all JS exceed the absolute gzip budgets
-# in scripts/bundle-budget.json.
+# Compares built assets and posts a size-delta table on the PR.
+# The required "Build Client" CI job enforces both the absolute gzip budgets
+# and the 5% pull request growth limit for entry scripts and all JavaScript.
 #
 # Uses `preactjs/compressed-size-action` because it understands Vite-style
 # multi-chunk dist output, gzip-compares on a per-file basis, and writes a
@@ -53,7 +50,7 @@ jobs:
       - uses: preactjs/compressed-size-action@f322c295dde06a1cb7ccaef105732dd8a726d1d9 # v2
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
-          # Build command runs once on the merge base and once on the PR head.
+          # Build command runs once on the PR merge commit and once on the target branch.
           build-script: build:client
           # Compare every JS, CSS, HTML asset under dist/.
           pattern: 'dist/**/*.{js,css,html}'

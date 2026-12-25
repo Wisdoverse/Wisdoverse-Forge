@@ -174,6 +174,28 @@ All 20 samples were valid. The run had zero failed attempts. The p75 was
 2,921 ms, below the 3,500 ms limit. This result passes the fixed local profile.
 It does not prove production latency or the all-user crash-free target.
 
+## Bundle size budget
+
+The required Build Client job enforces the [absolute gzip budgets](../../scripts/bundle-budget.json).
+On a pull request, it builds the merge commit and its first parent.
+It fails if either the entry scripts or all JavaScript grow by more than 5%.
+An increase of exactly 5% passes if the build meets the absolute budgets.
+The [Bundle size workflow](../../.github/workflows/bundle-size.yml) posts the per-file size report.
+
+Use the same Node.js 24 release for both builds.
+In each checkout, install its dependencies with `npm ci`.
+In each checkout, run `npm run build:client`.
+From the merge commit checkout, replace the example path with the base build's `dist` directory.
+
+```bash
+npm run bundle:budget -- --base-dist /path/to/base/dist
+```
+
+The command prints the base and merge commit gzip sizes in bytes.
+If it reports growth above the limit, reduce the affected JavaScript and rebuild.
+If it reports an invalid baseline, rebuild the base checkout and use its `dist` directory.
+For the absolute budgets alone, run `npm run bundle:budget` after the client build.
+
 ## Route chunk measurement (2026-12-01)
 
 Forge loads the sign-in page, the setup checklist, and the task board with the
@@ -188,9 +210,8 @@ list view, and the activity feed load on first use.
 | Script requests on the same visit                          |         5 |              10 |     +5 |
 | All built JavaScript, gzipped                              | 777,254 B |       799,517 B |  +2.9% |
 
-CI limits the gzipped entry to 200,000 B and all JavaScript to 800,600 B.
+At the time, CI limited the gzipped entry to 200,000 B and all JavaScript to 800,600 B.
 The final build measured 186,034 B for the entry and 799,502 B for all JavaScript.
-Run `npm run build:client` before `node scripts/check-bundle-budget.mjs`.
 
 The baseline came from the [main CI artifact](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46686440039)
 at source commit `6f3c05e6`. The candidate used `npm run build:client` with
