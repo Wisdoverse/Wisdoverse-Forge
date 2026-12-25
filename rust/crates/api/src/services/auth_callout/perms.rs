@@ -121,7 +121,7 @@ mod tests {
             .chain((0..u128::BITS).map(|bit| 1u128 << bit));
         let stream = "ORCHESTRATION_ASSIGNMENTS";
 
-        for id in ids.map(Uuid::from_u128) {
+        for (fixture, id) in ids.map(Uuid::from_u128).enumerate() {
             let uuid = id.hyphenated().to_string();
             let durable = format!("orch-assignment-{}", uuid.replace('-', ""));
             for kind in [RuntimeKind::Container, RuntimeKind::Cli, RuntimeKind::Api] {
@@ -176,7 +176,7 @@ mod tests {
                 for (list, mut actual, mut expected) in lists {
                     actual.sort_unstable();
                     expected.sort_unstable();
-                    assert_eq!(actual, expected, "{list} for {kind:?} Agent {uuid}");
+                    assert!(actual == expected, "{list} mismatch for {kind:?} fixture {fixture}");
                 }
             }
         }
