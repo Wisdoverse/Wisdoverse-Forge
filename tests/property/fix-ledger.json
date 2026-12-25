@@ -219,7 +219,7 @@
     },
     "a8c233b3c40c3609689259ccbdc8387e6920095a": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_pr_heads_stay_with_their_own_items"
     },
     "840134276b1d4c7a5cfed72bfe64d2c9c1b054bd": {
       "class": "parsing-bounds",
