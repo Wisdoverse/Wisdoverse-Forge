@@ -57,3 +57,5 @@ description and `CHANGELOG` are the right home for those.
 | [0005](0005-aggregate-grouping.md)         | Accepted | Repository aggregate grouping convention  |
 | [0006](0006-sqlx-migration-policy.md)      | Accepted | SQLx migration policy                     |
 | [0007](0007-frontend-fsd-layering.md)      | Accepted | Frontend Feature-Sliced Design boundaries |
+| [0008](0008-orchestration-presence-liveness-scaling.md) | Accepted | Orchestration presence/liveness write scaling |
+| [0009](0009-d8-surface-retention.md)        | Accepted | D8 surface retention and retirement criteria |
