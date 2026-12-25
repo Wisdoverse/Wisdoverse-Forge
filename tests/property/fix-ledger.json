@@ -116,7 +116,7 @@
     },
     "5d9aab1c83a2087541d4055cc9726063160a56bf": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_latest_agent_history_wins"
     },
     "4935596a2c01a29e480e6d3ac628eb495c7c1ce6": {
       "class": null,
