@@ -10,7 +10,6 @@
 //!
 //! These fail loudly on a fresh DB if a later migration drops/weakens any of
 //! them, instead of surfacing as a silent integrity hole.
-//! The runtime kind property compares 062 pre-flight with writes under 063.
 //!
 //! ```text
 //! cargo test -p agentforge-db --test schema_hardening_contract
@@ -217,7 +216,6 @@ async fn prop_migration_schema_preflight_matches_runtime_kind_check(pool: PgPool
                 let case = format!("stored kind {stored_kind:?}, final kind {expected_kind:?}, {shape:?}");
 
                 let mut seeded = pool.begin().await.unwrap();
-                // Stage rows when the column is nullable. 062 backfills NULL and preserves explicit kinds.
                 sqlx::query("ALTER TABLE agents ADD COLUMN runtime_kind TEXT").execute(&mut *seeded).await.unwrap();
                 let id = insert_agent(&mut seeded, workspace_id, user_id, &shape, stored_kind).await.unwrap();
                 let preflight_accepts = match sqlx::raw_sql(&preflight).execute(&mut *seeded).await {
