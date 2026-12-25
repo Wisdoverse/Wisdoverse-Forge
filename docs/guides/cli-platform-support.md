@@ -336,8 +336,11 @@ otherwise `HOME/.agentforge`. Native Windows shells without a `HOME` environment
 variable use `USERPROFILE/.agentforge`, so changing the current directory does
 not move or expose the stored token.
 
-Prerequisites are Python 3.10+ and Bash on Linux/macOS or PowerShell 7 on Windows.
-Build both binaries for your native target. Run from the repository root.
+Build both binaries for your native target with stable Rust and the platform’s
+native linker. The operator binaries use pre-generated protobuf bindings, so
+these builds do not require `protoc`. Running the archive checks below also
+requires Python 3.10+ and Bash on Linux/macOS or PowerShell 7 on Windows. Run
+from the repository root.
 Replace the target below with the matching triple from the platform table.
 For a release-version check, build both
 binaries with `AGENTFORGE_CLI_VERSION=1.2.3`. Add the optional
