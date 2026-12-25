@@ -156,6 +156,14 @@ The queue contract test pairs transaction commit and rollback with direct job
 priorities above and below the transactional job. Each case checks claim order
 and verifies the retired notification stays absent through a committed marker.
 
+The orchestrator's PostgreSQL contract tests exercise duplicate assignment and
+dispatch while a dispatch is queued, starting, or started. A task can dispatch
+again after both the task and its active dispatch are marked failed.
+
+The result writer contract test replays completed and failed deliveries for
+ordinary and self-fix tasks. A completed self-fix task has one PR preparation
+job and keeps the existing job identity if it was already queued.
+
 Run `python3 scripts/check-rust-test-skips.py` from the repository root to check formatted Rust test functions for explicit
 early success returns. This guard covers the common `return;` and `return Ok(())` forms. Assertions still need to cover
 the result of each operation, including branches that reach the end of the function.

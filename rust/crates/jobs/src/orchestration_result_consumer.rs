@@ -1324,6 +1324,73 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
+    async fn prop_idempotency_dedup_result_completion_enqueues_one_pr_job(pool: sqlx::PgPool) {
+        use agentforge_core::{SELF_FIX_PR_QUEUE, SelfFixPrJob};
+
+        let writer = SqlxTaskWriter::new(pool.clone());
+        for (self_fix, completed, prequeued) in
+            [(true, true, true), (true, true, false), (false, true, false), (true, false, false), (false, false, false)]
+        {
+            let (org_id, agent_id, task_id, delivery_id, _) = seed_for_result_apply(&pool, self_fix).await;
+            let key = task_id.to_string();
+            let payload = serde_json::to_value(SelfFixPrJob { task_id, org_id }).unwrap();
+            let existing = if prequeued {
+                let mut tx = pool.begin().await.unwrap();
+                let id =
+                    crate::queue::enqueue_in_tx(&mut tx, SELF_FIX_PR_QUEUE, payload.clone(), 0, None, Some(&key), 5)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                tx.commit().await.unwrap();
+                Some(id)
+            } else {
+                None
+            };
+            let result = TaskResult {
+                delivery_id: Some(delivery_id),
+                attempt: Some(1),
+                task_id,
+                agent_id,
+                outcome: if completed {
+                    TaskOutcome::Completed { stdout: "synthetic result".into() }
+                } else {
+                    TaskOutcome::Failed { stderr: "synthetic failure".into(), exit_code: Some(2) }
+                },
+            };
+            for _ in 0..3 {
+                writer.apply(org_id, result.clone()).await.unwrap();
+            }
+
+            let state: String = sqlx::query_scalar("SELECT status FROM orchestration_tasks WHERE id = $1")
+                .bind(task_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(state, if completed { "completed" } else { "failed" });
+            let jobs: Vec<(Uuid, Option<String>, serde_json::Value)> = sqlx::query_as(
+                "SELECT id, unique_key, payload FROM job_queue WHERE queue = $1 AND payload->>'task_id' = $2",
+            )
+            .bind(SELF_FIX_PR_QUEUE)
+            .bind(&key)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                jobs.len(),
+                usize::from(self_fix && completed),
+                "PR jobs for self_fix={self_fix}, outcome={state}, prequeued={prequeued}"
+            );
+            if let Some((id, unique_key, queued_payload)) = jobs.first() {
+                assert_eq!(unique_key.as_deref(), Some(key.as_str()));
+                assert_eq!(queued_payload, &payload);
+                if let Some(existing) = existing {
+                    assert_eq!(*id, existing, "keep the existing job identity");
+                }
+            }
+        }
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
     async fn completion_via_result_path_releases_ready_dependents(pool: sqlx::PgPool) {
         let (org_id, agent_id, task_id, delivery_id, user_id) = seed_for_result_apply(&pool, false).await;
         let dependent_id = Uuid::new_v4();
