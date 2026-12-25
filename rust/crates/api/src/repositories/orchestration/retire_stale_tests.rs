@@ -142,7 +142,6 @@ async fn retire_stale_respects_batch_limit(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = "../db/migrations")]
 async fn retire_stale_rechecks_a_row_changed_while_it_waited(pool: sqlx::PgPool) {
-    // The trigger in rust/crates/db/migrations/084_task_images_cleanup_state.sql preserves updated_at here.
     assert_retirement_recheck(
         pool,
         "UPDATE orchestration_tasks SET progress = 10, task_images_cleaned_at = NOW() WHERE id = $1",
@@ -157,7 +156,7 @@ async fn retire_stale_rechecks_a_row_refreshed_while_it_waited(pool: sqlx::PgPoo
     assert_retirement_recheck(pool, "UPDATE orchestration_tasks SET updated_at = NOW() WHERE id = $1", 0, false).await;
 }
 
-async fn assert_retirement_recheck(pool: PgPool, edit_sql: &str, expected_progress: i16, expected_stale: bool) {
+async fn assert_retirement_recheck(pool: PgPool, edit_sql: &str, expected_progress: i16, keeps_seed_timestamp: bool) {
     let org_id = Uuid::new_v4();
     let user_id = Uuid::new_v4();
     sqlx::query("INSERT INTO organizations (id, name, slug) VALUES ($1, 'Retire Org', 'retire-race')")
@@ -201,6 +200,21 @@ async fn assert_retirement_recheck(pool: PgPool, edit_sql: &str, expected_progre
     let mut hold = pool.begin().await.expect("begin holder");
     let hold_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *hold).await.expect("pid");
     sqlx::query(edit_sql).bind(edited).execute(&mut *hold).await.expect("edit held row");
+    let task_state = "SELECT status, progress, updated_at = created_at,
+                             updated_at < NOW() - interval '7 days', canceled_at IS NULL
+                      FROM orchestration_tasks WHERE id = $1 AND organization_id = $2 AND group_id = $3";
+    let after_edit: (String, i16, bool, bool, bool) = sqlx::query_as(task_state)
+        .bind(edited)
+        .bind(org_id)
+        .bind(group)
+        .fetch_one(&mut *hold)
+        .await
+        .expect("read edited task in holder");
+    assert_eq!(
+        after_edit,
+        ("queued".into(), expected_progress, keeps_seed_timestamp, keeps_seed_timestamp, true),
+        "edit must change only the intended retirement predicate"
+    );
 
     let repo = OrchestrationTaskRepository::new(pool.clone());
     let scope = tenant_scope_for_ids(org_id, user_id);
@@ -220,13 +234,12 @@ async fn assert_retirement_recheck(pool: PgPool, edit_sql: &str, expected_progre
 
     let ids = retiring.await.expect("join retirement").expect("retire");
     assert_eq!(ids, vec![control], "only the still-eligible task should be retired");
-    let (status, progress, stale, not_canceled): (String, i16, bool, bool) = sqlx::query_as(
-        "SELECT status, progress, updated_at < NOW() - interval '7 days', canceled_at IS NULL
-         FROM orchestration_tasks WHERE id = $1",
-    )
-    .bind(edited)
-    .fetch_one(&pool)
-    .await
-    .expect("read edited task");
-    assert_eq!((status.as_str(), progress, stale, not_canceled), ("queued", expected_progress, expected_stale, true));
+    let after_retirement: (String, i16, bool, bool, bool) = sqlx::query_as(task_state)
+        .bind(edited)
+        .bind(org_id)
+        .bind(group)
+        .fetch_one(&pool)
+        .await
+        .expect("reread edited task after retirement");
+    assert_eq!(after_retirement, after_edit);
 }
