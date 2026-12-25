@@ -1,9 +1,12 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { Profiler } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ChatView } from '@app/features/chat/ChatView'
 import { useAgentsStore, type AgentInfo } from '@app/entities/agent'
 import { type Turn, useChatStore } from '@app/features/chat/model/chat.store'
 import type { AgentMessageRow } from '@shared/types'
+import * as legacyApi from '@app/shared/api/legacy'
+import { createAgentAPI } from '@app/shared/api/legacy/AgentAPI'
 
 const providerAgent: AgentInfo = {
   id: 'provider-agent',
@@ -88,6 +91,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 describe('ChatView', () => {
@@ -781,4 +785,138 @@ describe('ChatView', () => {
     expect(screen.getByText(/Deploy failed because credentials are missing/i)).toBeInTheDocument()
     expect(screen.queryByText(/Typecheck passed/i)).toBeNull()
   })
+})
+
+const historyCompletionOrders = [
+  [0, 1, 2],
+  [0, 2, 1],
+  [1, 0, 2],
+  [1, 2, 0],
+  [2, 0, 1],
+  [2, 1, 0],
+] as const
+const historyCases = [providerAgent, cliAgent].flatMap((agent) =>
+  [providerAgent, cliAgent].flatMap((other) =>
+    historyCompletionOrders.flatMap((order) =>
+      [false, true].map((latestFails) => ({ agent, other, order, latestFails }))
+    )
+  )
+)
+
+function historyUrl(agent: AgentInfo) {
+  return `/api/v1/agents/${agent.id}/${agent.cliTool ? 'events?limit=200' : 'messages?limit=50'}`
+}
+
+function historyResponse(agent: AgentInfo, id: string) {
+  return Response.json(
+    agent.cliTool
+      ? { ok: true, events: [{ type: 'user_prompt_submit', id, prompt: id, timestamp: 1 }] }
+      : { ok: true, messages: [message(id, { id, agentId: agent.id })] }
+  )
+}
+
+function historyFailure(status: number) {
+  return Response.json({ ok: false, error: `HTTP ${status}` }, { status })
+}
+
+test.each(historyCases)('prop_ui_state_latest_agent_history_wins', async (scenario) => {
+  const { agent, other, order, latestFails } = scenario
+  const previous = { ...other, id: 'agent-b', name: 'Other Agent' }
+  const agents = [agent, previous, agent]
+  const historyIds = ['Earlier A history', 'Earlier B history', 'Latest A history']
+  const previousHistory = 'Already loaded Agent history'
+  const replies = historyIds.map(() => Promise.withResolvers<Response>())
+  const afterClose = Promise.withResolvers<Response>()
+  const fetchHistory = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      latestFails ? historyFailure(403) : historyResponse(previous, previousHistory)
+    )
+  for (const { promise } of [...replies, afterClose]) fetchHistory.mockReturnValueOnce(promise)
+  vi.stubGlobal('fetch', fetchHistory)
+  vi.spyOn(legacyApi, 'getAgentApi').mockReturnValue(
+    createAgentAPI('/api/v1', () => ({}), fetchHistory)
+  )
+  useAgentsStore.setState({ agents: [agent, previous] })
+  useChatStore.setState(useChatStore.getInitialState())
+
+  const visibleHistory = () =>
+    [previousHistory, ...historyIds].filter((id) => document.body.textContent?.includes(id))
+  const visibleError = () => document.querySelector('[role="alert"]')?.textContent ?? null
+  let firstSwitchCommit: { history: string[]; error: string | null } | undefined
+  const chat = (id: string) => (
+    <Profiler
+      id="chat"
+      onRender={() => {
+        if (id === agent.id)
+          firstSwitchCommit ??= { history: visibleHistory(), error: visibleError() }
+      }}
+    >
+      <ChatView agentId={id} />
+    </Profiler>
+  )
+  const { rerender, unmount } = render(chat(previous.id))
+  if (latestFails) expect(await screen.findByRole('alert')).toBeVisible()
+  else expect(await screen.findByText(previousHistory)).toBeVisible()
+  for (const { id } of agents) rerender(chat(id))
+  expect(fetchHistory.mock.calls.map(([url]) => url)).toEqual([previous, ...agents].map(historyUrl))
+  // Passive cleanup can erase stale content after the first commit for the new Agent.
+  expect
+    .soft(firstSwitchCommit, 'the first commit after switching Agents')
+    .toEqual({ history: [], error: null })
+
+  const statuses = latestFails ? [200, 500, 404] : [403, 200, 200]
+  for (const [completed, index] of order.entries()) {
+    await act(async () => {
+      replies[index].resolve(
+        statuses[index] === 200
+          ? historyResponse(agents[index], historyIds[index])
+          : historyFailure(statuses[index])
+      )
+    })
+    const latestFinished = order.indexOf(2) <= completed
+    const history = latestFinished && !latestFails ? [historyIds[2]] : []
+    const error =
+      latestFinished && latestFails
+        ? expect.stringContaining('This agent or conversation may have changed.')
+        : null
+    const cli = Boolean(agent.cliTool)
+    const state = useChatStore.getState()
+    const step = `${historyUrl(agent)}, ${historyUrl(previous)}, order ${order}, completed ${index}, latest HTTP ${statuses[2]}`
+    expect
+      .soft(
+        {
+          turns: state.turns.map(({ id }) => id),
+          messages: state.messages.map(({ id }) => id),
+          loading: state.loading,
+          messagesLoading: state.messagesLoading,
+          error: state.error,
+        },
+        `${step}: stored history`
+      )
+      .toEqual({
+        turns: cli ? history : [],
+        messages: cli ? [] : history,
+        loading: cli && !latestFinished,
+        messagesLoading: !cli && !latestFinished,
+        error,
+      })
+    expect
+      .soft({ history: visibleHistory(), error: visibleError() }, `${step}: visible history`)
+      .toEqual({ history, error })
+  }
+
+  rerender(chat(previous.id))
+  expect(fetchHistory.mock.lastCall?.[0]).toBe(historyUrl(previous))
+  unmount()
+  await act(async () => afterClose.resolve(historyResponse(previous, 'History after closing')))
+  expect
+    .soft(useChatStore.getState(), 'a read cannot repopulate the store after unmount')
+    .toMatchObject({
+      turns: [],
+      messages: [],
+      loading: false,
+      messagesLoading: false,
+      error: null,
+    })
 })

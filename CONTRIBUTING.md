@@ -95,6 +95,42 @@ Test sources are type-checked too. `npm run typecheck:tests` checks every `.ts` 
 
 For npm dependency updates, run `npm audit --audit-level=high` from the repository root with access to the configured registry. The required Dependency Audit check fails on high or critical findings or if npm cannot complete the audit. Lower-severity findings remain visible in the report.
 
+### Deploy-release PostgreSQL tests
+
+The required **Integration Tests** job runs the deploy-release suite against a disposable PostgreSQL 18 service on the job's Docker network.
+The job requires at least 13 passing cases and fails if any case in the suite is skipped.
+The `junit-integration-report` artifact contains the results.
+
+Local runs of `npm run test:integration` skip this suite unless you supply its PostgreSQL settings.
+For a local run, use Bash with Docker and Node.js 24 from the repository root.
+Run `npm ci` before the first run.
+Run one copy of this suite at a time per Docker daemon because the SQL helpers use fixed names.
+Use a fresh server because the suite creates and deletes test databases.
+
+```bash
+(
+  set -e
+  network="$(docker network create --internal "rehearsal-1319-$$-$RANDOM")"
+  pg_id=''
+  trap 'if [ -n "$pg_id" ]; then docker rm -f "$pg_id" >/dev/null; fi; docker network rm "$network" >/dev/null' EXIT
+  pw="$(node -p "require('node:crypto').randomBytes(18).toString('hex')")"
+  pg_id="$(docker run -d --rm --network "$network" --network-alias postgres \
+    --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD="$pw" postgres:18-alpine)"
+  for _ in {1..30}; do
+    if docker exec "$pg_id" pg_isready -q -h 127.0.0.1 -U postgres; then
+      break
+    fi
+    sleep 1
+  done
+  docker exec "$pg_id" pg_isready -h 127.0.0.1 -U postgres
+  FORGE_DEPLOY_IT_NETWORK="$network" FORGE_DEPLOY_IT_PGHOST=postgres \
+    FORGE_DEPLOY_IT_PGPASSWORD="$pw" npm run test:integration -- tests/integration/deploy-release-pg.test.ts
+)
+```
+
+The disposable server has no published ports.
+Expect every case in `deploy-release-pg.test.ts` to pass.
+
 ### Deploy release tests
 
 With npm dependencies installed, run the first-deploy and bind-address cases
