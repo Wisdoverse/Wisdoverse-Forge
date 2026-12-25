@@ -95,7 +95,7 @@
     },
     "89790d902711bdc43943cc57e7b7b6f40c532703": {
       "class": "concurrency-timing",
-      "property": null
+      "property": "prop_concurrency_timing_redis_recovers_across_availability_changes"
     },
     "7acb223ed39fb01901cc40a9d3e620be74521899": {
       "class": "state-machine",
