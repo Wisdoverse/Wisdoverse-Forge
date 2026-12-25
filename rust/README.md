@@ -150,6 +150,12 @@ Each named integration step enforces its required pass count.
 | Platform CLI                | Workspace tests run the Rust binary against HTTP and output fixtures. A supplied Go binary adds optional comparisons. |
 | Buildx context header       | A local socket accepts a request for a workspace-relative context.                                                    |
 
+Job queue workers poll for committed jobs that are due. Rolled-back enqueues
+leave no job to claim. Migration 073 removed the unused `new_job` notification.
+The queue contract test pairs transaction commit and rollback with direct job
+priorities above and below the transactional job. Each case checks claim order
+and verifies the retired notification stays absent through a committed marker.
+
 Run `python3 scripts/check-rust-test-skips.py` from the repository root to check formatted Rust test functions for explicit
 early success returns. This guard covers the common `return;` and `return Ok(())` forms. Assertions still need to cover
 the result of each operation, including branches that reach the end of the function.
