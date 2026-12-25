@@ -80,6 +80,20 @@ The workspace suites cover:
 - WAL buffer resilience
 - Type system invariants
 
+### Agent lifecycle lock test
+
+Set `DATABASE_URL` to a disposable PostgreSQL 18 instance with a role that can
+create and drop SQLx test databases. Run this command from `rust/`.
+
+```sh
+cargo test -p agentforge-api --lib -- \
+  services::agent_container_control::tests::post_start_sweep_can_reacquire_lifecycle_only_after_finish_commit --exact
+```
+
+Expect one passing test. A separate PostgreSQL connection checks that the lock
+is held before the lifecycle transaction finishes and can be acquired after it
+finishes. PostgreSQL also reports that the holder transaction committed.
+
 ### Redis presence integration tests
 
 Start a disposable Redis instance and set `REDIS_TEST_URL` to its URL. From `rust/`, run:

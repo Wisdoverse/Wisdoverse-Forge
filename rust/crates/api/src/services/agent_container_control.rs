@@ -1226,6 +1226,8 @@ async fn remove_container_for_replacement(docker: &DockerClient, container_id: &
 
 #[cfg(test)]
 mod tests {
+    use sqlx::Acquire;
+
     use super::*;
 
     #[test]
@@ -1299,18 +1301,34 @@ mod tests {
     #[sqlx::test(migrations = "../db/migrations")]
     async fn post_start_sweep_can_reacquire_lifecycle_only_after_finish_commit(pool: PgPool) {
         let agent_id = Uuid::new_v4();
-        let mut lifecycle = pool.begin().await.unwrap();
+        let mut holder = pool.acquire().await.unwrap();
+        let mut observer = pool.acquire().await.unwrap();
+        let mut lifecycle = holder.begin().await.unwrap();
         agentforge_db::lock_agent_lifecycle_in_tx(&mut lifecycle, agent_id).await.unwrap();
 
-        // `start`/`replace_if_idle` now call participant registration (which may
-        // sweep and claim a queued task) only after this commit helper returns.
+        let transaction_id: String =
+            sqlx::query_scalar("SELECT pg_current_xact_id()::text").fetch_one(&mut *lifecycle).await.unwrap();
+        let try_lifecycle_lock = || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended('agent-lifecycle:' || $1::text, 0))",
+            )
+            .bind(agent_id)
+        };
+        assert!(
+            !try_lifecycle_lock().fetch_one(&mut *observer).await.unwrap(),
+            "the Agent lifecycle transaction must hold the expected lock"
+        );
+
         finish_lifecycle(lifecycle, Ok(())).await.unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            let mut sweep_claim = pool.begin().await.unwrap();
-            agentforge_db::lock_agent_lifecycle_in_tx(&mut sweep_claim, agent_id).await.unwrap();
-            sweep_claim.rollback().await.unwrap();
-        })
-        .await
-        .expect("post-commit queued-task sweep must not self-deadlock on the Agent lifecycle lock");
+        assert!(
+            try_lifecycle_lock().fetch_one(&mut *observer).await.unwrap(),
+            "the observer must acquire the Agent lifecycle lock after finish_lifecycle"
+        );
+        let outcome: String = sqlx::query_scalar("SELECT pg_xact_status($1::text::xid8)")
+            .bind(transaction_id)
+            .fetch_one(&mut *observer)
+            .await
+            .unwrap();
+        assert_eq!(outcome, "committed", "finish_lifecycle must commit the holder transaction");
     }
 }
