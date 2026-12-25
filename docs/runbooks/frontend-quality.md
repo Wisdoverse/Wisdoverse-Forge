@@ -138,6 +138,30 @@ With four teams in each of two stale results, the fixture reduces project
 requests from nine to one. The current selection supplies the one remaining request.
 The guard discards late results from requests that already started.
 
+## Agent chat history request order
+
+Switching Agents hides the previous history and error on the first rendered
+update. Only the latest history request may publish results or change the
+loading state, including when a user opens Agent A, switches to Agent B, and
+returns to Agent A. Closing the chat invalidates pending reads.
+
+The property runs the chat view and store through all six completion orders
+for A → B → A, with both Provider and Container CLI Agents at A and B. Two
+response patterns exercise stale successes and failures while the latest request
+is pending and after it settles. The test checks the first render after switching,
+the store and visible chat after each response, and the store after closing.
+Run from the repository root.
+
+```sh
+npm run test:unit -- tests/unit/app/ChatView.test.tsx -t prop_ui_state_latest_agent_history_wins
+```
+
+The same 48 cases pass at the #1374 fix (`5d9aab1c`) and fail at its parent
+(`4935596a`). For example, with two Provider Agents and completions in request
+order, the parent briefly shows B's loaded history at the switch to A. When the
+older A request fails, its error appears and A stops loading even though the
+latest request is still pending. B's late response then appears in A's transcript.
+
 ## Clear chat request order
 
 Start a clear in Agent A, then open Agent B while the request is pending.
