@@ -164,7 +164,7 @@ async fn assert_retirement_recheck(pool: PgPool, edit_sql: &str, expected_progre
         .execute(&pool)
         .await
         .expect("seed org");
-    sqlx::query("INSERT INTO users (id, email) VALUES ($1, 'retire3@example.com')")
+    sqlx::query("INSERT INTO users (id, email) VALUES ($1, 'dev@example.com')")
         .bind(user_id)
         .execute(&pool)
         .await
