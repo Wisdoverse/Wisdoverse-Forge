@@ -115,6 +115,74 @@ mod tests {
     }
 
     #[test]
+    fn prop_agent_permissions_match_subject_templates() {
+        let ids = [0, u128::MAX, 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210]
+            .into_iter()
+            .chain((0..u128::BITS).map(|bit| 1u128 << bit));
+        let stream = "ORCHESTRATION_ASSIGNMENTS";
+
+        for id in ids.map(Uuid::from_u128) {
+            let uuid = id.hyphenated().to_string();
+            let durable = format!("orch-assignment-{}", uuid.replace('-', ""));
+            for kind in [RuntimeKind::Container, RuntimeKind::Cli, RuntimeKind::Api] {
+                let slug = match kind {
+                    RuntimeKind::Container => "container",
+                    RuntimeKind::Cli => "cli",
+                    RuntimeKind::Api => "api",
+                };
+                let permissions = build_agent_permissions(id, kind);
+                let lists = [
+                    (
+                        "pub_allow",
+                        permissions.pub_allow,
+                        vec![
+                            format!("events.ingest.{slug}.{uuid}"),
+                            format!("events.ingest.{uuid}"),
+                            format!("sidecar.{uuid}.heartbeat"),
+                            format!("orchestration.result.{slug}.{uuid}"),
+                            format!("orchestration.result.{uuid}"),
+                            format!("creds.{uuid}"),
+                            format!("$JS.API.CONSUMER.CREATE.{stream}.{durable}.orchestration.assigned.{uuid}"),
+                            format!("$JS.API.CONSUMER.CREATE.{stream}.{durable}.orchestration.assigned.{slug}.{uuid}"),
+                            format!("$JS.API.CONSUMER.INFO.{stream}.{durable}"),
+                            format!("$JS.API.CONSUMER.MSG.NEXT.{stream}.{durable}"),
+                            format!("$JS.ACK.{stream}.{durable}.>"),
+                            "_INBOX.>".into(),
+                        ],
+                    ),
+                    (
+                        "pub_deny",
+                        permissions.pub_deny,
+                        ["$SYS.>", "$SRV.>", "broadcast.>", "orchestration.assigned.>"]
+                            .into_iter()
+                            .map(String::from)
+                            .collect(),
+                    ),
+                    (
+                        "sub_allow",
+                        permissions.sub_allow,
+                        vec![
+                            format!("sidecar.{uuid}.cmd"),
+                            format!("orchestration.assigned.{uuid}"),
+                            "_INBOX.>".into(),
+                        ],
+                    ),
+                    (
+                        "sub_deny",
+                        permissions.sub_deny,
+                        ["$SYS.>", "$SRV.>", "broadcast.>"].into_iter().map(String::from).collect(),
+                    ),
+                ];
+                for (list, mut actual, mut expected) in lists {
+                    actual.sort_unstable();
+                    expected.sort_unstable();
+                    assert_eq!(actual, expected, "{list} for {kind:?} Agent {uuid}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn permissions_contain_own_uuid_subjects() {
         let a = uuid_of("11111111-2222-3333-4444-555555555555");
         let perms = build_agent_permissions(a, RuntimeKind::Container);
