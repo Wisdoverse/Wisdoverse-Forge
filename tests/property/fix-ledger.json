@@ -438,7 +438,7 @@
     },
     "7f3e3af091d79032f332f69cb769d2b33e4ad6a4": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_jobs_poll_without_new_job_notifications"
     },
     "03a0d785307490187a8f4dd2748511a30708681d": {
       "class": "error-classification",

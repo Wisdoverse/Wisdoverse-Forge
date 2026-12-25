@@ -365,6 +365,54 @@ mod tests {
         assert!(!fn_exists, "notify_new_job function must be dropped by migration 073");
     }
 
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn prop_migration_schema_jobs_poll_without_new_job_notifications(pool: PgPool) {
+        use sqlx::postgres::PgListener;
+        use std::time::Duration;
+
+        let fence = "job_queue_test_fence";
+        let due = Some(DateTime::<Utc>::UNIX_EPOCH);
+        let mut listener = PgListener::connect_with(&pool).await.unwrap();
+        listener.listen("new_job").await.unwrap();
+        listener.listen(fence).await.unwrap();
+
+        for (commit, direct_priority) in [(false, 1), (false, 3), (true, 1), (true, 3)] {
+            let queue = format!("poll_contract_{commit}_{direct_priority}");
+            let direct_payload = serde_json::json!({"origin": "direct"});
+            let direct =
+                enqueue(&pool, &queue, direct_payload.clone(), direct_priority, due, None, 3).await.unwrap().unwrap();
+
+            let transactional_payload = serde_json::json!({"origin": "transaction"});
+            let mut tx = pool.begin().await.unwrap();
+            let transactional =
+                enqueue_in_tx(&mut tx, &queue, transactional_payload.clone(), 2, due, None, 3).await.unwrap().unwrap();
+            let mut expected = vec![(direct_priority, direct, direct_payload)];
+            if commit {
+                tx.commit().await.unwrap();
+                expected.push((2, transactional, transactional_payload));
+            } else {
+                tx.rollback().await.unwrap();
+            }
+            expected.sort_by_key(|(priority, _, _)| std::cmp::Reverse(*priority));
+
+            for (_, id, payload) in expected {
+                let job = dequeue(&pool, &queue, "worker-test").await.unwrap().expect("committed job is pollable");
+                assert_eq!(job.id, id, "{queue}");
+                assert_eq!(job.payload, payload, "{queue}");
+            }
+            assert!(dequeue(&pool, &queue, "worker-test").await.unwrap().is_none(), "{queue}");
+
+            // PostgreSQL delivers notifications in commit order, so this marker follows either enqueue.
+            sqlx::query("SELECT pg_notify($1, $2)").bind(fence).bind(&queue).execute(&pool).await.unwrap();
+            let notification = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+                .await
+                .expect("committed fence must arrive")
+                .unwrap();
+            assert_eq!(notification.channel(), fence, "unexpected notification before committed fence for {queue}");
+            assert_eq!(notification.payload(), queue);
+        }
+    }
+
     /// Helper: read the live `attempts`/`status` of a job row.
     async fn attempts_and_status(pool: &PgPool, id: Uuid) -> (i32, String) {
         sqlx::query_as("SELECT attempts, status FROM job_queue WHERE id = $1")
