@@ -135,7 +135,7 @@ async fn main() -> Result<()> {
     // histogram, so no `_bucket{le=...}` series exist and the dashboard's
     // histogram_quantile() / SLO _bucket rate queries return nothing.
     let prometheus_handle = Arc::new(
-        PrometheusBuilder::new()
+        configure_event_ingest_metrics(PrometheusBuilder::new())?
             .set_buckets_for_metric(
                 Matcher::Full("http_request_duration_seconds".to_owned()),
                 &agentforge_api::observability::http_metrics::HTTP_DURATION_BUCKETS,
@@ -160,6 +160,8 @@ async fn main() -> Result<()> {
     agentforge_jobs::register_metrics();
     agentforge_infra::redis_client::register_metrics();
     agentforge_api::observability::register_http_metrics();
+    agentforge_api::gateway::ws::register_metrics();
+    agentforge_api::routes::metrics::register_metrics();
     agentforge_api::services::cli_auth_proxy::register_cli_auth_proxy_metrics();
     agentforge_api::services::usage_analytics::register_usage_analytics_metrics();
     agentforge_api::services::project_clone_worker::register_metrics();
@@ -1213,9 +1215,30 @@ async fn shutdown_signal(shutdown_tx: watch::Sender<bool>) {
     tracing::info!("Shutdown signal received");
 }
 
+fn configure_event_ingest_metrics(builder: PrometheusBuilder) -> Result<PrometheusBuilder> {
+    builder
+        .set_buckets_for_metric(
+            Matcher::Full("agentforge_event_ingest_attempt_duration_seconds".to_owned()),
+            &agentforge_jobs::event_consumer::EVENT_INGEST_DURATION_BUCKETS,
+        )
+        .map_err(|err| anyhow!("configure agentforge_event_ingest_attempt_duration_seconds buckets: {err}"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{RunMode, parse_run_mode};
+    use super::{PrometheusBuilder, RunMode, configure_event_ingest_metrics, parse_run_mode};
+
+    #[test]
+    fn prometheus_exports_event_ingest_duration_buckets() {
+        let recorder = configure_event_ingest_metrics(PrometheusBuilder::new()).unwrap().build_recorder();
+        metrics::with_local_recorder(&recorder, || {
+            metrics::histogram!("agentforge_event_ingest_attempt_duration_seconds").record(0.003);
+        });
+        let scrape = recorder.handle().render();
+        assert!(scrape.contains("agentforge_event_ingest_attempt_duration_seconds_bucket{le=\"0.001\"} 0"));
+        assert!(scrape.contains("agentforge_event_ingest_attempt_duration_seconds_bucket{le=\"0.005\"} 1"));
+        assert!(scrape.contains("agentforge_event_ingest_attempt_duration_seconds_count 1"));
+    }
 
     #[test]
     fn parse_run_mode_defaults_to_serve() {

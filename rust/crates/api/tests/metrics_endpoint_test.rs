@@ -10,10 +10,11 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use agentforge_api::test_support::{mint_test_jwt, test_app_with_mock_provider};
+use agentforge_api::test_support::{app_state_with_mock_provider, mint_test_jwt, test_app_with_mock_provider};
 
 /// Seed an org (+ workspace) and a user with the given platform-admin flag.
 async fn seed_user(pool: &PgPool, is_admin: bool) -> (Uuid, Uuid) {
@@ -41,18 +42,12 @@ async fn seed_user(pool: &PgPool, is_admin: bool) -> (Uuid, Uuid) {
     (org_id, user_id)
 }
 
-async fn metrics_status(app: &axum::Router, token: &str) -> (StatusCode, String) {
-    let res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/metrics")
-                .header("authorization", format!("Bearer {token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+async fn metrics_status(app: &axum::Router, token: Option<&str>) -> (StatusCode, String) {
+    let mut request = Request::builder().uri("/metrics");
+    if let Some(token) = token {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    let res = app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
     let status = res.status();
     let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
     (status, String::from_utf8_lossy(&bytes).into_owned())
@@ -67,8 +62,9 @@ async fn metrics_rejects_forged_admin_claim_when_db_not_admin(pool: PgPool) {
 
     // Forged / stale elevated claim: role=admin in the token, is_admin=false in DB.
     let token = mint_test_jwt(org_id, user_id, "admin");
-    let (status, _body) = metrics_status(&app, &token).await;
+    let (status, body) = metrics_status(&app, Some(&token)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "forged admin claim must not scrape /metrics");
+    assert!(!body.contains("agentforge_db_pool_connections"));
 }
 
 /// An ordinary member is likewise refused.
@@ -78,8 +74,13 @@ async fn metrics_rejects_member(pool: PgPool) {
     let app = test_app_with_mock_provider(pool, "mock", "reply").await;
 
     let token = mint_test_jwt(org_id, user_id, "member");
-    let (status, _body) = metrics_status(&app, &token).await;
+    let (status, body) = metrics_status(&app, Some(&token)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "member must not scrape /metrics");
+    assert!(!body.contains("agentforge_db_pool_connections"));
+
+    let (status, body) = metrics_status(&app, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "a request without a token must not scrape /metrics");
+    assert!(!body.contains("agentforge_db_pool_connections"));
 }
 
 /// A real platform admin (`is_admin=true`) receives the Prometheus exposition.
@@ -87,11 +88,30 @@ async fn metrics_rejects_member(pool: PgPool) {
 async fn metrics_allows_platform_admin(pool: PgPool) {
     agentforge_api::testing::emit_test_counter();
     let (org_id, user_id) = seed_user(&pool, true).await;
-    let app = test_app_with_mock_provider(pool, "mock", "reply").await;
+    let api_pool = PgPoolOptions::new()
+        .min_connections(3)
+        .max_connections(4)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("open capped API pool");
+    let mut state = app_state_with_mock_provider(pool, "mock", "reply").await;
+    state.pool = api_pool.clone();
+    let app = agentforge_api::router::create_router(state);
+    let _lease = api_pool.acquire().await.expect("hold an API pool connection during the scrape");
 
     let token = mint_test_jwt(org_id, user_id, "admin");
-    let (status, body) = metrics_status(&app, &token).await;
+    let (status, body) = metrics_status(&app, Some(&token)).await;
     assert_eq!(status, StatusCode::OK, "platform admin must scrape /metrics");
     assert!(body.contains("af_test_bootstrap_total"), "body should render the test counter");
-    assert!(body.contains("# TYPE"), "body should be Prometheus text format");
+    let has_line = |expected| body.lines().any(|line| line == expected);
+    assert!(has_line("# TYPE agentforge_db_pool_connections gauge"));
+    assert!(has_line("# TYPE agentforge_db_pool_connections_idle gauge"));
+    assert!(has_line("# TYPE agentforge_db_pool_connections_max gauge"));
+    assert!(has_line("agentforge_db_pool_connections 3"), "{body}");
+    // The admin check's connection can still be returning to the pool at sample time.
+    assert!(
+        has_line("agentforge_db_pool_connections_idle 1") || has_line("agentforge_db_pool_connections_idle 2"),
+        "{body}"
+    );
+    assert!(has_line("agentforge_db_pool_connections_max 4"), "{body}");
 }

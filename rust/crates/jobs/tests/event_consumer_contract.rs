@@ -655,6 +655,9 @@ async fn malformed_event_envelope_is_recorded_as_a_dead_event(pool: PgPool) {
     // worker must dead-letter (source="events.ingest", reason="envelope_decode_failed")
     // before it acks. Pre-decode, so org_id is NULL and the DB is never touched
     // by the handler — only the recorder is exercised.
+    let metrics_recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let scrape = metrics_recorder.handle();
+    let _guard = metrics::set_default_local_recorder(&metrics_recorder);
     let client = nats_support::connect().await;
     ensure_events_stream(client.clone()).await;
 
@@ -696,5 +699,122 @@ async fn malformed_event_envelope_is_recorded_as_a_dead_event(pool: PgPool) {
     assert!(excerpt.len() <= DEAD_EVENT_PAYLOAD_MAX_BYTES, "excerpt truncated at the cap");
 
     let _ = shutdown_tx.send(true);
-    let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+    tokio::time::timeout(Duration::from_secs(2), handle).await.expect("worker did not shut down").unwrap();
+    assert!(
+        scrape.render().lines().any(|line| line == "agentforge_event_ingest_attempt_duration_seconds_count 1"),
+        "completed malformed delivery must be exported once",
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "deletes the EVENTS durable; run alone against a disposable NATS_TEST_URL"]
+async fn event_ingest_metrics_observe_a_stalled_delivery_and_broker_sample_loss() {
+    use agentforge_jobs::event_consumer::EVENT_INGEST_DURATION_BUCKETS;
+    use metrics_exporter_prometheus::{Matcher, PrometheusBuilder};
+
+    const DURATION: &str = "agentforge_event_ingest_attempt_duration_seconds";
+    const COUNT: &str = "agentforge_event_ingest_attempt_duration_seconds_count";
+    const PENDING: &str = "agentforge_event_ingest_pending";
+    const ACK_PENDING: &str = "agentforge_event_ingest_ack_pending";
+    const LAST_SUCCESS: &str = "agentforge_event_ingest_backlog_last_success_timestamp_seconds";
+
+    struct PausedDeadEventRecorder(tokio::sync::Semaphore);
+    #[async_trait]
+    impl DeadEventRecorder for PausedDeadEventRecorder {
+        async fn record(&self, _: DeadEvent) {
+            self.0.acquire().await.unwrap().forget();
+        }
+    }
+
+    fn sample(scrape: &str, name: &str) -> Option<f64> {
+        scrape.lines().find_map(|line| {
+            let (key, value) = line.split_once(' ')?;
+            (key == name).then(|| value.parse().unwrap())
+        })
+    }
+
+    async fn wait_until(mut condition: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while !condition() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("metric did not reach expected state before timeout");
+    }
+
+    let recorder = PrometheusBuilder::new()
+        .set_buckets_for_metric(Matcher::Full(DURATION.to_owned()), &EVENT_INGEST_DURATION_BUCKETS)
+        .unwrap()
+        .build_recorder();
+    let scrape = recorder.handle();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    agentforge_jobs::register_metrics();
+
+    let client = nats_support::connect().await;
+    ensure_events_stream(client.clone()).await;
+    let js = jetstream::new(client.clone());
+    let pool = PgPool::connect_lazy("postgres://unused@127.0.0.1/unused").unwrap();
+    let paused = Arc::new(PausedDeadEventRecorder(tokio::sync::Semaphore::new(0)));
+    let worker = EventStreamWorker::connect(pool, client).await.unwrap().with_dead_event_recorder(paused.clone());
+    let initial = scrape.render();
+    for metric in [PENDING, ACK_PENDING, LAST_SUCCESS, COUNT] {
+        assert_eq!(sample(&initial, metric), None);
+    }
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let worker = tokio::spawn(worker.run(shutdown_rx));
+    wait_until(|| sample(&scrape.render(), LAST_SUCCESS).is_some()).await;
+    let idle = scrape.render();
+    assert_eq!(sample(&idle, PENDING), Some(0.0));
+    assert_eq!(sample(&idle, ACK_PENDING), Some(0.0));
+
+    let subject = format!("events.ingest.{}", Uuid::now_v7());
+    js.publish(subject.clone(), "malformed".into()).await.unwrap().await.unwrap();
+    wait_until(|| sample(&scrape.render(), ACK_PENDING) == Some(1.0)).await;
+    assert_eq!(sample(&scrape.render(), PENDING), Some(0.0));
+
+    for _ in 0..33 {
+        js.publish(subject.clone(), "malformed".into()).await.unwrap().await.unwrap();
+    }
+    wait_until(|| {
+        let snapshot = scrape.render();
+        sample(&snapshot, PENDING) == Some(33.0) && sample(&snapshot, ACK_PENDING) == Some(1.0)
+    })
+    .await;
+    assert_eq!(sample(&scrape.render(), COUNT), None, "unfinished attempt must not be recorded");
+
+    paused.0.add_permits(34);
+    wait_until(|| sample(&scrape.render(), COUNT) == Some(34.0)).await;
+    let completed = scrape.render();
+    for bound in EVENT_INGEST_DURATION_BUCKETS {
+        assert!(sample(&completed, &format!("{DURATION}_bucket{{le=\"{bound}\"}}")).is_some());
+    }
+    assert_eq!(sample(&completed, &format!("{DURATION}_bucket{{le=\"+Inf\"}}")), Some(34.0));
+    assert!(
+        sample(&completed, &format!("{DURATION}_bucket{{le=\"1\"}}")).unwrap() < 34.0,
+        "duration must include the time spent waiting for the dead-event recorder",
+    );
+
+    wait_until(|| {
+        let snapshot = scrape.render();
+        sample(&snapshot, PENDING) == Some(0.0) && sample(&snapshot, ACK_PENDING) == Some(0.0)
+    })
+    .await;
+    js.publish(subject, "malformed".into()).await.unwrap().await.unwrap();
+    wait_until(|| sample(&scrape.render(), ACK_PENDING) == Some(1.0)).await;
+    let stream = js.get_stream(EVENTS_STREAM).await.unwrap();
+    stream.delete_consumer("event-processor").await.unwrap();
+    let last = scrape.render();
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    let stale = scrape.render();
+    for metric in [PENDING, ACK_PENDING, LAST_SUCCESS] {
+        assert_eq!(sample(&stale, metric), sample(&last, metric), "failed probe changed {metric}");
+    }
+    let timestamp = sample(&stale, LAST_SUCCESS).unwrap();
+    assert!(chrono::Utc::now().timestamp_millis() as f64 / 1000.0 - timestamp > 15.0);
+
+    shutdown_tx.send(true).unwrap();
+    paused.0.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(3), worker).await.expect("worker did not shut down").unwrap();
 }

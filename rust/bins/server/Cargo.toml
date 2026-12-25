@@ -30,4 +30,5 @@ secrecy.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+metrics.workspace = true
 agentforge-api = { path = "../../crates/api", features = ["test-support"] }

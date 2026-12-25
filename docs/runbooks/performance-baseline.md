@@ -22,7 +22,7 @@ Use the job duration when evaluating the 420-second CI target. Record the runner
 | HTML-linked CSS                                                                 | Same artifact, one stylesheet                                            | 18,538 bytes gzip                                                                                                                  |
 | Authenticated `/tasks` shell                                                    | `238c172f`, October 10 reference profile, 20 valid browser contexts      | 2,921 ms p75. See [browser setup and results](frontend-quality.md#local-validation-2026-10-10).                                    |
 | Assignment enqueue to publish                                                   | `82703868`, 100 deliveries acknowledged on both JetStream subjects       | 5.304 ms p50 and 131.407 ms p99 through commit visibility. See [the assignment cohort](#hosted-assignment-sample-december-2-2026). |
-| Ingest, JetStream consumer backlog, WebSocket shedding, database pool occupancy | December 1, before the F1 instrumentation phase                          | Unmeasured, blocked by F1. See [SLI coverage](observability-slo.md#not-implemented-indicators).                                    |
+| Ingest, JetStream consumer backlog, WebSocket shedding, database pool occupancy | Historical baseline, December 1, 2026                                    | Unmeasured in that baseline. See [current API instrumentation](observability-slo.md#event-processing-and-jetstream-backlog).       |
 
 ## Hosted shell and database sample, December 1, 2026
 
@@ -128,6 +128,39 @@ node scripts/measure-api-latency.mjs before.prom after.prom
 ```
 
 Each row reports the method, matched route, observation count, and estimated p95 and p99 in milliseconds. The estimator interpolates within cumulative histogram buckets. The first bucket spans zero to 25 ms. A null estimate can indicate zero observations, an incompatible interval, or a percentile above the largest finite bucket. Read the row status before comparing results. Discard both snapshots after a restart, even if the counters now exceed their old values. Keep raw scrapes private.
+
+## Measure event processing and JetStream backlog
+
+Use a disposable environment for a baseline run. Scrape the same API process
+before and after a fixed event workload, and scrape periodically during the run
+to capture backlog. Record the revision, workload and interval, the number of
+completed delivery attempts from the histogram `_count` delta, p95 and p99
+from the bucket deltas, and the peak fresh pending and acknowledgement-pending
+counts. Include the sampling interval and any gaps in fresh data. A run with
+zero completed attempts has no processing percentile.
+
+The [metric definitions and freshness check](observability-slo.md#event-processing-and-jetstream-backlog)
+cover the `EVENTS/event-processor` durable. Before the workload, a successful
+idle probe should report zero for both backlog counts. The histogram measures
+individual completed attempts and excludes time spent waiting for delivery.
+Compare runs with the same delivery and retry mix. Preserve the scrapes so
+operators can check apparent tail changes against attempt count and backlog.
+
+To verify the instrumentation, start a disposable JetStream broker and set
+`NATS_TEST_URL` to its client URL. The test removes the `event-processor`
+durable and must run alone against that broker. It needs no database fixture.
+
+```sh
+cargo test --manifest-path rust/Cargo.toml --locked -p agentforge-jobs \
+  --test event_consumer_contract event_ingest_metrics_observe_a_stalled_delivery_and_broker_sample_loss \
+  -- --exact --ignored
+```
+
+The disposable-broker test checks backlog during a stalled attempt, backlog
+after draining, and a stale observation after the durable is removed. The
+regular Rust test suite verifies that a completed delivery is counted and that
+the API's Prometheus configuration exports duration buckets. This is one F1 slice. A workload baseline and the remaining F1 signals are still
+needed before proceeding with F6 backpressure changes.
 
 ## Measure queue and database work
 
