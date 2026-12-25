@@ -353,7 +353,7 @@
     },
     "d35a66cadb9e84f3a7c8a932016c35d5a695e7d9": {
       "class": "parsing-bounds",
-      "property": null
+      "property": "prop_parsing_bounds_attention_requests_follow_bounded_queue"
     },
     "5d62fd767c867d21f661e5d42189023497b9f2fa": {
       "class": "ui-state",

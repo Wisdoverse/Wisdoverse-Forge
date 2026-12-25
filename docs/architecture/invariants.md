@@ -86,6 +86,19 @@ The derivation covers the supplied inputs. It does not cover authentication, clo
 The fixed tests exercise both policy edges and the opposite and equal signed extrema.
 The property test compares sampled inputs with independent `i128` arithmetic and the literal 300.
 
+### Attention requests
+
+The activity feed keeps the newest 100 attention requests in arrival order.
+Each request has a distinct dismissal ID, including requests received in the
+same millisecond. Dismissing a request leaves the other entries in order.
+
+`prop_parsing_bounds_attention_requests_follow_bounded_queue` in
+`tests/unit/app/attentionBounds.test.ts` checks cap boundaries, a same-millisecond
+burst, and interleaved arrivals and dismissals through WebSocket dispatch and
+the feed store. This is tested by example for #1411. The property covers the
+attention retention and ID fixes from #949 (F072). The user ID parse cache from
+#949 (F073) is outside its scope.
+
 ## Wire contracts
 
 | Invariant                                                                                                                                                                                 | Guard today                                                                                                                                       | Strength                                  | Tracking issue |
