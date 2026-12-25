@@ -241,15 +241,21 @@ ledger mapping empty when that evidence does not cover the recorded defect.
 
 #### WAL drain replay
 
-Start a disposable JetStream broker and set `NATS_TEST_URL` to its URL.
-Use the [local JetStream setup](rust/README.md#jetstream-integration-tests) if
-you need a broker. From the repository root, run the same sidecar property as CI.
+Start a fresh, disposable JetStream broker with no streams. Use the broker
+startup commands in the [local JetStream setup](rust/README.md#jetstream-integration-tests).
+Set `NATS_TEST_URL` to the new broker's URL.
+
+From the repository root, run the property before any suite that creates the
+`EVENTS` stream. Its capture subject overlaps the `EVENTS` subject filter.
 
 ```bash
 cd rust
 cargo test --locked -p agentforge-sidecar --features nats-test \
-  prop_idempotency_dedup_wal_drain_defers_live_records
+  unix_socket_listener::tests::prop_idempotency_dedup_wal_drain_defers_live_records -- --exact
 ```
+
+Expect one passing test. The test removes its capture stream on success.
+If the test fails, start a fresh disposable broker before you retry.
 
 The test checks the event IDs stored by JetStream for all 16 splits of four WAL
 records into recent and recovered records. It drains once within the recent
