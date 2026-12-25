@@ -79,6 +79,7 @@ import {
   faultMatrix,
   goodPreflight,
   invariantErrors,
+  outcomeErrors,
 } from '../../support/deploy-release/simulate.js'
 
 const root = path.resolve(import.meta.dirname, '../../..')
@@ -1056,7 +1057,8 @@ describe('state machine end to end (fake executor)', () => {
     const results = await faultMatrix()
     expect(results.length).toBeGreaterThan(200)
     expect(results.filter((r) => r.errors.length > 0)).toEqual([])
-    const happy = ctxFor(createWorld(), {})
+    const happyWorld = createWorld()
+    const happy = ctxFor(happyWorld, {})
     expect(await deploy(happy)).toBe(EXIT.OK)
     const summary = results.find((r) => r.name.startsWith('recovery sweep:'))
     const stats = summary?.stats
@@ -1075,6 +1077,28 @@ describe('state machine end to end (fake executor)', () => {
       expect(own.map((r) => r.name)).toContain(`${w.label}; recover; recover`)
       expect(own.length, w.label).toBe(1 + w.ran)
     }
+
+    const stopped = structuredClone(happyWorld.agents[1])
+    expect(stopped.running).toBe(false)
+    const wrongLabel = {
+      ...stopped,
+      labels: { 'agentforge.agent_id': '0a1b2c3d-0000-4000-8000-000000000009' },
+    }
+    const older = { ...stopped, created: '2026-11-23T23:59:00.000Z' }
+    const rolledBack = createWorld()
+    expect(await deploy(ctxFor(rolledBack, {}, fakeConfig({ simulateVerifyFailure: true })))).toBe(
+      EXIT.ROLLED_BACK
+    )
+    expect(outcomeErrors({ ...rolledBack, agents: [stopped] }, 'prev')).toEqual([
+      'an agent container of the discarded release survived the rollback',
+    ])
+    expect(outcomeErrors({ ...rolledBack, agents: [wrongLabel, older] }, 'prev')).toEqual([])
+
+    const restarted = structuredClone(happyWorld)
+    restarted.agents = [stopped, wrongLabel, structuredClone(stopped), older]
+    fakeExecutor(restarted).run({ op: 'start', rev: NEXT })
+    expect(restarted.agents).toEqual([wrongLabel, older, ...happyWorld.agents])
+    expect(restarted.agents[3].labels).not.toBe(happyWorld.agents[1].labels)
   }, 120_000)
 
   it('rehearsal D: snapshot unavailable during rollback -> recovery_required, deploy refuses, recover after repair', async () => {

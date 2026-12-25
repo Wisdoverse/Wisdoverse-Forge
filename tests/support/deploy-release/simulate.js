@@ -30,7 +30,15 @@ const NEW_AGENTS = [
   agent('00000000-0000-4000-8000-000000000003', '2026-11-24T00:06:00.000Z', false),
 ]
 
-const TRACKED_VOLUMES = ['forge_nats-data', 'forge_agentforge-uploads']
+const isNewReleaseAgent = (candidate) =>
+  NEW_AGENTS.some(
+    (a) =>
+      candidate.name === a.name &&
+      candidate.created === a.created &&
+      candidate.labels?.['agentforge.agent_id'] === a.labels['agentforge.agent_id']
+  )
+
+const SNAPSHOT_VOLUMES = ['forge_nats-data', 'forge_agentforge-uploads']
 
 const IDENTITY = 'c'.repeat(64)
 const PREV_INPUTS = {
@@ -99,10 +107,10 @@ export function createWorld() {
     nextOid: 200,
     running: 'prev',
     agents: [],
-    volumes: Object.fromEntries(TRACKED_VOLUMES.map((v) => [v, 'prev'])),
+    volumes: Object.fromEntries(SNAPSHOT_VOLUMES.map((v) => [v, 'prev'])),
     // Named volumes that exist in Docker. The target adds forge_agentforge-compliance (R4).
-    dockerVolumes: new Set(TRACKED_VOLUMES),
-    volumesEver: [...TRACKED_VOLUMES],
+    dockerVolumes: new Set(SNAPSHOT_VOLUMES),
+    volumesEver: [...SNAPSHOT_VOLUMES],
     tars: {},
     webroot: 'prev',
     sqlHelper: null,
@@ -234,7 +242,7 @@ export function goodPreflight(world) {
 // SIGKILL around an op; crashWrite: index of a journal write after which the process dies.
 export function fakeExecutor(world, opts = {}) {
   const { failAt = new Set(), crash = null, crashWrite = -1, agentAppears = -1 } = opts
-  const { indexHelpers = false } = opts
+  const { indexSqlHelperOps = false } = opts
   const {
     helperDiesAt = -1,
     stopFails = false,
@@ -274,8 +282,8 @@ export function fakeExecutor(world, opts = {}) {
     thrown.push({ point, error })
     return error
   }
-  const indexed = (name, act) => () => {
-    if (!indexHelpers) {
+  const sqlHelperOp = (name, act) => () => {
+    if (!indexSqlHelperOps) {
       return act()
     }
     const k = calls
@@ -361,7 +369,10 @@ export function fakeExecutor(world, opts = {}) {
         Object.keys(world.volumes).forEach((v) => {
           world.volumes[v] = NEXT
         })
-        world.agents = [...world.agents.filter((a) => !NEW_AGENTS.includes(a)), ...NEW_AGENTS]
+        world.agents = [
+          ...world.agents.filter((a) => !isNewReleaseAgent(a)),
+          ...structuredClone(NEW_AGENTS),
+        ]
       }
     },
     verify_backend: (s) => {
@@ -433,7 +444,7 @@ export function fakeExecutor(world, opts = {}) {
         throw die(`write ${writes - 1}`, `crash after journal write ${crashWrite}`)
       }
     },
-    removeHelpers: indexed('removeHelpers', () => {
+    removeHelpers: sqlHelperOp('removeHelpers', () => {
       world.sqlHelper = null
     }),
     readStaged: () => {
@@ -460,14 +471,14 @@ export function fakeExecutor(world, opts = {}) {
       }
     },
     baseline: () => ({ findings: [], record: fakeRecord('baseline') }),
-    startSql: indexed('startSql', () => {
+    startSql: sqlHelperOp('startSql', () => {
       if (world.sqlHelper) {
         throw new Error('SQL helper name already in use')
       }
       world.sqlHelper = 'running'
       world.sqlStarts += 1
     }),
-    stopSql: indexed('stopSql', () => {
+    stopSql: sqlHelperOp('stopSql', () => {
       if (stopFails) {
         throw new Error('SQL helper still present after removal')
       }
@@ -550,9 +561,9 @@ export function outcomeErrors(world, wanted) {
   const rev = wanted === 'next' ? NEXT : wanted
   const errors = invariantErrors(world)
   const state = JSON.parse(world.stateJson)
-  const want = rev === NEXT ? 'done' : 'rolled_back'
-  if (state.attempt?.phase !== want) {
-    errors.push(`phase ${state.attempt?.phase}, expected ${want}`)
+  const expectedPhase = rev === NEXT ? 'done' : 'rolled_back'
+  if (state.attempt?.phase !== expectedPhase) {
+    errors.push(`phase ${state.attempt?.phase}, expected ${expectedPhase}`)
   }
   const dbsOk = DBS.every(
     (d) => world.databases[d.name]?.schema === rev && world.databases[d.name].allowConnections
@@ -571,28 +582,28 @@ export function outcomeErrors(world, wanted) {
   if (rev !== 'prev' && !world.dockerVolumes.has(CREATED_VOLUME)) {
     errors.push(`volume ${CREATED_VOLUME} of the new release is missing`)
   }
-  if (!TRACKED_VOLUMES.every((v) => world.dockerVolumes.has(v))) {
+  if (!SNAPSHOT_VOLUMES.every((v) => world.dockerVolumes.has(v))) {
     errors.push('a volume that existed before the attempt was removed')
   }
   world.volumesEver
     .filter((v) => !world.dockerVolumes.has(v))
     .forEach((v) => errors.push(`volume ${v} was removed`))
-  TRACKED_VOLUMES.filter((v) => world.volumes[v] !== rev).forEach((v) =>
+  SNAPSHOT_VOLUMES.filter((v) => world.volumes[v] !== rev).forEach((v) =>
     errors.push(`volume ${v} holds ${world.volumes[v]}, expected ${rev}`)
   )
   if (rev === 'prev' && state.attempt) {
     DBS.map((d) => `${d.name}__snap_${state.attempt.attemptId}`)
       .filter((name) => world.databases[name])
       .forEach((name) => errors.push(`snapshot copy ${name} was left behind`))
-  }
-  if (rev === 'prev' && state.attempt) {
     for (const d of DBS) {
       const name = `${d.name}__failed_${state.attempt.attemptId}`
-      const want = state.attempt.snapshot.complete ? world.originals[d.name] : undefined
-      if (world.databases[name]?.oid !== want) {
-        errors.push(`${name} has OID ${world.databases[name]?.oid}, expected ${want}`)
+      const expectedFailedOid = state.attempt.snapshot.complete
+        ? world.originals[d.name]
+        : undefined
+      if (world.databases[name]?.oid !== expectedFailedOid) {
+        errors.push(`${name} has OID ${world.databases[name]?.oid}, expected ${expectedFailedOid}`)
       }
-      if (want !== undefined && world.databases[name]?.allowConnections !== false) {
+      if (expectedFailedOid !== undefined && world.databases[name]?.allowConnections !== false) {
         errors.push(`${name} accepts connections`)
       }
     }
@@ -611,7 +622,7 @@ export function outcomeErrors(world, wanted) {
       }
     }
   }
-  if (rev === 'prev' && world.agents.some((a) => NEW_AGENTS.includes(a))) {
+  if (rev === 'prev' && world.agents.some(isNewReleaseAgent)) {
     errors.push('an agent container of the discarded release survived the rollback')
   }
   return errors
@@ -636,10 +647,6 @@ async function crashThenRecover(world, opts) {
   return recover(ctxFor(world, {}))
 }
 
-const cloneWorld = (world) => ({
-  ...structuredClone({ ...world, agents: [] }),
-  agents: [...world.agents],
-})
 // World and journal as one comparable string (Sets as sorted arrays, so they are compared too).
 const worldSnapshot = (world) =>
   JSON.stringify({
@@ -675,38 +682,40 @@ async function settleErrors(world, rev) {
   return errors
 }
 
-const SWEEP_FAULT_OPTIONS = ['crash', 'crashWrite']
-
-async function recoverSweep(label, firstFault, results, seen, stats) {
-  if (!Object.keys(firstFault).every((k) => SWEEP_FAULT_OPTIONS.includes(k))) {
-    throw new Error(`recoverSweep keys worlds only; option not allowed: ${Object.keys(firstFault)}`)
-  }
+/** @param {{ op: number; when: 'before' | 'after' } | { write: number }} boundary */
+async function recoverSweep(boundary, results, seen, stats) {
   stats.firstFaults += 1
+  const { label, requested, options } =
+    'write' in boundary
+      ? {
+          label: `crash after journal write ${boundary.write}`,
+          requested: `write ${boundary.write}`,
+          options: { crashWrite: boundary.write },
+        }
+      : {
+          label: `crash ${boundary.when} op ${boundary.op}`,
+          requested: `op ${boundary.op} ${boundary.when}`,
+          options: { crash: { at: boundary.op, when: boundary.when } },
+        }
   const crashed = createWorld()
-  const deployCtx = ctxFor(crashed, firstFault)
-  const first = await crashErrors(
-    deployCtx,
-    deploy(deployCtx),
-    'crashWrite' in firstFault
-      ? `write ${firstFault.crashWrite}`
-      : `op ${firstFault.crash.at} ${firstFault.crash.when}`
-  )
+  const deployCtx = ctxFor(crashed, options)
+  const first = await crashErrors(deployCtx, deploy(deployCtx), requested)
   if (first.errors.length > 0) {
     results.push({ name: `${label}: first fault`, errors: first.errors })
     return
   }
   const rev = committedPhase(crashed) ? 'next' : 'prev'
-  const firstKey = `first ${rev} ${worldSnapshot(crashed)}`
-  if (seen.has(firstKey)) {
+  const firstKey = `${rev} ${worldSnapshot(crashed)}`
+  if (seen.firstFaults.has(firstKey)) {
     stats.duplicateWorlds += 1
     return
   }
-  seen.add(firstKey)
+  seen.firstFaults.add(firstKey)
   results.push({
     name: `${label}; recover; recover`,
-    errors: await settleErrors(cloneWorld(crashed), rev),
+    errors: await settleErrors(structuredClone(crashed), rev),
   })
-  const probe = ctxFor(cloneWorld(crashed), { indexHelpers: true })
+  const probe = ctxFor(structuredClone(crashed), { indexSqlHelperOps: true })
   await recover(probe)
   const world = { label, writes: probe.exec.writes(), ops: probe.exec.calls(), points: [], ran: 0 }
   stats.worlds.push(world)
@@ -720,15 +729,15 @@ async function recoverSweep(label, firstFault, results, seen, stats) {
     }
   }
   for (const [where, requested, opts] of interruptions) {
-    const interrupted = cloneWorld(crashed)
-    const ctx = ctxFor(interrupted, { ...opts, indexHelpers: true })
+    const interrupted = structuredClone(crashed)
+    const ctx = ctxFor(interrupted, { ...opts, indexSqlHelperOps: true })
     const { errors, actual } = await crashErrors(ctx, recover(ctx), requested)
     world.points.push(...actual)
-    const key = `interrupted ${rev} ${worldSnapshot(interrupted)}`
-    if (errors.length === 0 && seen.has(key)) {
+    const key = `${rev} ${worldSnapshot(interrupted)}`
+    if (errors.length === 0 && seen.interruptions.has(key)) {
       continue
     }
-    seen.add(key)
+    seen.interruptions.add(key)
     world.ran += 1
     results.push({
       name: `${label}; recover interrupted ${where}; recover; recover`,
@@ -903,17 +912,15 @@ export async function faultMatrix() {
     }
   }
   const sweepResults = []
-  const seen = new Set()
+  const seen = { firstFaults: new Set(), interruptions: new Set() }
   const stats = { firstFaults: 0, duplicateWorlds: 0, worlds: [] }
   for (let k = 0; k < total; k += 1) {
-    for (const when of ['before', 'after']) {
-      const fault = { crash: { at: k, when } }
-      await recoverSweep(`crash ${when} op ${k}`, fault, sweepResults, seen, stats)
+    for (const when of /** @type {const} */ (['before', 'after'])) {
+      await recoverSweep({ op: k, when }, sweepResults, seen, stats)
     }
   }
   for (let w = 0; w < totalWrites; w += 1) {
-    const fault = { crashWrite: w }
-    await recoverSweep(`crash after journal write ${w}`, fault, sweepResults, seen, stats)
+    await recoverSweep({ write: w }, sweepResults, seen, stats)
   }
   const ran = stats.worlds.reduce((n, w) => n + w.ran, 0)
   sweepResults.push({
