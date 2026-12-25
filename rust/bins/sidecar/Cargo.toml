@@ -8,6 +8,9 @@ license-file.workspace = true
 name = "agentforge-sidecar"
 path = "src/main.rs"
 
+[features]
+nats-test = []
+
 [dependencies]
 agentforge-core.workspace = true
 agentforge-infra.workspace = true

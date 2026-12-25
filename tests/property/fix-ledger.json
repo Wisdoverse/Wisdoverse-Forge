@@ -414,7 +414,7 @@
     },
     "8b85c327d19bcc8a52c1f3124d53b329fb84dbd9": {
       "class": "idempotency-dedup",
-      "property": null
+      "property": "prop_idempotency_dedup_wal_drain_defers_live_records"
     },
     "ae72630348a130a6cc77d1a233e8279178479b59": {
       "class": "concurrency-timing",

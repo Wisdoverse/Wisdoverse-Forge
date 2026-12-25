@@ -682,6 +682,73 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "nats-test")]
+    #[tokio::test]
+    async fn prop_idempotency_dedup_wal_drain_defers_live_records() -> anyhow::Result<()> {
+        let url = std::env::var("NATS_TEST_URL").expect("set NATS_TEST_URL to a disposable JetStream broker");
+        let client = async_nats::connect(url).await?;
+        let js = async_nats::jetstream::new(client.clone());
+        let id = uuid::Uuid::now_v7();
+        let stream_name = format!("WAL_DRAIN_{}", id.simple());
+        let subject = format!("events.ingest.cli.{id}");
+        let barrier = format!("test.wal-drain.{id}");
+        let stream = js
+            .create_stream(async_nats::jetstream::stream::Config {
+                name: stream_name.clone(),
+                subjects: vec![subject, barrier.clone()],
+                storage: async_nats::jetstream::stream::StorageType::Memory,
+                ..Default::default()
+            })
+            .await?;
+        let publisher =
+            EventPublisher::new(client, id.to_string(), "test-secret", None, agentforge_core::RuntimeKind::Cli);
+        let mut next_sequence = 1;
+
+        const RECORDS: u64 = 4;
+        for mask in 0..(1 << RECORDS) {
+            let tmp = tempfile::tempdir()?;
+            let wal = Wal::new(Some(tmp.path().to_str().unwrap()));
+            let old_nanos = (chrono::Utc::now() - chrono::Duration::hours(1)).timestamp_nanos_opt().unwrap();
+            let (recent, recovered): (Vec<u64>, Vec<u64>) = (0..RECORDS).partition(|id| mask & (1 << id) != 0);
+            let mut recent_paths = Vec::new();
+            for id in 0..RECORDS {
+                let record = wal_record("session_start", &serde_json::json!({"sessionId": "s1", "id": id.to_string()}));
+                let path = wal.append(&record).await?.expect("WAL has capacity");
+                let aged = tmp.path().join(format!("{}.json", old_nanos + id as i64));
+                if recent.contains(&id) {
+                    recent_paths.push((path, aged));
+                } else {
+                    tokio::fs::rename(path, aged).await?;
+                }
+            }
+
+            for (phase, expected) in [(0, recovered), (1, recent), (2, Vec::new())] {
+                if phase == 1 {
+                    for (path, aged) in recent_paths.drain(..) {
+                        tokio::fs::rename(path, aged).await?;
+                    }
+                }
+                drain_wal(&wal, &publisher).await;
+
+                // The broker sequences this marker after every PUB from this drain.
+                let end_sequence = js.publish(barrier.clone(), Default::default()).await?.await?.sequence;
+                let mut actual = Vec::new();
+                for sequence in next_sequence..end_sequence {
+                    let message = stream.get_raw_message(sequence).await?;
+                    let event: serde_json::Value = serde_json::from_slice(&message.payload)?;
+                    actual.push(event["payload"]["data"]["id"].as_str().expect("event ID").to_owned());
+                }
+                actual.sort_unstable();
+                let expected: Vec<_> = expected.iter().map(u64::to_string).collect();
+                assert_eq!(actual, expected, "recent record mask {mask:04b}, drain phase {phase}");
+                next_sequence = end_sequence + 1;
+            }
+        }
+
+        js.delete_stream(stream_name).await?;
+        Ok(())
+    }
+
     /// End-to-end frame I/O over a real Unix socket: a client writes a framed
     /// event, the listener accepts it, decodes it, and `handle_connection`
     /// completes without panicking. (WAL retention under the WAL-first contract

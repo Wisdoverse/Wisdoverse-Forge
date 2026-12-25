@@ -287,6 +287,9 @@ jobs:
           test -f "$junit"
           cargo test --workspace --locked --doc | python3 -u ../scripts/summarize-rust-tests.py "Workspace doctests" 0
           cargo test -p agentforge-sidecar -- --ignored | python3 -u ../scripts/summarize-rust-tests.py "Sidecar JetStream" 3
+          cargo test --locked -p agentforge-sidecar --features nats-test \
+            unix_socket_listener::tests::prop_idempotency_dedup_wal_drain_defers_live_records -- --exact \
+            | python3 -u ../scripts/summarize-rust-tests.py "Sidecar WAL drain" 1
       - name: Run known-agent NATS auth-callout integration test
         shell: bash
         working-directory: rust

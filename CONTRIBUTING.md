@@ -142,7 +142,7 @@ Paste the size ledger from before and after the change into the PR description.
 
 ### Property tests
 
-Rust property tests use `proptest` and run 256 cases each in the normal test suite.
+Randomized Rust property tests use `proptest` and run 256 cases each in the normal test suite.
 For a deeper local run, set `PROPTEST_CASES`, for example `cd rust && PROPTEST_CASES=4096 cargo test -p agentforge-jobs prop_`.
 Name each property `prop_<class>_<statement>`, for example `prop_parsing_bounds_replay_window_matches_wide_arithmetic`.
 Keep input strategies next to the property until a second crate needs them.
@@ -202,6 +202,31 @@ that exercises it. Run the same test with the fix reverted and with the fix
 applied. Record the command and both results in the PR, including the failing
 assertion or counterexample. Say which cases the property covers and leave the
 ledger mapping empty when that evidence does not cover the recorded defect.
+
+#### WAL drain replay
+
+Start a disposable JetStream broker and set `NATS_TEST_URL` to its URL.
+Use the [local JetStream setup](rust/README.md#jetstream-integration-tests) if
+you need a broker. From the repository root, run the same sidecar property as CI.
+
+```bash
+cd rust
+cargo test --locked -p agentforge-sidecar --features nats-test \
+  prop_idempotency_dedup_wal_drain_defers_live_records
+```
+
+The test checks the event IDs stored by JetStream for all 16 splits of four WAL
+records into recent and recovered records. It drains once within the recent
+records' live confirmation window, ages the deferred records, and drains twice
+more to check recovery and repeat drain.
+
+To reproduce the historical comparison, apply the sidecar test and its Cargo
+feature to `8b85c327d19bcc8a52c1f3124d53b329fb84dbd9` and its parent
+`04cd8ed3df7a717fd51c571487d47291736af847` in separate worktrees. Set
+`CARGO_TARGET_DIR` to a different directory in each worktree. Run the same command
+in both. The fixed revision passes. On the parent, when only record `0` is
+recent, the first drain publishes `["0", "1", "2", "3"]`. The expected IDs are
+`["1", "2", "3"]`.
 
 ## Regenerate TypeScript Platform Bindings
 
