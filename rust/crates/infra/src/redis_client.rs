@@ -819,27 +819,42 @@ mod tests {
 
     #[tokio::test]
     async fn late_reply_after_the_deadline_is_a_failure_and_never_replayed() {
+        use crate::fake_redis::HeldGetdelReply;
         use redis::AsyncCommands;
         let timings = Timings { response_timeout: Duration::from_secs(30), ..FAST };
         let fake = FakeRedis::start().await;
         let client = RedisClient::connect_with(Some(&fake.url()), timings).await;
         let mut conn = client.handle().expect("usable");
         let () = conn.set_ex("state", "v", 60).await.expect("set");
+        assert!(fake.contains_key(b"state"), "SETEX seeds the key before GETDEL");
 
-        let delay = timings.request_deadline * 3;
-        fake.set_mode(Mode::Delay(delay));
-        let taken: RedisResult<Option<String>> = redis::cmd("GETDEL").arg("state").query_async(&mut conn).await;
-        assert!(taken.is_err(), "the caller sees the timed-out GETDEL as a failure");
-        assert!(!client.is_connected());
+        let HeldGetdelReply { applied, release, attempted } = fake.hold_next_getdel_reply();
+        let taken = tokio::time::timeout(timings.request_deadline + SLACK, async {
+            let mut command = redis::cmd("GETDEL");
+            command.arg("state");
+            let request = command.query_async::<Option<String>>(&mut conn);
+            tokio::pin!(request);
+            tokio::select! {
+                biased;
+                applied = applied => applied.expect("GETDEL applied"),
+                result = &mut request => panic!("GETDEL returned before the server applied it: {result:?}"),
+            }
+            assert!(!fake.contains_key(b"state"), "GETDEL must apply while its reply is held");
+            request.await
+        })
+        .await
+        .expect("GETDEL should finish within the request deadline and scheduling slack");
+        assert!(matches!(&taken, Err(err) if err.is_timeout()), "expected GETDEL to time out: {taken:?}");
+        assert!(!client.is_connected(), "the deadline marks the client down before the monitor can recover it");
+        assert!(client.handle().is_none());
 
-        // The late reply arrives; the server ran the command once and nothing re-sent it.
-        tokio::time::sleep(delay + Duration::from_millis(200)).await;
-        fake.set_mode(Mode::Normal);
+        release.send(()).expect("release the late reply");
+        tokio::time::timeout(SLACK, attempted).await.expect("late reply write attempt").expect("server still running");
         wait_until(&client, true, timings.recovery_bound() + SLACK).await;
-        assert_eq!(fake.received("GETDEL"), 1, "no replay");
         let mut conn = client.handle().expect("usable");
         let left: Option<String> = conn.get("state").await.expect("get");
         assert_eq!(left, None, "the timed-out GETDEL did run on the server");
+        assert_eq!(fake.received("GETDEL"), 1, "no replay");
     }
 
     #[tokio::test]
@@ -1076,12 +1091,19 @@ mod tests {
             .with_ansi(false)
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
-        let hour = Duration::from_secs(3600);
-        let quiet = Timings { probe_interval: hour, backoff_min: hour, backoff_max: hour, ..FAST };
-        let mut fake = FakeRedis::start().await;
-        let client = RedisClient::connect_with(Some(&fake.url()), quiet).await;
-        let shared = &client.connected.as_ref().expect("configured").shared;
-        fake.stop().await;
+        let client = Client::open("redis://127.0.0.1:0/").expect("Redis URL");
+        let config = ConnectionManagerConfig::new();
+        let manager = ConnectionManager::new_lazy_with_config(client.clone(), config.clone()).expect("lazy manager");
+        let (events, receiver) = mpsc::channel(EVENT_BUFFER);
+        let shared = Shared {
+            client,
+            config,
+            state: Mutex::new(State { usable: true, manager, epoch: 0, generation: 0, down_since: None }),
+            wake: Notify::new(),
+            events,
+            dropped: Arc::default(),
+        };
+        tokio::spawn(report(receiver, shared.dropped.clone()).with_current_subscriber());
         set_gate(false);
 
         // Far more transitions than the event channel holds while the log writer is stuck.

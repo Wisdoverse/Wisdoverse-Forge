@@ -13,10 +13,10 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 
 /// How the fake answers commands.
@@ -26,8 +26,6 @@ pub enum Mode {
     Normal,
     /// Read commands but never answer (a hung server or a network blackhole).
     Blackhole,
-    /// Answer every command, each after this delay.
-    Delay(Duration),
     /// Accept new connections and close them at once (connection drops during
     /// a reconnection attempt).
     DropOnAccept,
@@ -42,9 +40,23 @@ struct State {
     data: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
     mode: Mutex<Option<Mode>>,
     commands: Mutex<Vec<String>>,
+    held_getdel: Mutex<Option<GetdelGate>>,
     /// Connections are numbered as accepted; those below this number never answer again.
     next_connection: Mutex<usize>,
     silenced_below: Mutex<usize>,
+}
+
+struct GetdelGate {
+    applied: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+    attempted: oneshot::Sender<()>,
+}
+
+/// Controls the next GETDEL reply after the server has applied the command.
+pub struct HeldGetdelReply {
+    pub applied: oneshot::Receiver<()>,
+    pub release: oneshot::Sender<()>,
+    pub attempted: oneshot::Receiver<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -107,6 +119,22 @@ impl FakeRedis {
         lock(&self.state.commands).iter().filter(|cmd| *cmd == name).count()
     }
 
+    /// Pause the next GETDEL between applying it and attempting its socket write.
+    pub fn hold_next_getdel_reply(&self) -> HeldGetdelReply {
+        let (applied, applied_rx) = oneshot::channel();
+        let (release_tx, release) = oneshot::channel();
+        let (attempted, attempted_rx) = oneshot::channel();
+        let mut held = lock(&self.state.held_getdel);
+        assert!(held.is_none(), "a GETDEL reply is already held");
+        *held = Some(GetdelGate { applied, release, attempted });
+        HeldGetdelReply { applied: applied_rx, release: release_tx, attempted: attempted_rx }
+    }
+
+    /// Read the fake's backing state independently of the connection holding a reply.
+    pub fn contains_key(&self, key: &[u8]) -> bool {
+        lock(&self.state.data).contains_key(key)
+    }
+
     /// Close the listener and every open connection. Data and mode are kept.
     pub async fn stop(&mut self) {
         if let Some(accept) = self.accept.take() {
@@ -163,17 +191,27 @@ async fn serve(stream: TcpStream, state: Arc<State>) {
         }
         let reply = match mode() {
             Mode::Blackhole => continue,
-            Mode::Delay(delay) => {
-                tokio::time::sleep(delay).await;
-                reply(&state, &name, &args, false)
-            }
             Mode::ReadOnly => reply(&state, &name, &args, true),
             Mode::DenyAuth if name == "AUTH" => {
                 b"-WRONGPASS invalid username-password pair or user is disabled.\r\n".to_vec()
             }
             Mode::Normal | Mode::DropOnAccept | Mode::DenyAuth => reply(&state, &name, &args, false),
         };
-        if write.write_all(&reply).await.is_err() {
+        let gate = if name == "GETDEL" { lock(&state.held_getdel).take() } else { None };
+        let attempted = if let Some(gate) = gate {
+            let _ = gate.applied.send(());
+            if gate.release.await.is_err() {
+                return;
+            }
+            Some(gate.attempted)
+        } else {
+            None
+        };
+        let result = write.write_all(&reply).await;
+        if let Some(attempted) = attempted {
+            let _ = attempted.send(());
+        }
+        if result.is_err() {
             return;
         }
     }
