@@ -119,6 +119,20 @@ The Temporal gate completed in 0.142 seconds. An anonymous Temporal workflow cre
 
 This result does not qualify production Redis or power-loss recovery. It does not prove complete OAuth or provider login, and the 2026-10-11 run predates automatic reconnection. It does not qualify presence state or multi-replica behavior. The [runtime validation guide](runtime-validation.md) tracks other runtime evidence.
 
+## Local GETDEL deadline test
+
+Run from the repository root with its Rust toolchain.
+
+```bash
+(cd rust && cargo test --locked -p agentforge-infra late_reply_after_the_deadline_is_a_failure_and_never_replayed)
+```
+
+The test uses an in-process Redis fixture over a local TCP socket. The fixture
+applies `GETDEL` and holds its reply until the client reports a timeout and
+becomes unavailable. The server then attempts the late write. A passing test
+confirms that the recovered client reads the key as absent and the server
+records one `GETDEL`.
+
 ## Source References
 
 - [`RedisClient`](../../rust/crates/infra/src/redis_client.rs) runs the Redis `SET` and `GETDEL` readiness probe and reconnects after an outage.
