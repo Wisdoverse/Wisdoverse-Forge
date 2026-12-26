@@ -72,29 +72,30 @@ fn split_system(messages: &[ChatMessage]) -> (Option<String>, Vec<serde_json::Va
     (system_text, rest)
 }
 
+fn messages_body(request: &ChatRequest) -> serde_json::Value {
+    let (system_text, messages) = split_system(&request.messages);
+    let mut body = serde_json::json!({
+        "model": request.model,
+        "max_tokens": request.max_tokens.unwrap_or(4096),
+        "messages": messages,
+    });
+    if let Some(system) = system_text {
+        body["system"] = serde_json::Value::String(system);
+    }
+    if let Some(temperature) = request.temperature {
+        body["temperature"] = serde_json::json!(temperature);
+    }
+    body
+}
+
 #[async_trait::async_trait]
 impl LlmStream for AnthropicProvider {
     async fn stream(
         &self,
-        mut request: ChatRequest,
+        request: ChatRequest,
     ) -> Result<BoxStream<'static, Result<StreamDelta, LlmError>>, LlmError> {
-        request.max_tokens.get_or_insert(4_096);
-        let (system_text, messages) = split_system(&request.messages);
-        let mut body = serde_json::json!({
-            "model": request.model,
-            "messages": messages,
-            "max_tokens": request.max_tokens,
-            "stream": true,
-        });
-        if let Some(sys) = system_text {
-            body["system"] = serde_json::Value::String(sys);
-        }
-        // Forward temperature on the streaming path too — `chat()` already does,
-        // and dropping it here silently gave streamed replies the provider default
-        // instead of the caller's requested value (F028).
-        if let Some(temp) = request.temperature {
-            body["temperature"] = serde_json::json!(temp);
-        }
+        let mut body = messages_body(&request);
+        body["stream"] = serde_json::Value::Bool(true);
 
         let resp = self
             .client
@@ -189,21 +190,7 @@ impl LlmProvider for AnthropicProvider {
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, LlmError> {
-        let (system_text, messages) = split_system(&request.messages);
-
-        let mut body = serde_json::json!({
-            "model": request.model,
-            "max_tokens": request.max_tokens.unwrap_or(4096),
-            "messages": messages,
-        });
-
-        if let Some(sys) = system_text {
-            body["system"] = serde_json::Value::String(sys);
-        }
-
-        if let Some(temp) = request.temperature {
-            body["temperature"] = serde_json::json!(temp);
-        }
+        let body = messages_body(&request);
 
         let resp = self
             .client
