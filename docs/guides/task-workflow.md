@@ -102,6 +102,15 @@ Task creation should capture the title, prompt body, project task group,
 priority, and optional assigned agent. Tasks that require unavailable inputs or
 approval may start blocked instead of immediately dispatching.
 
+### Inspect an Agent task dispatch
+
+When assignment starts a Container CLI Agent, save the `dispatchId` from the
+assignment response. In the same organization, request
+`GET /api/v1/tasks/<task-id>/dispatch` and compare the returned ID. The
+orchestrator records `queued`, then `starting`, then `started` or `failed`.
+A failed dispatch includes the error. If the Agent session was created before
+the failure, the dispatch retains its session ID.
+
 ### Waiting For Other Tasks
 
 Before creating dependent work, create its prerequisite tasks in the selected
