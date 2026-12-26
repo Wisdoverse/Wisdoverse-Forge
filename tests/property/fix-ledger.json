@@ -133,7 +133,7 @@
     },
     "34cc785117c35787c8e6ca051105054c5ae95340": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_latency_dashboard_buckets_resolve"
     },
     "91660b4158177e9b94a7cac2b5a3c10e3eca15d0": {
       "class": "migration-schema",
@@ -166,7 +166,7 @@
     },
     "d8fe2999da1d3ef8e98b3908a6ade26cbe116ba3": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_prometheus_alerts_preserve_signal_identity"
     },
     "a2635a41440ae2d687614f881d04fca1246a4e71": {
       "class": "ui-state",
@@ -199,7 +199,7 @@
     },
     "63c96e15bb637369d0e4fb8e7c61b8a34e82dd9d": {
       "class": "other-behavioural",
-      "property": null
+      "property": "prop_contract_drift_prometheus_alerts_preserve_signal_identity"
     },
     "e35ccae7e4fd3c87a6a0a1c825cba89bdb14b804": {
       "class": "ui-state",
@@ -467,7 +467,7 @@
     },
     "748b4e645febefff8f9130120c6733680e23f014": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_prometheus_alerts_preserve_signal_identity"
     },
     "bf1e4151b17bca7faf1d1065f2561d36bfb5d652": {
       "class": null,
