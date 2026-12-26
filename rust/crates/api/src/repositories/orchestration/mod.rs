@@ -1888,11 +1888,16 @@ mod participant_list_runtime_tests {
         .expect("count rolled-back assigned creates");
         assert_eq!(rejected_tasks, 0, "rejected assigned creates must roll back task insertion");
 
-        sqlx::query("UPDATE orchestration_tasks SET status = 'completed' WHERE id = $1")
-            .bind(task_id)
-            .execute(&pool)
-            .await
-            .expect("complete parent before assigned child create");
+        let parent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO orchestration_tasks (organization_id, group_id, title, status, created_by)
+             VALUES ($1, $2, 'Completed parent', 'completed', $3) RETURNING id",
+        )
+        .bind(fixture.org_id)
+        .bind(fixture.group_a)
+        .bind(fixture.user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed completed parent before assigned child create");
         let created = service
             .create_task(
                 &scope,
@@ -1902,14 +1907,14 @@ mod participant_list_runtime_tests {
                 None,
                 Some(fixture.group_a),
                 Some(AgentId::from(fallback)),
-                Some(task_id),
+                Some(parent_id),
                 false,
             )
             .await
             .expect("same-workspace fallback assigned create");
         assert_eq!(created.assigned_agent_id, Some(AgentId::from(fallback)));
         assert_eq!(created.status, "working");
-        assert_eq!(created.parent_task_id, Some(task_id));
+        assert_eq!(created.parent_task_id, Some(parent_id));
     }
 
     #[sqlx::test(migrations = "../db/migrations")]

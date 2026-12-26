@@ -1846,6 +1846,7 @@ mod tests {
         pool: &PgPool,
         fixture: &DispatchFixture,
         status: &str,
+        source_status: &str,
     ) -> (Uuid, Vec<PrerequisiteCase>) {
         let source = Uuid::parse_str("aBcDeF01-A2b3-c4D5-E6f7-9876543210aB").unwrap();
         let other_done = Uuid::new_v4();
@@ -1863,7 +1864,7 @@ mod tests {
             .await
             .unwrap();
         for (id, org, state) in [
-            (source, fixture.org_id, "completed"),
+            (source, fixture.org_id, source_status),
             (other_done, fixture.org_id, "completed"),
             (numeric_uuid, fixture.org_id, "completed"),
             (unfinished, fixture.org_id, "working"),
@@ -2019,7 +2020,7 @@ mod tests {
     async fn prerequisite_matrix_matches_rust_uuid_parser_on_claim(pool: PgPool) {
         let fixture = seed_dispatch_fixture(&pool).await;
         let agent_id = seed_agent_participant(&pool, &fixture).await;
-        let (_, cases) = seed_prerequisite_matrix(&pool, &fixture, "queued").await;
+        let (_, cases) = seed_prerequisite_matrix(&pool, &fixture, "queued", "completed").await;
         let writer = SqlxTaskWriter::new(pool.clone());
         let mut claimed_ids = HashSet::new();
         while let Some((task, participant)) = claim_next_task_for_participant(&pool, agent_id).await.unwrap() {
@@ -2055,7 +2056,7 @@ mod tests {
 
         let fixture = seed_dispatch_fixture(&pool).await;
         let agent_id = seed_agent_participant(&pool, &fixture).await;
-        let (source, cases) = seed_prerequisite_matrix(&pool, &fixture, "blocked").await;
+        let (source, cases) = seed_prerequisite_matrix(&pool, &fixture, "blocked", "working").await;
         let declarations = "SELECT id, params FROM orchestration_tasks ORDER BY id";
         let before: Vec<(Uuid, Option<Value>)> = sqlx::query_as(declarations).fetch_all(&pool).await.unwrap();
         agentforge_db::run_migrations(&pool).await.unwrap();
@@ -2072,8 +2073,7 @@ mod tests {
 
         let delivery_id = Uuid::new_v4();
         sqlx::query(
-            "UPDATE orchestration_tasks SET status = 'working', assigned_agent_id = $1, \
-             last_assignment_id = $2, attempt = 1 WHERE id = $3",
+            "UPDATE orchestration_tasks SET assigned_agent_id = $1, last_assignment_id = $2, attempt = 1 WHERE id = $3",
         )
         .bind(agent_id)
         .bind(delivery_id)
@@ -2098,7 +2098,7 @@ mod tests {
     #[sqlx::test(migrations = "../db/migrations")]
     async fn prerequisite_matrix_matches_rust_uuid_parser_on_reconcile(pool: PgPool) {
         let fixture = seed_dispatch_fixture(&pool).await;
-        let (_, cases) = seed_prerequisite_matrix(&pool, &fixture, "blocked").await;
+        let (_, cases) = seed_prerequisite_matrix(&pool, &fixture, "blocked", "completed").await;
         let released = DependencyReconcileWorker::tick(&pool).await.unwrap();
         assert_eq!(released as usize, cases.iter().filter(|case| case.release_on_reconcile).count());
         assert_prerequisite_release(&pool, &cases, |case| case.release_on_reconcile).await;

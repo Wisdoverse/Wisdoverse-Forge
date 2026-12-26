@@ -84,14 +84,15 @@ async fn report_includes_unfinished_deleted_and_missing_results_without_leaking_
     ] {
         task(&pool, org, user, status, result, error, 2).await;
     }
-    let canceled = task(&pool, org, user, "working", None, None, 2).await;
+    let canceled = task(&pool, org, user, "blocked", None, None, 2).await;
     sqlx::query("UPDATE orchestration_tasks SET status='canceled',canceled_at=NOW() WHERE id=$1")
         .bind(canceled)
         .execute(&pool)
         .await
         .unwrap();
     let retry = task(&pool, org, user, "working", None, None, 2).await;
-    sqlx::query("UPDATE orchestration_tasks SET status='queued',started_at=NULL,attempt=2 WHERE id=$1")
+    sqlx::query("UPDATE orchestration_tasks SET status='failed' WHERE id=$1").bind(retry).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE orchestration_tasks SET status='backlog',started_at=NULL,attempt=2 WHERE id=$1")
         .bind(retry)
         .execute(&pool)
         .await

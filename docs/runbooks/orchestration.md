@@ -492,6 +492,28 @@ signals. It does **not** replace the 24h trend review, canary timeline,
 rollback drill record, dashboard links, alert-routing confirmation, browser
 fallback check, or owner signoffs.
 
+## Task Status Transitions
+
+Upgrade with the managed release workflow. It stops the API and workers,
+snapshots the databases, applies migrations, and starts the new release.
+Migration 114 takes a brief table lock that conflicts with writers. Check the
+API database for a successful receipt after the upgrade.
+
+```sql
+SELECT version, success FROM _sqlx_migrations WHERE version = 114;
+```
+
+Every ordinary update to an existing task must follow the task move table
+when the status changes. An invalid move aborts its SQL statement with SQLSTATE
+`23514` and constraint diagnostic `orchestration_tasks_status_transition_check`.
+The original status and row version are retained. Update the caller to use a
+valid transition for the intended action. The service still applies the
+assignment, approval, blocked-reason, and retry rules for that action.
+
+SQLx refuses startup if the database ledger includes migration 114 and the
+binary only knows migrations through 113. If the managed release rolls back,
+it restores the database snapshot before restarting the preceding release.
+
 ## Task Prerequisite Release
 
 A completion transaction queues dependents that its release query sees as ready.

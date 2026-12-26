@@ -273,6 +273,14 @@ impl Fixture {
         let (status, body) = call(&self.app, &self.jwt, "POST", "/api/v1/self-fix/requests", brief).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let task = Uuid::parse_str(body["data"]["taskId"].as_str().unwrap()).unwrap();
+        for status in ["queued", "working"] {
+            sqlx::query("UPDATE orchestration_tasks SET status = $2 WHERE id = $1")
+                .bind(task)
+                .bind(status)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+        }
         self.add_run(task, 0).await;
         sqlx::query("UPDATE orchestration_tasks SET status='completed',base_commit_sha=$2,pr_head_sha=$3,pr_number=$4,review_status='in_review' WHERE id=$1").bind(task).bind(sha('b')).bind(sha(head)).bind(number).execute(&self.pool).await.unwrap();
         self.fake.set_head(number, head);
