@@ -8,6 +8,25 @@ describe('approvalQueueErrorMessage', () => {
     expect(actual).not.toContain('Detail:')
   }
 
+  test('retains the reject action when Context is temporarily unavailable', () => {
+    const message = approvalQueueErrorMessage(
+      'rejectCandidate',
+      new Error('API 503: Service unavailable')
+    )
+    expect(message).toContain('choose Do not save again')
+    expect(message).toContain('ask an owner or admin to check Context access')
+  })
+
+  test('asks for sensitivity when the server does not accept a save choice', () => {
+    expectBeginnerMessage(
+      approvalQueueErrorMessage(
+        'approveCandidate',
+        new Error('API 422: Choose a sensitivity level')
+      ),
+      'Choose the sensitivity level, then choose Save item again.'
+    )
+  })
+
   test('turns auth failures into a sign-in instruction', () => {
     expectBeginnerMessage(
       approvalQueueErrorMessage('loadQueue', new Error('401 Unauthorized')),
@@ -91,13 +110,22 @@ describe('approvalQueueErrorMessage', () => {
   })
 
   test('turns role-required failures into saved item access guidance', () => {
-    const message = approvalQueueErrorMessage('approveCandidate', 'owner role required')
-
-    expectBeginnerMessage(
-      message,
+    const guidance =
       'Ask an owner or admin to let you save or skip saved notes and guidance, then choose Save item again. You do not have permission right now.'
-    )
+    const message = approvalQueueErrorMessage('approveCandidate', 'owner role required')
+    expectBeginnerMessage(message, guidance)
     expect(message).not.toContain('owner role required')
+    expectBeginnerMessage(
+      approvalQueueErrorMessage('approveCandidate', 'role required 401'),
+      guidance
+    )
+    expectBeginnerMessage(
+      approvalQueueErrorMessage('approveCandidate', {
+        message: 'role required 401',
+        statusCode: 429,
+      }),
+      'Wait a moment, then choose Save item again. Context items are busy.'
+    )
   })
 
   test('turns validation details into a scope next step', () => {

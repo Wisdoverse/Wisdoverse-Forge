@@ -120,6 +120,13 @@ describe('governanceAuditErrorMessage', () => {
     )
   })
 
+  test('explains how to correct an invalid change filter returned by the server', () => {
+    expectBeginnerMessage(
+      governanceAuditErrorMessage('loadAudit', new Error('API 422: Unknown event type')),
+      'Choose a common change view or paste a specific change name, then show changes again.'
+    )
+  })
+
   test('turns validation details into a time range next step', () => {
     expectBeginnerMessage(
       governanceAuditErrorMessage('loadAudit', {
@@ -139,6 +146,12 @@ describe('governanceAuditErrorMessage', () => {
       'Choose a valid time range. Make sure From is before To, then show changes again.'
     )
     expect(message).not.toContain('Invalid time range')
+    expect(
+      governanceAuditErrorMessage('loadAudit', {
+        detail: { message: '  Invalid time range  ', detail: 'Forbidden' },
+        message: '401 Unauthorized',
+      })
+    ).toBe(message)
   })
 
   test('turns limit validation details into the allowed range', () => {

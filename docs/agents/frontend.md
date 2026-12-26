@@ -43,6 +43,8 @@ Review expectations, which the checker does not enforce:
 - Give each new `generic` entry a one-line reason comment.
 - Move a `frozen-domain` file to its `entities` slice when you next change it, then remove its entry.
 
+Board, Task Detail, Change History, Where agents work, and the Approval Queue share browser error parsing in `shared/lib/errorDetail.ts`. It reads generic payload fields and recognizes transport failures. Each formatter owns its recovery messages, and the Approval Queue checks for a required role before matching a status in the message.
+
 ## Contracts And Browser Checks
 
 - Keep API clients, WebSocket handlers, and Rust serializers consistent with `shared/types/`.
