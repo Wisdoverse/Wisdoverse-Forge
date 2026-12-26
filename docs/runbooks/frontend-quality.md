@@ -135,32 +135,6 @@ and never submit. The provider check covers opening with a populated, loading,
 or empty store, including empty completion and reopening. When loading
 succeeds, the configured service is available for a simple chat agent.
 
-## Analytics, review, startup, and Admin navigation checks
-
-Use Node.js 24 or later and install the locked dependencies with `npm ci`.
-From the repository root, run these checks.
-
-```sh
-npm run test:unit -- tests/unit/app/AnalyticsEnablement.test.tsx -t prop_ui_state_analytics_enablement_loads_context_usage
-npm run test:unit -- tests/unit/app/ReviewSnapshotPanel.test.tsx -t prop_ui_state_review_status_refreshes_the_snapshot_once
-npm run test:unit -- tests/unit/app/AppStartupRecovery.test.tsx -t prop_ui_state_startup_provider_failure_offers_reload
-npm run test:unit -- tests/unit/app/ErrorBoundary.test.tsx -t prop_ui_state_chunk_recovery_limits_reload_until_guard_reset
-npm run test:unit -- tests/unit/app/SidebarNav.test.tsx -t prop_ui_state_admin_link_follows_platform_capability
-```
-
-Each command should report one passing test.
-
-- #209 checks all three date ranges. Enabling context analytics loads and
-  displays context usage without changing the selected range.
-- #637 checks that a changed review status refreshes the snapshot and its check
-  result. Updating unrelated task fields leaves the request count unchanged.
-- #947 checks that a startup provider failure exposes a Reload button. Chunk
-  recovery allows one automatic reload until the session guard is explicitly
-  cleared.
-- #499 tracks Admin link visibility in both sidebar layouts. The historical
-  owner case remains visible when the account has platform Admin capability.
-  Current link visibility follows that capability across organization roles.
-
 ## Navigation request order
 
 For `selectOrg`, only the latest call starts project requests or publishes
@@ -252,6 +226,32 @@ events and fake timers.
 ```sh
 npm run test:unit -- tests/unit/app/WebSocketProvider.test.tsx -t 'prop_ui_state_socket_tracks_active_session|prop_ui_state_delivery_recovers_once_per_outage'
 ```
+
+## Analytics, review, startup, and Admin navigation checks
+
+Use Node.js 24 or later and install the locked dependencies with `npm ci`.
+From the repository root, run these checks.
+
+```sh
+npm run test:unit -- tests/unit/app/AnalyticsEnablement.test.tsx -t prop_ui_state_analytics_enablement_loads_context_usage
+npm run test:unit -- tests/unit/app/ReviewSnapshotPanel.test.tsx -t prop_ui_state_review_status_refreshes_the_snapshot_once
+npm run test:unit -- tests/unit/app/AppStartupRecovery.test.tsx -t prop_ui_state_startup_provider_failure_offers_reload
+npm run test:unit -- tests/unit/app/ErrorBoundary.test.tsx -t prop_ui_state_chunk_recovery_limits_reload_until_guard_reset
+npm run test:unit -- tests/unit/app/SidebarNav.test.tsx -t prop_ui_state_admin_link_follows_platform_capability
+```
+
+Each command should report one passing test.
+
+- #209 checks all three date ranges. Enabling context analytics loads and
+  displays context usage without changing the selected range.
+- #637 checks that a changed review status refreshes the snapshot and its check
+  result. Updating unrelated task fields leaves the request count unchanged.
+- #947 checks that a startup provider failure exposes a Reload button. Chunk
+  recovery allows one automatic reload until the session guard is explicitly
+  cleared.
+- #499 tracks Admin link visibility in both sidebar layouts. The historical
+  owner case remains visible when the account has platform Admin capability.
+  Current link visibility follows that capability across organization roles.
 
 ## Local validation (2026-10-10)
 
