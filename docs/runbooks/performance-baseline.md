@@ -234,6 +234,41 @@ Separate `EXPLAIN ANALYZE` samples showed server execution rising from
 Record queue size, lane sizes, request sizes, and database sort behavior when
 repeating the comparison under a different load.
 
+### Requested-lane filtering trial
+
+Keep the position projection at `66278204`. A follow-up tried resolving
+the requested lanes inside the ranking query and sorting just those lanes.
+The prepared SQL comparison used PostgreSQL 18.7 with all 114 migrations
+and a synthetic fixture. Each workload used five warmup pairs and 30
+alternating timed pairs through driver receipt. A second fixture reversed
+the starting order. The large fixture had 10,000 extra queued rows.
+
+| Distribution   | Rank lookup for             | First p50 (ms) | Reversed p50 (ms) |     Rows sorted |
+| -------------- | --------------------------- | -------------: | ----------------: | --------------: |
+| 3 lanes, X hot | Shared detail               |  72.05 → 19.79 |      27.21 → 5.37 |      10,210 → 7 |
+| 3 lanes, X hot | Assigned detail in X        |  63.17 → 82.45 |     33.20 → 37.95 | 10,210 → 10,003 |
+| 3 lanes, X hot | Sparse group including X    |  43.17 → 37.47 |     40.54 → 41.98 | 10,210 → 10,010 |
+| 3 lanes, X hot | Dense group in Y            |   43.19 → 8.24 |     56.98 → 18.60 |    10,210 → 200 |
+| 3 lanes, X hot | Paginated organization list |  67.91 → 79.91 |     41.14 → 42.09 | 10,210 → 10,210 |
+| 3 lanes, Y hot | Assigned detail in X        |  44.73 → 10.11 |      25.30 → 4.86 |      10,210 → 3 |
+| 3 lanes, Y hot | Sparse group excluding Y    |   40.65 → 6.01 |      26.27 → 4.62 |     10,210 → 10 |
+| 33 lanes       | Assigned detail in X        |  67.42 → 15.27 |      32.10 → 9.65 |    10,210 → 316 |
+| 33 lanes       | Paginated organization list |  49.63 → 49.49 |     51.52 → 55.61 | 10,210 → 10,210 |
+| No extra rows  | Dense group in Y            |    5.79 → 4.04 |       7.42 → 9.56 |       210 → 200 |
+
+All 770 warmup and timed pairs returned identical ordered rank rows.
+Measured response byte counts matched. One duplicate-ID probe swapped the
+two equal-time shared-lane peers at positions 4 and 5, which the ordering
+allows. Status and assignment checks agreed after the eligibility snapshot.
+The organization list in the spread fixture requested all 33 lanes.
+
+The hot assigned detail regressed at p50 by 30.5% and 14.3% on the two
+fixtures, even though detail lookups got faster when most rows were in
+other lanes. The hot detail still sorted 10,003 of 10,210 rows and added a
+requested-lane lookup and membership filter. Its p95 rose from 106.59 to
+202.53 ms and from 66.47 to 70.63 ms. The SQL screen ended the experiment
+before authenticated HTTP measurement.
+
 ## Measure HTTP latency
 
 Use Node.js 24.15 or later and platform-admin access to the Rust API. Use a disposable CI runner for live measurements while [#1353](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1353) remains open.
