@@ -115,6 +115,11 @@ all prerequisites finish, ready work returns to the queue automatically. If
 human approval or required inputs are also needed, satisfy those gates before
 assigning an Agent.
 
+If two prerequisite completions overlap, the task can stay blocked briefly
+after both are listed as completed. The next dependency check moves it to the
+queue once the committed results are visible. Refresh the board to confirm
+that it is queued.
+
 ### Changing Task State
 
 Move tasks between the backlog and queue before execution starts. Once an Agent
