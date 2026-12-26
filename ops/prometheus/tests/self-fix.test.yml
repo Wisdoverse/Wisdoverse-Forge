@@ -24,7 +24,7 @@ tests:
         exp_alerts: []
       - alertname: SelfFixPrPermanentFailure
         eval_time: 15m
-        exp_alerts:
+        exp_alerts: &pr_failure
           - exp_labels:
               severity: warning
               slo: self-fix
@@ -35,7 +35,7 @@ tests:
               runbook: 'docs/runbooks/observability-slo.md#self-fix-delivery'
       - alertname: SelfFixMergeFailed
         eval_time: 15m
-        exp_alerts:
+        exp_alerts: &merge_failure
           - exp_labels:
               severity: warning
               slo: self-fix
@@ -46,7 +46,7 @@ tests:
               runbook: 'docs/runbooks/observability-slo.md#self-fix-delivery'
       - alertname: SelfFixMergeAttemptsExhausted
         eval_time: 15m
-        exp_alerts:
+        exp_alerts: &merge_exhausted
           - exp_labels:
               severity: warning
               slo: self-fix
@@ -91,4 +91,61 @@ tests:
         exp_alerts: []
       - alertname: SelfFixMergeAttemptsExhausted
         eval_time: 20m
+        exp_alerts: []
+
+  - name: Only SelfFixPrPermanentFailure fires for its own outcome
+    interval: 1m
+    input_series:
+      - series: 'agentforge_self_fix_pr_total{outcome="permanent_failed"}'
+        values: '0x10 1x30'
+    alert_rule_test:
+      - alertname: SelfFixPrPermanentFailure
+        eval_time: 15m
+        exp_alerts: *pr_failure
+      - alertname: SelfFixMergeFailed
+        eval_time: 15m
+        exp_alerts: []
+      - alertname: SelfFixMergeAttemptsExhausted
+        eval_time: 15m
+        exp_alerts: []
+      - alertname: SelfFixPrPermanentFailure
+        eval_time: 40m
+        exp_alerts: []
+
+  - name: Only SelfFixMergeFailed fires for its own outcome
+    interval: 1m
+    input_series:
+      - series: 'agentforge_self_fix_merge_total{outcome="failed"}'
+        values: '0x10 1x30'
+    alert_rule_test:
+      - alertname: SelfFixPrPermanentFailure
+        eval_time: 15m
+        exp_alerts: []
+      - alertname: SelfFixMergeFailed
+        eval_time: 15m
+        exp_alerts: *merge_failure
+      - alertname: SelfFixMergeAttemptsExhausted
+        eval_time: 15m
+        exp_alerts: []
+      - alertname: SelfFixMergeFailed
+        eval_time: 40m
+        exp_alerts: []
+
+  - name: Only SelfFixMergeAttemptsExhausted fires for its own outcome
+    interval: 1m
+    input_series:
+      - series: 'agentforge_self_fix_merge_total{outcome="exhausted"}'
+        values: '0x10 1x30'
+    alert_rule_test:
+      - alertname: SelfFixPrPermanentFailure
+        eval_time: 15m
+        exp_alerts: []
+      - alertname: SelfFixMergeFailed
+        eval_time: 15m
+        exp_alerts: []
+      - alertname: SelfFixMergeAttemptsExhausted
+        eval_time: 15m
+        exp_alerts: *merge_exhausted
+      - alertname: SelfFixMergeAttemptsExhausted
+        eval_time: 40m
         exp_alerts: []

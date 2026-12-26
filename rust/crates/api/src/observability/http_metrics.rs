@@ -396,4 +396,63 @@ mod tests {
         let snapshot = snapshot.into_vec();
         assert!(counter_present(&snapshot, "GET", "/err", "500"), "explicit 500 must be counted with status=\"500\"");
     }
+
+    #[test]
+    fn counts_each_response_and_duration_by_method_and_template() {
+        use std::collections::HashMap;
+
+        async fn task(axum::extract::Path(id): axum::extract::Path<u32>) -> StatusCode {
+            if id == 3 { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK }
+        }
+
+        let app = Router::new()
+            .nest("/api/v1", Router::new().route("/tasks/{id}", get(task).post(task)))
+            .layer(axum::middleware::from_fn(track_http_metrics));
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+
+        metrics::with_local_recorder(&recorder, || {
+            rt.block_on(async {
+                for (method, uri, status) in [
+                    ("GET", "/api/v1/tasks/1", StatusCode::OK),
+                    ("GET", "/api/v1/tasks/2", StatusCode::OK),
+                    ("GET", "/api/v1/tasks/3", StatusCode::SERVICE_UNAVAILABLE),
+                    ("POST", "/api/v1/tasks/4", StatusCode::OK),
+                ] {
+                    let request = Request::builder().method(method).uri(uri).body(Body::empty()).unwrap();
+                    assert_eq!(app.clone().oneshot(request).await.unwrap().status(), status);
+                }
+            });
+        });
+
+        let expected_key = |kind, name, method, status| {
+            let mut labels = vec![Label::new("method", method), Label::new("path", "/api/v1/tasks/{id}")];
+            if let Some(status) = status {
+                labels.push(Label::new("status", status));
+            }
+            CompositeKey::new(kind, Key::from_parts(name, labels))
+        };
+        let observed: HashMap<_, _> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .map(|(key, _, _, value)| {
+                let count = match value {
+                    DebugValue::Counter(count) => count,
+                    DebugValue::Histogram(samples) => samples.len() as u64,
+                    other => panic!("unexpected metric value: {other:?}"),
+                };
+                (key, count)
+            })
+            .collect();
+        let expected = HashMap::from([
+            (expected_key(MetricKind::Counter, "http_requests_total", "GET", Some("200")), 2),
+            (expected_key(MetricKind::Counter, "http_requests_total", "GET", Some("503")), 1),
+            (expected_key(MetricKind::Counter, "http_requests_total", "POST", Some("200")), 1),
+            (expected_key(MetricKind::Histogram, "http_request_duration_seconds", "GET", None), 3),
+            (expected_key(MetricKind::Histogram, "http_request_duration_seconds", "POST", None), 1),
+        ]);
+        assert_eq!(observed, expected);
+    }
 }

@@ -180,3 +180,54 @@ tests:
               summary: 'Observed API 5xx at least 0.5% (30-day lookback)'
               description: 'Observed ratio is 0.6%. Acceptance requires complete scrape coverage.'
               runbook: 'docs/runbooks/observability-slo.md#api-availability'
+
+  - name: The global ratio weights requests when failures are on the busier path
+    interval: 1h
+    input_series:
+      - series: 'http_requests_total{method="GET",path="/api/v1/agents",status="200",service="api"}'
+        values: '0+895x744'
+      - series: 'http_requests_total{method="GET",path="/api/v1/agents",status="500",service="api"}'
+        values: '0+5x744'
+      - series: 'http_requests_total{method="GET",path="/api/v1/orchestration/tasks",status="200",service="api"}'
+        values: '0+100x744'
+      - series: 'http_requests_total{method="GET",path="/api/v1/orchestration/tasks",status="500",service="api"}'
+        values: '0+0x744'
+    promql_expr_test:
+      - expr: __API_5XX_30D__
+        eval_time: 744h
+        exp_samples:
+          - labels: '{}'
+            value: 0.005
+    alert_rule_test:
+      - alertname: API5xxRatioAtOrAboveSLO
+        eval_time: 744h
+        exp_alerts: &global_api_alert
+          - exp_labels:
+              severity: warning
+              slo: availability
+            exp_annotations:
+              summary: 'Observed API 5xx at least 0.5% (30-day lookback)'
+              description: 'Observed ratio is 0.5%. Acceptance requires complete scrape coverage.'
+              runbook: 'docs/runbooks/observability-slo.md#api-availability'
+
+  - name: The global ratio weights requests when failures are on the quieter path
+    interval: 1h
+    input_series:
+      - series: 'http_requests_total{method="GET",path="/api/v1/agents",status="200",service="api"}'
+        values: '0+900x744'
+      - series: 'http_requests_total{method="GET",path="/api/v1/agents",status="500",service="api"}'
+        values: '0+0x744'
+      - series: 'http_requests_total{method="GET",path="/api/v1/orchestration/tasks",status="200",service="api"}'
+        values: '0+95x744'
+      - series: 'http_requests_total{method="GET",path="/api/v1/orchestration/tasks",status="500",service="api"}'
+        values: '0+5x744'
+    promql_expr_test:
+      - expr: __API_5XX_30D__
+        eval_time: 744h
+        exp_samples:
+          - labels: '{}'
+            value: 0.005
+    alert_rule_test:
+      - alertname: API5xxRatioAtOrAboveSLO
+        eval_time: 744h
+        exp_alerts: *global_api_alert

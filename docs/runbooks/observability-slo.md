@@ -150,6 +150,29 @@ Successful runs report `SUCCESS`.
 These results do not prove production scrape coverage or the observed objective.
 For query behavior, see the [Prometheus function reference](https://prometheus.io/docs/prometheus/latest/querying/functions/).
 
+Run the historical observability checks with the repository's Node dependencies installed.
+
+```bash
+node --test tests/property/observability.test.mjs
+```
+
+The two tests check alert behavior with synthetic samples and verify that the
+API server configures the histogram buckets the orchestration dashboard
+queries. Both tests should pass.
+
+| Fix   | Verified behavior                                                                                                                                               |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| #1229 | The global ratio weights requests across two unequal-volume paths. Redistributing five failures among 1,000 requests preserves the ratio and the alert at 0.5%. |
+| #917  | Each affected path pages after five minutes. Moving failures to the other path moves the alert with them.                                                       |
+| #1320 | An increment for one self-fix outcome fires only its matching alert. The alert clears after the window.                                                         |
+| #1361 | Both orchestration latency panels reference bucket series configured by the API server. This check compares source and configuration.                           |
+
+The #464 middleware check drives ordinary requests with different IDs,
+methods and response statuses through an in-process router. It verifies
+exact request counts and the number of duration samples by route template.
+Historical evidence for #464 is limited to the introduction of the middleware
+and its router wiring.
+
 ## Error Budget Policy
 
 When a 30-day SLO is exceeded:

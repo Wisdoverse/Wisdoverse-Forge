@@ -247,3 +247,55 @@ tests:
               summary: 'API answered 501 Not Implemented on /api/v1/voice/transcribe in the last 15m'
               description: 'A call to a deprecated stub endpoint, or a regression of an implemented route. 501s are excluded from the availability ratio.'
               runbook: 'docs/runbooks/observability-slo.md#not-implemented-responses'
+
+  - name: Only /api/v1/agents pages on sustained API failures
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{method="GET",path="/api/v1/agents",status="200",service="api"}'
+        values: '0+98x15'
+      - series: 'http_requests_total{method="GET",path="/api/v1/agents",status="500",service="api"}'
+        values: '0+2x15'
+      - series: 'http_requests_total{method="GET",path="/api/v1/orchestration/tasks",status="200",service="api"}'
+        values: '0+100x15'
+      - series: 'http_requests_total{method="GET",path="/api/v1/orchestration/tasks",status="500",service="api"}'
+        values: '0+0x15'
+    alert_rule_test:
+      - alertname: APIHigh5xxRate
+        eval_time: 5m
+        exp_alerts: []
+      - alertname: APIHigh5xxRate
+        eval_time: 10m
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: availability
+              path: /api/v1/agents
+            exp_annotations:
+              summary: '5xx rate >1% on /api/v1/agents for 5m'
+              runbook: 'docs/runbooks/observability-slo.md#api-availability'
+
+  - name: Only /api/v1/orchestration/tasks pages on sustained API failures
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{method="GET",path="/api/v1/agents",status="200",service="api"}'
+        values: '0+100x15'
+      - series: 'http_requests_total{method="GET",path="/api/v1/agents",status="500",service="api"}'
+        values: '0+0x15'
+      - series: 'http_requests_total{method="GET",path="/api/v1/orchestration/tasks",status="200",service="api"}'
+        values: '0+98x15'
+      - series: 'http_requests_total{method="GET",path="/api/v1/orchestration/tasks",status="500",service="api"}'
+        values: '0+2x15'
+    alert_rule_test:
+      - alertname: APIHigh5xxRate
+        eval_time: 5m
+        exp_alerts: []
+      - alertname: APIHigh5xxRate
+        eval_time: 10m
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: availability
+              path: /api/v1/orchestration/tasks
+            exp_annotations:
+              summary: '5xx rate >1% on /api/v1/orchestration/tasks for 5m'
+              runbook: 'docs/runbooks/observability-slo.md#api-availability'
