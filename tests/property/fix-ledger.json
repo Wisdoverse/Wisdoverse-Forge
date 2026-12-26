@@ -594,7 +594,7 @@
     },
     "db1af2cebe807c68ba76f843e79c59ec8f43d30f": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_http_review_decisions_persist_human_audits"
     },
     "4dfa5ccc8b4004a6c7e77dc754e768a5f32b5875": {
       "class": null,
