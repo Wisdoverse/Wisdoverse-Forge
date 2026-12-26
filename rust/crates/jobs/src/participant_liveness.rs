@@ -11,7 +11,6 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use agentforge_core::RuntimeKind;
 use agentforge_core::orchestration_protocol::{
     DEFAULT_ASSIGNMENT_LEASE_SECS, TaskAssignment, container_generation_fingerprint,
 };
@@ -19,6 +18,7 @@ use agentforge_core::orchestration_view::TaskInstruction;
 use agentforge_core::ws_protocol::{
     OrchestrationParticipantBrief, OrchestrationParticipantUpdatePayload, ServerMessage,
 };
+use agentforge_core::{ParticipantStatus, RuntimeKind};
 use agentforge_db::entities::{OrchestrationTask, Participant};
 use anyhow::{Context, Result, anyhow};
 use async_nats::Client;
@@ -852,7 +852,7 @@ pub async fn handle_heartbeat(
         tracing::warn!(error = %err, participant_id = %participant.id, "Failed to broadcast participant heartbeat");
     }
 
-    if participant.status == "available"
+    if participant.status == ParticipantStatus::Available.as_str()
         && let Some((task, busy_participant)) = claim_next_task_for_participant(pool, subject_agent).await?
     {
         metrics::counter!("agentforge_orchestration_participant_tasks_claimed_total").increment(1);
@@ -1017,7 +1017,7 @@ pub async fn reconcile_orphaned_busy(client: &Client, pool: &PgPool) -> Result<u
 /// the caller can count real transitions separately from no-op steady-state
 /// beats (ADR 0008).
 async fn update_agent_status_from_participant(pool: &PgPool, participant: &Participant) -> Result<bool> {
-    let status = if participant.status == "busy" { "working" } else { "idle" };
+    let status = if participant.status == ParticipantStatus::Busy.as_str() { "working" } else { "idle" };
     let mut tx = pool.begin().await?;
     agentforge_db::lock_agent_lifecycle_in_tx(&mut tx, participant.agent_id.as_uuid()).await?;
     let result = sqlx::query(UPDATE_AGENT_STATUS_FROM_HEARTBEAT_SQL)
@@ -1134,7 +1134,7 @@ async fn claim_next_task_for_participant(
         return Ok(None);
     };
 
-    if participant.status != "available"
+    if participant.status != ParticipantStatus::Available.as_str()
         || !participant.capabilities.iter().any(|capability| !capability.trim().is_empty())
     {
         tx.commit().await?;
@@ -1211,7 +1211,7 @@ async fn claim_next_task_for_participant(
 
     let busy_participant = sqlx::query_as::<_, Participant>(SET_PARTICIPANT_STATUS_SQL)
         .bind(participant.id)
-        .bind("busy")
+        .bind(ParticipantStatus::Busy.as_str())
         .fetch_one(&mut *tx)
         .await?;
 
@@ -1272,9 +1272,9 @@ async fn publish_expired_lease_updates(client: &Client, outcomes: &[ExpiredLease
             tracing::warn!(error = %err, task_id = %outcome.task.id, "Failed to broadcast expired task update");
         }
         if let Some(participant) = &outcome.participant {
-            let action = match participant.status.as_str() {
-                "offline" => "participant.offline",
-                "busy" => "participant.busy",
+            let action = match participant.status.parse::<ParticipantStatus>() {
+                Ok(ParticipantStatus::Offline) => "participant.offline",
+                Ok(ParticipantStatus::Busy) => "participant.busy",
                 _ => "participant.available",
             };
             if let Err(err) = publish_participant_update(client, participant, action).await {
@@ -1313,9 +1313,9 @@ async fn publish_participant_update(client: &Client, participant: &Participant, 
 }
 
 fn participant_status_for_ws(status: &str) -> &str {
-    match status {
-        "busy" => "busy",
-        "offline" => "offline",
+    match status.parse::<ParticipantStatus>() {
+        Ok(ParticipantStatus::Busy) => "busy",
+        Ok(ParticipantStatus::Offline) => "offline",
         _ => "online",
     }
 }
