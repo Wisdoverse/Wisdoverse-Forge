@@ -1131,7 +1131,7 @@ describe('CreateAgentModal', () => {
     const providers = [
       {
         id: 'provider-1',
-        provider: 'openai',
+        provider: 'openai' as const,
         displayName: 'OpenAI',
         model: 'gpt-5.5',
         priority: 1,
