@@ -119,6 +119,11 @@ needs another attempt. Retry checks approval, required inputs and prerequisites
 again before dispatch. Completed tasks stay terminal. If another action changed
 the task first, refresh the board and retry the intended action.
 
+When an Agent finishes a run but its result misses the task’s verification
+criteria, the run is recorded as completed. The task stays blocked for
+verification and reports `task.blocked`. An operator can dispatch it again.
+Automatic pickup waits for the hold to be resolved.
+
 ## Attaching Images To A Task
 
 Some Container CLI agents can read images (screenshots, mockups, diagrams) as

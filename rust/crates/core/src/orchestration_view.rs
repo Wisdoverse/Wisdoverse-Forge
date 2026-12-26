@@ -11,7 +11,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{AppResult, ErrorKind};
+use crate::{AppResult, ErrorKind, TaskStatus};
 
 const VALID_BLOCKED_REASONS: &[&str] = &[
     "waiting_agent",
@@ -64,10 +64,8 @@ impl BlockedTaskPolicy {
     /// Statuses the auto-pickup loop may dispatch from. `blocked` is included
     /// because `waiting_agent` blocks should auto-clear when an agent returns;
     /// `backlog` is intentionally excluded (draft lane, explicit promotion only).
-    /// The api-domain `TaskStatusPolicy::can_dispatch` delegates here so the
-    /// status set has exactly one owner.
     pub fn status_can_dispatch(status: &str) -> bool {
-        matches!(status, "queued" | "blocked")
+        matches!(status.parse(), Ok(TaskStatus::Queued | TaskStatus::Blocked))
     }
 
     pub fn can_enter_dispatch(status: &str, blocked_reason: Option<&str>) -> bool {
@@ -92,7 +90,7 @@ impl BlockedTaskPolicy {
     /// (and the `next_dispatchable` SQL filter), so a held task is never
     /// auto-claimed and stays human-gated.
     pub fn ensure_operator_can_dispatch(status: &str, blocked_reason: Option<&str>) -> AppResult<()> {
-        if status == "blocked" && blocked_reason == Some("waiting_verification") {
+        if status.parse() == Ok(TaskStatus::Blocked) && blocked_reason == Some("waiting_verification") {
             return Ok(());
         }
         Self::ensure_can_enter_dispatch(status, blocked_reason)
@@ -114,10 +112,7 @@ impl BlockedTaskPolicy {
     /// `blocked/waiting_dependency`. `failed` and `canceled` parents are also
     /// kept blocked until an operator explicitly decides what to do.
     pub fn needs_dependency_block(parent_status: Option<&str>) -> bool {
-        match parent_status {
-            None | Some("completed") => false,
-            Some(_) => true,
-        }
+        parent_status.is_some_and(|status| status.parse() != Ok(TaskStatus::Completed))
     }
 
     pub fn initial_state(
@@ -139,13 +134,13 @@ impl BlockedTaskPolicy {
 
     pub fn approval_release_state(parent_status: Option<&str>) -> (&'static str, Option<&'static str>, Option<Value>) {
         if Self::needs_dependency_block(parent_status) {
-            return ("blocked", Some("waiting_dependency"), Some(json!({ "pending": 1 })));
+            return (TaskStatus::Blocked.as_str(), Some("waiting_dependency"), Some(json!({ "pending": 1 })));
         }
-        ("queued", None, None)
+        (TaskStatus::Queued.as_str(), None, None)
     }
 
     pub fn should_auto_dispatch_after_approval(status: &str) -> bool {
-        status == "queued"
+        status.parse() == Ok(TaskStatus::Queued)
     }
 
     pub fn missing_required_inputs(params: Option<&Value>) -> Vec<String> {
@@ -219,4 +214,77 @@ fn value_has_non_empty_field(value: &Value, name: &str) -> bool {
         Value::Null => false,
         _ => true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_and_dependency_policy_preserve_stored_status_behavior() {
+        const REASONS: [Option<&str>; 9] = [
+            None,
+            Some("waiting_agent"),
+            Some("waiting_dependency"),
+            Some("waiting_input"),
+            Some("waiting_approval"),
+            Some("quota_exceeded"),
+            Some("waiting_verification"),
+            Some("unknown_reason"),
+            Some(""),
+        ];
+        for reason in VALID_BLOCKED_REASONS {
+            assert!(REASONS.contains(&Some(*reason)), "missing reason {reason}");
+        }
+
+        let statuses = ["backlog", "queued", "working", "blocked", "completed", "failed", "canceled"];
+        assert_eq!(statuses, TaskStatus::ALL.map(TaskStatus::as_str));
+
+        for status in statuses.into_iter().chain(["pending", "Queued", "completed ", ""]) {
+            let dispatchable = matches!(status, "queued" | "blocked");
+            assert_eq!(BlockedTaskPolicy::status_can_dispatch(status), dispatchable, "{status:?}");
+            assert_eq!(
+                BlockedTaskPolicy::should_auto_dispatch_after_approval(status),
+                status == "queued",
+                "{status:?}"
+            );
+
+            for reason in REASONS {
+                let auto = dispatchable && matches!(reason, None | Some("waiting_agent"));
+                let operator = auto || (status == "blocked" && reason == Some("waiting_verification"));
+                assert_eq!(BlockedTaskPolicy::can_enter_dispatch(status, reason), auto, "{status:?}, {reason:?}");
+                for (result, allowed) in [
+                    (BlockedTaskPolicy::ensure_can_enter_dispatch(status, reason), auto),
+                    (BlockedTaskPolicy::ensure_operator_can_dispatch(status, reason), operator),
+                ] {
+                    if allowed {
+                        assert!(result.is_ok(), "{status:?}, {reason:?}");
+                    } else {
+                        let error = result.expect_err("dispatch should be refused");
+                        let ErrorKind::Validation(message) = error.kind else {
+                            panic!("expected a validation error, got {error:?}");
+                        };
+                        assert_eq!(
+                            message,
+                            format!(
+                                "can only dispatch queued or waiting-agent tasks, current status: {status}, blocked reason: {}",
+                                reason.unwrap_or("none")
+                            )
+                        );
+                    }
+                }
+            }
+        }
+
+        for parent in std::iter::once(None).chain(statuses.into_iter().chain(["unknown", ""]).map(Some)) {
+            let blocked = !matches!(parent, None | Some("completed"));
+            assert_eq!(BlockedTaskPolicy::needs_dependency_block(parent), blocked, "{parent:?}");
+            let expected = if blocked {
+                ("blocked", Some("waiting_dependency"), Some(json!({ "pending": 1 })))
+            } else {
+                ("queued", None, None)
+            };
+            assert_eq!(BlockedTaskPolicy::approval_release_state(parent), expected, "{parent:?}");
+        }
+    }
 }
