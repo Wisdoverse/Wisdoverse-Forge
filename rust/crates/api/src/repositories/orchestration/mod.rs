@@ -1656,6 +1656,64 @@ mod participant_list_runtime_tests {
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
+    async fn prop_tenant_authz_dispatch_follows_each_active_workspace(pool: sqlx::PgPool) {
+        let fixture = seed_dispatch_fixture(&pool).await;
+        sqlx::query("INSERT INTO organization_members (organization_id, user_id, role) VALUES ($1, $2, 'owner')")
+            .bind(fixture.org_id)
+            .bind(fixture.user_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let scope = tenant_scope_for_ids(fixture.org_id, fixture.user_id);
+        let participants = ParticipantRepository::new(pool.clone());
+        let tasks = OrchestrationTaskRepository::new(pool.clone());
+
+        let primary = seed_participant(&pool, &fixture, fixture.workspace_a, Some(fixture.project_a), &["codex"]).await;
+        let alternate =
+            seed_participant(&pool, &fixture, fixture.workspace_a, Some(fixture.project_a_fallback), &["codex"]).await;
+        let independent =
+            seed_participant(&pool, &fixture, fixture.workspace_b, Some(fixture.project_b), &["codex"]).await;
+        for (agent, seconds_ago) in [(primary, 30_i32), (alternate, 20), (independent, 10)] {
+            sqlx::query(
+                "UPDATE participants SET last_heartbeat_at = now() - $2 * interval '1 second' WHERE agent_id = $1",
+            )
+            .bind(agent)
+            .bind(seconds_ago)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let task_a = seed_task(&pool, &fixture, Some(fixture.group_a), "Task A").await;
+        let task_alt = seed_task(&pool, &fixture, Some(fixture.group_a_fallback), "Alternate task A").await;
+        let task_b = seed_task(&pool, &fixture, Some(fixture.group_b), "Task B").await;
+        for (primary_status, alternate_status, first, second, counts) in [
+            ("available", "available", primary, alternate, (2, 0, 0)),
+            ("busy", "available", alternate, alternate, (1, 1, 0)),
+            ("available", "busy", primary, primary, (1, 1, 0)),
+        ] {
+            participants.update_status(&scope, AgentId::from(primary), primary_status).await.unwrap();
+            participants.update_status(&scope, AgentId::from(alternate), alternate_status).await.unwrap();
+            for (id, expected_agent, expected_counts) in
+                [(task_a, first, counts), (task_alt, second, counts), (task_b, independent, (1, 0, 0))]
+            {
+                let task = tasks.find_by_id(&scope, id).await.unwrap();
+                assert_eq!(participants.count_by_status(&scope, id).await.unwrap(), expected_counts);
+                let candidate = participants.find_available(&scope, id).await.unwrap().expect("available candidate");
+                assert_eq!(candidate.agent_id.as_uuid(), expected_agent, "task {id}");
+                let mut tx = pool.begin().await.unwrap();
+                let claimed = ParticipantRepository::claim_for_task_in_tx(&mut tx, &scope, &task, candidate.agent_id)
+                    .await
+                    .unwrap();
+                assert_eq!(claimed.id, candidate.id);
+                assert_eq!(claimed.status, "busy");
+                tx.rollback().await.unwrap();
+                assert_eq!(participants.count_by_status(&scope, id).await.unwrap(), expected_counts);
+            }
+        }
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
     async fn api_assignment_claim_rejects_live_interactive_ownership(pool: sqlx::PgPool) {
         let fixture = seed_dispatch_fixture(&pool).await;
         let task_id = seed_task(&pool, &fixture, Some(fixture.group_a), "Interactive owner").await;

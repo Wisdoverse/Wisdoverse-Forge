@@ -67,6 +67,14 @@ Key modules include:
 - `realtime.rs` for orchestration-specific WebSocket fan-out
 - `state.rs` for live dependency construction and service wiring
 
+### Workspace dispatch
+
+Each queued task gets its participant counts and available candidates from
+the workspace of its task group’s project. Dispatch prefers an available
+Agent in that exact project, then falls back to another available Agent in
+the same workspace. The reservation rechecks the task and participant
+before marking the participant busy.
+
 ## Realtime Model
 
 The orchestrator exposes `/ws/events` for orchestration updates. This is separate from the Rust API browser-facing `/ws` gateway.
