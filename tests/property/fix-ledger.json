@@ -207,7 +207,7 @@
     },
     "4a630b6d4a85fa0868ffefb7ecc10bf596aaffda": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_feedback_choice_pending"
     },
     "214cb99f60947ddf412a92307a35c26e107eb808": {
       "class": "state-machine",

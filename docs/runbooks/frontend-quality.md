@@ -193,6 +193,15 @@ create, it refreshes the workspace navigation before selecting the new project.
 npm run test:unit -- tests/unit/app/WorkspaceSettingsEmptyStates.test.tsx -t 'prop_ui_state_partial_project_load|prop_ui_state_created_project_becomes_active'
 ```
 
+## Context feedback while saving
+
+The selected feedback choice keeps its accessible name while saving. If the
+save fails, the controls re-enable and show the previously saved choice.
+
+```sh
+npm run test:unit -- tests/unit/components/FeedbackControls.test.tsx -t prop_ui_state_feedback_choice_pending
+```
+
 ## Local validation (2026-10-10)
 
 This result used source commit `238c172f217f4576c5a572c08603117aee53a5e0`.
