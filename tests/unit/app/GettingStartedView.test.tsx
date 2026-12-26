@@ -90,12 +90,11 @@ afterEach(() => {
   useSkillsStore.setState({ loadSkills: originalLoadSkills })
 })
 
-/**
- * Seed every store so all eight checklist steps read complete. Mirrors the
- * fixture used by the "shows the first-run checklist" test.
- */
-function seedCompletedSetup() {
-  useNavigationStore.setState({
+function launchProject(): Pick<
+  ReturnType<typeof useNavigationStore.getState>,
+  'teams' | 'projects' | 'selectedProjectId'
+> {
+  return {
     teams: [
       {
         id: 'team-1',
@@ -119,6 +118,85 @@ function seedCompletedSetup() {
       ],
     },
     selectedProjectId: 'project-1',
+  }
+}
+
+function seedStarterAgent() {
+  useAgentsStore.setState({
+    agents: [
+      {
+        id: 'agent-1',
+        name: 'Starter Agent',
+        provider: 'model-service',
+        model: 'general-model',
+        status: 'idle',
+        tasksCompleted: 0,
+        tasksInProgress: 0,
+        successRate: 0,
+      },
+    ],
+  })
+}
+
+function seedContainerWithProvider() {
+  useSettingsStore.setState({
+    providers: [
+      {
+        id: 'provider-1',
+        provider: 'model-service',
+        displayName: 'Model Service',
+        model: 'general-model',
+        isEnabled: true,
+        isDefault: true,
+        lastTestStatus: 'passed',
+      } as any,
+    ],
+    runtimeSettings: {
+      defaultRuntime: 'container',
+      availableRuntimes: ['container'],
+      defaultCliTool: 'codex',
+      availableCliTools: ['codex'],
+      cliToolDetails: [
+        {
+          cliTool: 'codex',
+          image: 'agentforge-agent:codex',
+          version: '1.0.0',
+          imagePresent: true,
+          versionSource: 'docker-label',
+        },
+      ],
+    },
+  })
+}
+
+function seedContainerWithoutProviders() {
+  useSettingsStore.setState({
+    providers: [],
+    runtimeSettings: {
+      defaultRuntime: 'container',
+      availableRuntimes: ['container'],
+      defaultCliTool: 'codex',
+      availableCliTools: ['codex'],
+      cliToolDetails: [
+        {
+          cliTool: 'codex',
+          image: 'agentforge-agent:codex',
+          version: '1.0.0',
+          imagePresent: true,
+          versionSource: 'docker-label',
+        },
+      ],
+    },
+  })
+}
+
+/**
+ * Seed every store so all eight checklist steps read complete. Mirrors the
+ * fixture used by the "shows the first-run checklist" test.
+ */
+function seedCompletedSetup() {
+  useNavigationStore.setState({
+    ...launchProject(),
     agentGroups: [{ id: 'group-1', projectId: 'project-1', name: 'Default' }],
   })
   useSettingsStore.setState({
@@ -149,20 +227,7 @@ function seedCompletedSetup() {
       ],
     },
   })
-  useAgentsStore.setState({
-    agents: [
-      {
-        id: 'agent-1',
-        name: 'Starter Agent',
-        provider: 'model-service',
-        model: 'general-model',
-        status: 'idle',
-        tasksCompleted: 0,
-        tasksInProgress: 0,
-        successRate: 0,
-      },
-    ],
-  })
+  seedStarterAgent()
   getTasksMock.mockResolvedValueOnce([
     {
       id: 'task-1',
@@ -185,92 +250,7 @@ function seedCompletedSetup() {
 
 describe('GettingStartedView', () => {
   test('shows the first-run checklist from current workspace state', async () => {
-    useNavigationStore.setState({
-      teams: [
-        {
-          id: 'team-1',
-          orgId: 'org-1',
-          name: 'Launch Team',
-          slug: 'launch-team',
-          visibility: 'open',
-          description: '',
-        },
-      ],
-      projects: {
-        'team-1': [
-          {
-            id: 'project-1',
-            teamId: 'team-1',
-            name: 'Launch Project',
-            slug: 'launch-project',
-            color: '#007AFF',
-            description: '',
-          },
-        ],
-      },
-      selectedProjectId: 'project-1',
-      agentGroups: [{ id: 'group-1', projectId: 'project-1', name: 'Default' }],
-    })
-    useSettingsStore.setState({
-      providers: [
-        {
-          id: 'provider-1',
-          provider: 'model-service',
-          displayName: 'Model Service',
-          model: 'general-model',
-          isEnabled: true,
-          isDefault: true,
-          lastTestStatus: 'passed',
-        } as any,
-      ],
-      runtimeSettings: {
-        defaultRuntime: 'container',
-        availableRuntimes: ['container', 'api'],
-        defaultCliTool: 'codex',
-        availableCliTools: ['codex', 'claude'],
-        cliToolDetails: [
-          {
-            cliTool: 'codex',
-            image: 'agentforge-agent:codex',
-            version: '1.0.0',
-            imagePresent: true,
-            versionSource: 'docker-label',
-          },
-        ],
-      },
-    })
-    useAgentsStore.setState({
-      agents: [
-        {
-          id: 'agent-1',
-          name: 'Starter Agent',
-          provider: 'model-service',
-          model: 'general-model',
-          status: 'idle',
-          tasksCompleted: 0,
-          tasksInProgress: 0,
-          successRate: 0,
-        },
-      ],
-    })
-    getTasksMock.mockResolvedValueOnce([
-      {
-        id: 'task-1',
-        groupId: 'group-1',
-        state: 'completed',
-        method: 'tasks/send',
-        params: { task: 'Ship first flow', message: 'Review output' },
-        assignedTo: 'agent-1',
-        assignedAgentName: 'Starter Agent',
-        priority: 'normal',
-        progress: 100,
-        result: [{ name: 'summary.md', mimeType: 'text/markdown', data: 'Done' }],
-        contextCounts: { appliedMemories: 0, appliedSkills: 1, total: 1 },
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        completedAt: new Date().toISOString(),
-      },
-    ])
+    seedCompletedSetup()
 
     render(<GettingStartedView />)
 
@@ -314,31 +294,7 @@ describe('GettingStartedView', () => {
 
   test('routes incomplete file-change access setup to code tool sign-in after runtime exists', async () => {
     // A non-Codex tool alone must count as a ready work location.
-    useNavigationStore.setState({
-      teams: [
-        {
-          id: 'team-1',
-          orgId: 'org-1',
-          name: 'Launch Team',
-          slug: 'launch-team',
-          visibility: 'open',
-          description: '',
-        },
-      ],
-      projects: {
-        'team-1': [
-          {
-            id: 'project-1',
-            teamId: 'team-1',
-            name: 'Launch Project',
-            slug: 'launch-project',
-            color: '#007AFF',
-            description: '',
-          },
-        ],
-      },
-      selectedProjectId: 'project-1',
-    })
+    useNavigationStore.setState(launchProject())
     useSettingsStore.setState({
       runtimeSettings: {
         defaultRuntime: 'container',
@@ -442,73 +398,11 @@ describe('GettingStartedView', () => {
 
   test('explains where tasks wait without queue wording', async () => {
     useNavigationStore.setState({
-      teams: [
-        {
-          id: 'team-1',
-          orgId: 'org-1',
-          name: 'Launch Team',
-          slug: 'launch-team',
-          visibility: 'open',
-          description: '',
-        },
-      ],
-      projects: {
-        'team-1': [
-          {
-            id: 'project-1',
-            teamId: 'team-1',
-            name: 'Launch Project',
-            slug: 'launch-project',
-            color: '#007AFF',
-            description: '',
-          },
-        ],
-      },
-      selectedProjectId: 'project-1',
+      ...launchProject(),
       agentGroups: [],
     })
-    useSettingsStore.setState({
-      providers: [
-        {
-          id: 'provider-1',
-          provider: 'model-service',
-          displayName: 'Model Service',
-          model: 'general-model',
-          isEnabled: true,
-          isDefault: true,
-          lastTestStatus: 'passed',
-        } as any,
-      ],
-      runtimeSettings: {
-        defaultRuntime: 'container',
-        availableRuntimes: ['container'],
-        defaultCliTool: 'codex',
-        availableCliTools: ['codex'],
-        cliToolDetails: [
-          {
-            cliTool: 'codex',
-            image: 'agentforge-agent:codex',
-            version: '1.0.0',
-            imagePresent: true,
-            versionSource: 'docker-label',
-          },
-        ],
-      },
-    })
-    useAgentsStore.setState({
-      agents: [
-        {
-          id: 'agent-1',
-          name: 'Starter Agent',
-          provider: 'model-service',
-          model: 'general-model',
-          status: 'idle',
-          tasksCompleted: 0,
-          tasksInProgress: 0,
-          successRate: 0,
-        },
-      ],
-    })
+    seedContainerWithProvider()
+    seedStarterAgent()
 
     render(<GettingStartedView />)
 
@@ -554,73 +448,11 @@ describe('GettingStartedView', () => {
 
   test('explains the first task as a small waiting-place start', async () => {
     useNavigationStore.setState({
-      teams: [
-        {
-          id: 'team-1',
-          orgId: 'org-1',
-          name: 'Launch Team',
-          slug: 'launch-team',
-          visibility: 'open',
-          description: '',
-        },
-      ],
-      projects: {
-        'team-1': [
-          {
-            id: 'project-1',
-            teamId: 'team-1',
-            name: 'Launch Project',
-            slug: 'launch-project',
-            color: '#007AFF',
-            description: '',
-          },
-        ],
-      },
-      selectedProjectId: 'project-1',
+      ...launchProject(),
       agentGroups: [{ id: 'group-1', projectId: 'project-1', name: 'Default' }],
     })
-    useSettingsStore.setState({
-      providers: [
-        {
-          id: 'provider-1',
-          provider: 'model-service',
-          displayName: 'Model Service',
-          model: 'general-model',
-          isEnabled: true,
-          isDefault: true,
-          lastTestStatus: 'passed',
-        } as any,
-      ],
-      runtimeSettings: {
-        defaultRuntime: 'container',
-        availableRuntimes: ['container'],
-        defaultCliTool: 'codex',
-        availableCliTools: ['codex'],
-        cliToolDetails: [
-          {
-            cliTool: 'codex',
-            image: 'agentforge-agent:codex',
-            version: '1.0.0',
-            imagePresent: true,
-            versionSource: 'docker-label',
-          },
-        ],
-      },
-    })
-    useAgentsStore.setState({
-      agents: [
-        {
-          id: 'agent-1',
-          name: 'Starter Agent',
-          provider: 'model-service',
-          model: 'general-model',
-          status: 'idle',
-          tasksCompleted: 0,
-          tasksInProgress: 0,
-          successRate: 0,
-        },
-      ],
-    })
+    seedContainerWithProvider()
+    seedStarterAgent()
 
     render(<GettingStartedView />)
 
@@ -656,73 +488,11 @@ describe('GettingStartedView', () => {
 
   test('explains result review without detail panel wording', async () => {
     useNavigationStore.setState({
-      teams: [
-        {
-          id: 'team-1',
-          orgId: 'org-1',
-          name: 'Launch Team',
-          slug: 'launch-team',
-          visibility: 'open',
-          description: '',
-        },
-      ],
-      projects: {
-        'team-1': [
-          {
-            id: 'project-1',
-            teamId: 'team-1',
-            name: 'Launch Project',
-            slug: 'launch-project',
-            color: '#007AFF',
-            description: '',
-          },
-        ],
-      },
-      selectedProjectId: 'project-1',
+      ...launchProject(),
       agentGroups: [{ id: 'group-1', projectId: 'project-1', name: 'Default' }],
     })
-    useSettingsStore.setState({
-      providers: [
-        {
-          id: 'provider-1',
-          provider: 'model-service',
-          displayName: 'Model Service',
-          model: 'general-model',
-          isEnabled: true,
-          isDefault: true,
-          lastTestStatus: 'passed',
-        } as any,
-      ],
-      runtimeSettings: {
-        defaultRuntime: 'container',
-        availableRuntimes: ['container'],
-        defaultCliTool: 'codex',
-        availableCliTools: ['codex'],
-        cliToolDetails: [
-          {
-            cliTool: 'codex',
-            image: 'agentforge-agent:codex',
-            version: '1.0.0',
-            imagePresent: true,
-            versionSource: 'docker-label',
-          },
-        ],
-      },
-    })
-    useAgentsStore.setState({
-      agents: [
-        {
-          id: 'agent-1',
-          name: 'Starter Agent',
-          provider: 'model-service',
-          model: 'general-model',
-          status: 'idle',
-          tasksCompleted: 0,
-          tasksInProgress: 0,
-          successRate: 0,
-        },
-      ],
-    })
+    seedContainerWithProvider()
+    seedStarterAgent()
     getTasksMock.mockResolvedValueOnce([
       {
         id: 'task-1',
@@ -825,49 +595,8 @@ describe('GettingStartedView', () => {
   )
 
   test('routes project-file sign-in setup to code tool sign-in settings', async () => {
-    useNavigationStore.setState({
-      teams: [
-        {
-          id: 'team-1',
-          orgId: 'org-1',
-          name: 'Launch Team',
-          slug: 'launch-team',
-          visibility: 'open',
-          description: '',
-        },
-      ],
-      projects: {
-        'team-1': [
-          {
-            id: 'project-1',
-            teamId: 'team-1',
-            name: 'Launch Project',
-            slug: 'launch-project',
-            color: '#007AFF',
-            description: '',
-          },
-        ],
-      },
-      selectedProjectId: 'project-1',
-    })
-    useSettingsStore.setState({
-      providers: [],
-      runtimeSettings: {
-        defaultRuntime: 'container',
-        availableRuntimes: ['container'],
-        defaultCliTool: 'codex',
-        availableCliTools: ['codex'],
-        cliToolDetails: [
-          {
-            cliTool: 'codex',
-            image: 'agentforge-agent:codex',
-            version: '1.0.0',
-            imagePresent: true,
-            versionSource: 'docker-label',
-          },
-        ],
-      },
-    })
+    useNavigationStore.setState(launchProject())
+    seedContainerWithoutProviders()
 
     render(<GettingStartedView />)
 
@@ -890,49 +619,8 @@ describe('GettingStartedView', () => {
   })
 
   test('does not treat an offline Codex agent as completed work access', async () => {
-    useNavigationStore.setState({
-      teams: [
-        {
-          id: 'team-1',
-          orgId: 'org-1',
-          name: 'Launch Team',
-          slug: 'launch-team',
-          visibility: 'open',
-          description: '',
-        },
-      ],
-      projects: {
-        'team-1': [
-          {
-            id: 'project-1',
-            teamId: 'team-1',
-            name: 'Launch Project',
-            slug: 'launch-project',
-            color: '#007AFF',
-            description: '',
-          },
-        ],
-      },
-      selectedProjectId: 'project-1',
-    })
-    useSettingsStore.setState({
-      providers: [],
-      runtimeSettings: {
-        defaultRuntime: 'container',
-        availableRuntimes: ['container'],
-        defaultCliTool: 'codex',
-        availableCliTools: ['codex'],
-        cliToolDetails: [
-          {
-            cliTool: 'codex',
-            image: 'agentforge-agent:codex',
-            version: '1.0.0',
-            imagePresent: true,
-            versionSource: 'docker-label',
-          },
-        ],
-      },
-    })
+    useNavigationStore.setState(launchProject())
+    seedContainerWithoutProviders()
     useAgentsStore.setState({
       agents: [
         {
@@ -963,29 +651,7 @@ describe('GettingStartedView', () => {
 
   test('does not complete provider step until connection test has passed', async () => {
     useNavigationStore.setState({
-      teams: [
-        {
-          id: 'team-1',
-          orgId: 'org-1',
-          name: 'Launch Team',
-          slug: 'launch-team',
-          visibility: 'open',
-          description: '',
-        },
-      ],
-      projects: {
-        'team-1': [
-          {
-            id: 'project-1',
-            teamId: 'team-1',
-            name: 'Launch Project',
-            slug: 'launch-project',
-            color: '#007AFF',
-            description: '',
-          },
-        ],
-      },
-      selectedProjectId: 'project-1',
+      ...launchProject(),
       agentGroups: [{ id: 'group-1', projectId: 'project-1', name: 'Default' }],
     })
     useSettingsStore.setState({
@@ -1015,20 +681,7 @@ describe('GettingStartedView', () => {
         } as any,
       ],
     })
-    useAgentsStore.setState({
-      agents: [
-        {
-          id: 'agent-1',
-          name: 'Starter Agent',
-          provider: 'model-service',
-          model: 'general-model',
-          status: 'idle',
-          tasksCompleted: 0,
-          tasksInProgress: 0,
-          successRate: 0,
-        },
-      ],
-    })
+    seedStarterAgent()
 
     render(<GettingStartedView />)
 
@@ -1045,31 +698,7 @@ describe('GettingStartedView', () => {
   })
 
   test('routes work location setup directly to runtime settings', async () => {
-    useNavigationStore.setState({
-      teams: [
-        {
-          id: 'team-1',
-          orgId: 'org-1',
-          name: 'Launch Team',
-          slug: 'launch-team',
-          visibility: 'open',
-          description: '',
-        },
-      ],
-      projects: {
-        'team-1': [
-          {
-            id: 'project-1',
-            teamId: 'team-1',
-            name: 'Launch Project',
-            slug: 'launch-project',
-            color: '#007AFF',
-            description: '',
-          },
-        ],
-      },
-      selectedProjectId: 'project-1',
-    })
+    useNavigationStore.setState(launchProject())
 
     render(<GettingStartedView />)
 
