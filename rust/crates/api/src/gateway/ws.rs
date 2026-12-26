@@ -97,12 +97,24 @@ impl OutboundTx {
     fn send(&self, msg: String) -> Result<(), ()> {
         match self.tx.try_send(msg) {
             Ok(()) => Ok(()),
-            Err(_) => {
+            Err(error) => {
+                if matches!(error, mpsc::error::TrySendError::Full(_)) {
+                    metrics::counter!("agentforge_ws_outbound_shed_total").increment(1);
+                }
                 self.close.notify_one();
                 Err(())
             }
         }
     }
+}
+
+/// Register the outbound queue counter after installing the recorder.
+pub fn register_metrics() {
+    metrics::describe_counter!(
+        "agentforge_ws_outbound_shed_total",
+        "WebSocket outbound frames rejected because the connection queue was full."
+    );
+    metrics::counter!("agentforge_ws_outbound_shed_total").increment(0);
 }
 
 /// `GET /ws?token=<jwt>` — upgrade to WebSocket with JWT authentication.
@@ -666,6 +678,8 @@ async fn resize_container_tty(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::FutureExt;
+    use metrics_exporter_prometheus::PrometheusBuilder;
     use sqlx::PgPool;
     use tokio::io::AsyncBufReadExt;
     use tokio::net::{TcpListener, TcpStream};
@@ -1210,24 +1224,45 @@ mod tests {
         assert!(query.token.is_empty());
     }
 
-    #[tokio::test]
-    async fn outbound_tx_sheds_a_slow_client_instead_of_buffering_unboundedly() {
-        // Capacity 2, receiver intentionally not draining.
-        let (tx, _rx) = mpsc::channel::<String>(2);
+    #[test]
+    fn outbound_tx_sheds_a_slow_client_instead_of_buffering_unboundedly() {
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let (tx, _rx) = mpsc::channel(1);
         let tx = OutboundTx { tx, close: Arc::new(tokio::sync::Notify::new()) };
-        assert!(tx.send("a".into()).is_ok());
-        assert!(tx.send("b".into()).is_ok());
-        // The queue is full — the next frame is shed and the caller sees Err, so
-        // a stuck client is dropped rather than growing process memory (F058).
-        assert!(tx.send("c".into()).is_err());
+
+        metrics::with_local_recorder(&recorder, || {
+            register_metrics();
+            let has_line = |expected| handle.render().lines().any(|line| line == expected);
+            assert!(has_line("# TYPE agentforge_ws_outbound_shed_total counter"));
+            assert!(has_line("agentforge_ws_outbound_shed_total 0"));
+
+            assert!(tx.send("queued".into()).is_ok());
+            assert!(tx.close.notified().now_or_never().is_none());
+            assert!(has_line("agentforge_ws_outbound_shed_total 0"));
+
+            assert!(tx.send("shed".into()).is_err());
+            assert!(tx.close.notified().now_or_never().is_some());
+            assert!(has_line("agentforge_ws_outbound_shed_total 1"));
+        });
     }
 
-    #[tokio::test]
-    async fn outbound_tx_errors_when_client_is_gone() {
-        let (tx, rx) = mpsc::channel::<String>(4);
+    #[test]
+    fn outbound_tx_errors_when_client_is_gone() {
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let (tx, rx) = mpsc::channel(1);
         let tx = OutboundTx { tx, close: Arc::new(tokio::sync::Notify::new()) };
         drop(rx);
-        assert!(tx.send("x".into()).is_err());
+
+        metrics::with_local_recorder(&recorder, || {
+            register_metrics();
+            let unchanged = || handle.render().lines().any(|line| line == "agentforge_ws_outbound_shed_total 0");
+            assert!(unchanged());
+            assert!(tx.send("closed".into()).is_err());
+            assert!(tx.close.notified().now_or_never().is_some());
+            assert!(unchanged());
+        });
     }
 
     #[test]
