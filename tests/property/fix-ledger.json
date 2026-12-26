@@ -34,7 +34,7 @@
     },
     "690b0e38bd5fbc064c356fc10c60809320ac4654": {
       "class": "error-classification",
-      "property": null
+      "property": "prop_error_classification_non_card_dependency_response"
     },
     "7b046a6ed9f1da0971858ba83b7fa34bbbcd9cb9": {
       "class": "contract-drift",
@@ -912,7 +912,7 @@
     },
     "9cdeeadf792bcc17377523e0ee1d2de2223d995f": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_http_500_measurements_include_panics"
     },
     "17c01516f223c6c1255f19357a876f283c800a3c": {
       "class": "migration-schema",
@@ -920,7 +920,7 @@
     },
     "51e261a984b25e9183e94b7dd60b568f480b9973": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_http_request_measurements"
     },
     "80b7715f9ac7be5b82989e5da271569f8f9ea2bd": {
       "class": "ui-state",
