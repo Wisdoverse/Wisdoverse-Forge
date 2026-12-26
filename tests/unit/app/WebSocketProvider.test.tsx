@@ -265,7 +265,6 @@ describe('WebSocketProvider', () => {
       expect(screen.getByTestId('status')).toHaveTextContent('connected')
       expect(new URL(socket.url).searchParams.get('token')).toBe('test-token')
 
-      // AuthManager updates storage before notifying the provider.
       if (token === null) localStorage.removeItem('af:auth:access')
       else localStorage.setItem('af:auth:access', token)
       fireTokenChange(token)
