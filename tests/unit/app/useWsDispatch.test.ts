@@ -16,6 +16,8 @@ import {
 import { CONTROL_FRAME_FIXTURES, WS_FRAME_FIXTURES } from '@app/hooks/wsFrameCoverage'
 import { useNavigationStore } from '@app/entities/navigation'
 import { useWorkflowStore } from '@app/features/orchestration/model/workflowStore'
+import { orchestrationApi } from '@app/shared/api/orchestration'
+import type { ContextCandidateSummary } from '@shared/types/context'
 
 beforeEach(() => {
   useBoardStore.getState().reset()
@@ -1537,6 +1539,66 @@ describe('golden ws-protocol fixtures', () => {
   })
 })
 
+describe('candidate badge response ordering', () => {
+  it('prop_contract_drift_candidate_badge_tracks_latest_pending_read', async () => {
+    const frames = ['created', 'approved', 'rejected'].map((event, index) => ({
+      ...(readFixture(`context_candidate.${event}.json`) as Record<string, unknown>),
+      candidateId: `00000000-0000-0000-0000-00000000004${index + 1}`,
+    }))
+    const orders = [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ]
+    const pending = Array.from({ length: 3 }, (_, index): ContextCandidateSummary => ({
+      id: `pending-${index + 1}`,
+      workspace_id: 'workspace-1',
+      item_kind: 'memory',
+      state: 'pending',
+      owner_user_id: 'user-1',
+      proposed_scope_kind: 'project',
+      source_available: true,
+      proposed_preview: {},
+      created_at: '2026-04-03T00:00:00Z',
+      updated_at: '2026-04-03T00:00:00Z',
+    }))
+
+    for (const order of orders) {
+      useContextStore.getState().reset()
+      useContextStore.setState({ pendingCandidateCount: 7 })
+      const reads = frames.map(() => Promise.withResolvers<ContextCandidateSummary[]>())
+      const list = vi.spyOn(orchestrationApi, 'listContextCandidates').mockResolvedValue([])
+      for (const read of reads) list.mockReturnValueOnce(read.promise)
+
+      try {
+        for (const [index, frame] of frames.entries()) {
+          expect(dispatchWsMessage(frame), `candidate event ${index + 1}`).toBe('handled')
+          expect(list).toHaveBeenNthCalledWith(index + 1, { state: 'pending', limit: 200 })
+          expect(useContextStore.getState().pendingCandidateCount).toBe(7)
+        }
+        expect(list).toHaveBeenCalledTimes(frames.length)
+
+        let expected = 7
+        for (const reply of order) {
+          const count = reply + 1
+          reads[reply].resolve(pending.slice(0, count))
+          await reads[reply].promise
+          if (reply === reads.length - 1) expected = count
+          expect(
+            useContextStore.getState().pendingCandidateCount,
+            `order ${order}, reply ${reply}`
+          ).toBe(expected)
+        }
+      } finally {
+        list.mockRestore()
+      }
+    }
+  })
+})
+
 describe('task frame field rules', () => {
   // A complete wire task frame (shape of orchestration_task_update.json).
   function taskFrame(task: Record<string, unknown>) {
@@ -1552,7 +1614,7 @@ describe('task frame field rules', () => {
           state: 'blocked',
           method: 'tasks/send',
           params: { task: 'Check rules', message: '' },
-          priority: 'normal',
+          priority: 'normal' as const,
           progress: 0,
           createdAt: '2026-04-03T00:00:00Z',
           updatedAt: '2026-04-03T00:01:00Z',
@@ -1562,18 +1624,73 @@ describe('task frame field rules', () => {
     }
   }
 
-  it.each([
-    ['null', null],
-    ['an array', ['waiting', 2]],
-    ['a scalar', 'waiting on agent'],
-  ])('keeps a task whose blockedMetadata is %s (Rust Option<Value>)', (_label, metadata) => {
-    useBoardStore.getState().setSelectedGroupId('g1')
+  it('prop_contract_drift_pr_opened_refreshes_visible_and_cached_tasks', () => {
+    const task = { ...taskFrame({}).payload.task, state: 'completed' as const, selfFix: true }
+    for (const selectedGroup of [task.groupId, 'g2', null]) {
+      for (const cached of [false, true]) {
+        for (const prNumber of [1, 42]) {
+          const board = useBoardStore.getState()
+          board.reset()
+          board.setSelectedGroupId(selectedGroup)
+          if (cached) board.setTasks([{ ...task, updatedAt: task.createdAt }])
 
-    expect(dispatchWsMessage(taskFrame({ blockedMetadata: metadata }))).toBe('handled')
+          const updated = {
+            ...task,
+            prNumber,
+            prUrl: `https://example.com/o/r/pull/${prNumber}`,
+            reviewStatus: 'open',
+          }
+          const frame = taskFrame(updated)
+          frame.payload.action = 'self_fix.pr_opened'
+          const scenario = `group ${selectedGroup}, cached ${cached}, PR ${prNumber}`
+          expect(dispatchWsMessage(frame), scenario).toBe('handled')
+          expect(Object.values(useBoardStore.getState().columns).flat(), scenario).toEqual(
+            cached || selectedGroup === task.groupId ? [expect.objectContaining(updated)] : []
+          )
+        }
+      }
+    }
+  })
 
-    expect(useBoardStore.getState().columns.blocked).toEqual([
-      expect.objectContaining({ id: 'task-rules', blockedMetadata: metadata }),
-    ])
+  it('prop_contract_drift_wire_task_projects_all_states_and_json_values', () => {
+    const states = [
+      ['backlog', 'backlog'],
+      ['queued', 'queued'],
+      ['working', 'working'],
+      ['blocked', 'blocked'],
+      ['completed', 'done'],
+      ['failed', 'failed'],
+      ['canceled', 'canceled'],
+    ] as const
+    const priorities = ['low', 'normal', 'high', 'urgent']
+    const metadataValues = [undefined, null, 'waiting', ['waiting', 2], { attempt: 2 }]
+    const resultValues = [undefined, null, 27, [{ file: 'result.txt' }], { summary: 'Complete' }]
+    const board = useBoardStore.getState()
+
+    for (const [state, column] of states) {
+      for (const priority of priorities) {
+        for (const blockedMetadata of metadataValues) {
+          for (const result of resultValues) {
+            board.reset()
+            board.setSelectedGroupId('g1')
+            const frame = taskFrame({
+              state,
+              priority,
+              ...(blockedMetadata === undefined ? {} : { blockedMetadata }),
+              ...(result === undefined ? {} : { result }),
+            })
+            const scenario = JSON.stringify({ state, priority, blockedMetadata, result })
+            const outcome = dispatchWsMessage(frame)
+            const { columns } = useBoardStore.getState()
+            expect(Object.values(columns).flat(), scenario).toHaveLength(1)
+            expect(columns[column], scenario).toEqual([expect.objectContaining(frame.payload.task)])
+            expect(columns[column][0].blockedMetadata, scenario).toEqual(blockedMetadata)
+            expect(columns[column][0].result, scenario).toEqual(result)
+            expect(outcome, scenario).toBe('handled')
+          }
+        }
+      }
+    }
   })
 
   it('rejects a fractional value in an integer field', () => {

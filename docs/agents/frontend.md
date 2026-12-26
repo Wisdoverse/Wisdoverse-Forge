@@ -63,3 +63,17 @@ Cold route chunks can exceed Playwright's default 15-second action timeout.
 - Set that click's timeout with `.click({ timeout: 30000 })`.
 - Do not replace these checks with sleeps or disabled tests.
 - Run Playwright MCP browser tools as a non-root user.
+
+### Verify browser task and candidate updates
+
+After setting up the repository's Node.js version and dependencies, run the
+browser dispatcher suite from the repository root.
+
+```sh
+npm run test:unit -- tests/unit/app/useWsDispatch.test.ts
+```
+
+Expect an opened PR to refresh visible or cached tasks, accepted task fields to
+land in the right board column, and the newest pending-list request to control
+the candidate badge. If a case fails, inspect the reported frame or response
+ordering in the dispatcher and store.
