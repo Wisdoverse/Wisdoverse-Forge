@@ -1,20 +1,3 @@
-//! Migrations 110-114 enforce known status words (#1409) and task status transitions (#1322).
-//!
-//! - 110: `orchestration_tasks.status` is one of `TaskStatus::ALL`; legacy `pending`
-//!   rows become `backlog`, which is also the SQL default.
-//! - 111: `participants.status` is one of `ParticipantStatus::ALL`.
-//! - 112: `job_queue.status` is `pending`, `running` or `dead`, the words the job
-//!   queue writes. No Rust type names that list, so the test spells it out.
-//! - 113: validates the three CHECKs.
-//! - 114: checks changed task statuses against `TaskStatus::can_move_to`.
-//!
-//! Each of 110-112 refuses to run, changing nothing, while its table stores an
-//! unknown status, and its error never prints the stored text.
-//!
-//! ```text
-//! cargo test -p agentforge-db --test status_vocabulary_contract
-//! ```
-
 use std::collections::BTreeSet;
 
 use agentforge_core::types::{ParticipantStatus, TaskStatus};

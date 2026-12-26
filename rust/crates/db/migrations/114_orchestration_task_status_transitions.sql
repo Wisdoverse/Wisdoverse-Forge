@@ -1,4 +1,3 @@
--- Changed statuses follow TaskStatus::can_move_to in rust/crates/core/src/types.rs.
 -- Inspect the final row even if a BEFORE trigger changes status indirectly.
 SET LOCAL lock_timeout = '10s';
 

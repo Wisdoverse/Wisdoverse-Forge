@@ -81,7 +81,15 @@ fn pr(number: i32, state: &str, merged: bool, sha: char) -> Value {
         "base":{"ref":"develop","repo":{"full_name":"acme/widgets"}},"body":"Do not import this PR body", "html_url":"https://example.com"})
 }
 
-async fn run(pool: &PgPool, org: Uuid, user: Uuid, task: Uuid, cli: &str, number: i32, status: &str) -> Uuid {
+async fn seed_finished_run_with_task_status(
+    pool: &PgPool,
+    org: Uuid,
+    user: Uuid,
+    task: Uuid,
+    cli: &str,
+    number: i32,
+    status: &str,
+) -> Uuid {
     for active_status in ["queued", "working"] {
         sqlx::query("UPDATE orchestration_tasks SET status = $2 WHERE id = $1")
             .bind(task)
@@ -310,9 +318,8 @@ async fn maintenance_reports_reviews_recovery_comparison_and_full_cohorts(pool: 
         StatusCode::BAD_REQUEST
     );
 
-    // A finished run can leave the task awaiting verification before handoff.
-    let first_run = run(&pool, org, user, task, "codex", 47, "blocked").await;
-    let second_run = run(&pool, org, user, ids[1], "claude", 48, "completed").await;
+    let first_run = seed_finished_run_with_task_status(&pool, org, user, task, "codex", 47, "blocked").await;
+    let second_run = seed_finished_run_with_task_status(&pool, org, user, ids[1], "claude", 48, "completed").await;
     let mut data = call(&app, Some(&jwt), "GET", &delivery_path, json!({})).await.1["data"].clone();
     assert_eq!(data["currentChecks"]["checks"][0]["conclusion"], "failure");
     assert!(data.to_string().find("details_url").is_none());
