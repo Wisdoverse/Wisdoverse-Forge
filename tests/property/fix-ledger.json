@@ -612,11 +612,11 @@
     },
     "ffa2154060b8318b65e526edb83c9bb1555b6299": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_review_reaper_expires_only_stale_self_fix_reviews"
     },
     "18d6b0da16cebbd4f64af03b537581ea1b06a881": {
       "class": "concurrency-timing",
-      "property": null
+      "property": "prop_concurrency_timing_merge_attempt_cap_bounds_retries"
     },
     "16f8b3949b0504ce835d0f4200e32f2daf1cf03d": {
       "class": null,

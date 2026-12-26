@@ -174,13 +174,12 @@ mod tests {
         assert!(!REAP_STUCK_REVIEWS_SQL.contains("'merged'"), "reaper must NOT touch merged tasks");
     }
 
-    /// Integration test: seed three tasks and verify only the stale `in_review`
-    /// task is reaped. Requires a live PostgreSQL database wired via `DATABASE_URL`.
     #[sqlx::test(migrations = "../db/migrations")]
-    async fn tick_ages_out_stuck_in_review_only(pool: sqlx::PgPool) {
-        use chrono::Utc;
+    async fn prop_state_machine_review_reaper_expires_only_stale_self_fix_reviews(pool: sqlx::PgPool) {
+        use chrono::{Duration, Utc};
+        use serde_json::Value;
+        use std::collections::{BTreeMap, BTreeSet};
 
-        // Seed the minimum required rows for FK constraints.
         let org_id = Uuid::new_v4();
         let user_id = Uuid::new_v4();
 
@@ -199,65 +198,74 @@ mod tests {
             .await
             .expect("seed user");
 
-        // Helper: insert a minimal self_fix orchestration_task.
-        let insert_task = |pool: sqlx::PgPool,
-                           id: Uuid,
-                           review_status: &'static str,
-                           review_opened_at: Option<chrono::DateTime<Utc>>| async move {
-            sqlx::query(
-                r#"INSERT INTO orchestration_tasks
-                   (id, organization_id, title, status, created_by, self_fix, review_status, review_opened_at)
-                   VALUES ($1, $2, $3, 'completed', $4, TRUE, $5, $6)"#,
-            )
-            .bind(id)
-            .bind(org_id)
-            .bind(format!("task-{id}"))
-            .bind(user_id)
-            .bind(review_status)
-            .bind(review_opened_at)
-            .execute(&pool)
-            .await
-            .expect("seed task");
-        };
+        let now: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT NOW()").fetch_one(&pool).await.unwrap();
+        let old_update = now - Duration::days(2);
+        let mut expired = BTreeSet::new();
+        for self_fix in [false, true] {
+            for status in [
+                None,
+                Some("in_review"),
+                Some("approved"),
+                Some("changes_requested"),
+                Some("merged"),
+                Some("pending"),
+                Some("rejected"),
+                Some("sensitive_blocked"),
+            ] {
+                for (opened, is_expired) in [
+                    (Some(now - Duration::hours(3)), true),
+                    (Some(now - Duration::hours(1)), false),
+                    (Some(now + Duration::days(1)), false),
+                    (None, false),
+                ] {
+                    let id = Uuid::new_v4();
+                    sqlx::query(
+                        "INSERT INTO orchestration_tasks
+                         (id, organization_id, title, status, created_by, self_fix, review_status, review_opened_at, updated_at)
+                         VALUES ($1, $2, 'review reaper property', 'completed', $3, $4, $5, $6, $7)",
+                    )
+                    .bind(id)
+                    .bind(org_id)
+                    .bind(user_id)
+                    .bind(self_fix)
+                    .bind(status)
+                    .bind(opened)
+                    .bind(old_update)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                    if self_fix && status == Some("in_review") && is_expired {
+                        expired.insert(id);
+                    }
+                }
+            }
+        }
 
-        let stale_id = Uuid::new_v4();
-        let fresh_id = Uuid::new_v4();
-        let approved_id = Uuid::new_v4();
+        async fn rows(pool: &sqlx::PgPool) -> BTreeMap<Uuid, Value> {
+            sqlx::query_as::<_, (Uuid, Value)>("SELECT id, to_jsonb(t) FROM orchestration_tasks t")
+                .fetch_all(pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect()
+        }
 
-        // 1. Stale in_review: opened 8 days ago — should be reaped.
-        let eight_days_ago = Utc::now() - chrono::Duration::days(8);
-        insert_task(pool.clone(), stale_id, "in_review", Some(eight_days_ago)).await;
-
-        // 2. Fresh in_review: opened just now — must NOT be reaped.
-        insert_task(pool.clone(), fresh_id, "in_review", Some(Utc::now())).await;
-
-        // 3. Stale approved: opened 8 days ago — must NOT be reaped (wrong status).
-        insert_task(pool.clone(), approved_id, "approved", Some(eight_days_ago)).await;
-
-        // Tick with a 7-day (604800 s) deadline.
-        let reaped = super::SelfFixReviewReaperWorker::tick(&pool, 604800).await.unwrap();
-        assert_eq!(reaped, 1, "exactly one stale in_review task should be reaped");
-
-        let stale_status: String = sqlx::query_scalar("SELECT review_status FROM orchestration_tasks WHERE id = $1")
-            .bind(stale_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(stale_status, "changes_requested", "stale in_review must flip to changes_requested");
-
-        let fresh_status: String = sqlx::query_scalar("SELECT review_status FROM orchestration_tasks WHERE id = $1")
-            .bind(fresh_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(fresh_status, "in_review", "fresh in_review must remain in_review");
-
-        let approved_status: String = sqlx::query_scalar("SELECT review_status FROM orchestration_tasks WHERE id = $1")
-            .bind(approved_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(approved_status, "approved", "approved task must remain approved");
+        let mut expected = rows(&pool).await;
+        assert_eq!(expected.len(), 64);
+        let reaped = super::SelfFixReviewReaperWorker::tick(&pool, 7200).await.unwrap();
+        assert_eq!(reaped, expired.len() as u64);
+        let after = rows(&pool).await;
+        for id in expired {
+            let row = expected.get_mut(&id).unwrap();
+            let updated: chrono::DateTime<Utc> = serde_json::from_value(after[&id]["updated_at"].clone()).unwrap();
+            assert!(updated >= now, "reaped row {id} must update its timestamp");
+            row["row_version"] = Value::from(row["row_version"].as_i64().unwrap() + 1);
+            row["updated_at"] = after[&id]["updated_at"].clone();
+            row["review_status"] = Value::String("changes_requested".into());
+        }
+        assert_eq!(after, expected);
+        assert_eq!(super::SelfFixReviewReaperWorker::tick(&pool, 7200).await.unwrap(), 0);
+        assert_eq!(rows(&pool).await, after);
     }
 
     /// Seed one org, user and self-fix task `in_review` since `opened_at`.
