@@ -461,4 +461,52 @@ async fn rejected_current_report_blocks_forge_merge_and_merges_serialize_with_ve
     assert_eq!((f.state(task).await, f.fake.merges(87)), (("in_review".into(), 0), 0));
     let (status, body) = f.approve(task).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_merge_attempt_cap(&f).await;
+}
+
+async fn assert_merge_attempt_cap(base: &Fixture) {
+    let mut pr = 100;
+    for (configured, cap) in (1..=10).map(|cap| (cap, cap)).chain([(-3, 1), (0, 1), (50, 10)]) {
+        let f = Fixture {
+            app: forge_app_with_cap(base.pool.clone(), configured).await,
+            pool: base.pool.clone(),
+            fake: base.fake.clone(),
+            org: base.org,
+            user: base.user,
+            group: base.group,
+            jwt: base.jwt.clone(),
+        };
+        for attempts in 0..=cap + 1 {
+            pr += 1;
+            let task = f.task(&format!("cap-{pr}"), pr, 'c').await;
+            sqlx::query("UPDATE orchestration_tasks SET merge_attempts = $2 WHERE id = $1")
+                .bind(task)
+                .bind(attempts)
+                .execute(&f.pool)
+                .await
+                .unwrap();
+
+            let requests_before = f.fake.requests();
+            let (status, body) = f.approve(task).await;
+            let case = format!("configured cap {configured}, recorded attempts {attempts}: {body}");
+            if attempts < cap {
+                assert_eq!(status, StatusCode::OK, "{case}");
+                assert_eq!(f.state(task).await, ("merged".into(), attempts + 1), "{case}");
+                assert_eq!(f.fake.merges(pr), 1, "{case}");
+            } else {
+                assert_eq!(
+                    (status, code(&body)),
+                    (StatusCode::BAD_REQUEST, "errors.self_fix.merge_attempts_exhausted"),
+                    "{case}"
+                );
+                assert_eq!(f.state(task).await, ("changes_requested".into(), attempts), "{case}");
+                assert_eq!(f.fake.requests(), requests_before, "{case}");
+                assert_eq!(f.fake.merges(pr), 0, "{case}");
+                let (retry_status, _) = f.approve(task).await;
+                assert!(!retry_status.is_success(), "{case}");
+                assert_eq!(f.state(task).await, ("changes_requested".into(), attempts), "{case}");
+                assert_eq!(f.fake.requests(), requests_before, "{case}");
+            }
+        }
+    }
 }
