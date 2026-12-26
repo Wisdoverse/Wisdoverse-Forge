@@ -163,28 +163,12 @@ impl PluginRepository {
         enabled: bool,
         config: Option<&serde_json::Value>,
     ) -> AppResult<()> {
-        // Tenant guard: agent must belong to caller's org and plugin must be visible.
-        let ok: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS (
-                 SELECT 1 FROM agents a
-                  WHERE a.id = $1 AND a.organization_id = $2
-               ) AND EXISTS (
-                 SELECT 1 FROM plugins p
-                  WHERE p.id = $3 AND (p.organization_id = $2 OR p.organization_id IS NULL)
-               )"#,
-        )
-        .bind(agent_id.as_uuid())
-        .bind(scope.org_id().as_uuid())
-        .bind(plugin_id)
-        .fetch_one(&self.pool)
-        .await?;
-        if !ok {
-            return Err(ConfigurationRepositoryPolicy::agent_or_plugin_not_found(agent_id, plugin_id));
-        }
-
-        sqlx::query(
+        let result = sqlx::query(
             r#"INSERT INTO agent_plugins (agent_id, plugin_id, enabled, config)
-                    VALUES ($1, $2, $3, $4)
+               SELECT a.id, p.id, $3, $4
+               FROM agents a
+               JOIN plugins p ON p.id = $2 AND (p.organization_id = $5 OR p.organization_id IS NULL)
+               WHERE a.id = $1 AND a.organization_id = $5
                ON CONFLICT (agent_id, plugin_id) DO UPDATE
                   SET enabled = EXCLUDED.enabled,
                       config  = EXCLUDED.config,
@@ -194,8 +178,12 @@ impl PluginRepository {
         .bind(plugin_id)
         .bind(enabled)
         .bind(config)
+        .bind(scope.org_id().as_uuid())
         .execute(&self.pool)
         .await?;
+        if result.rows_affected() == 0 {
+            return Err(ConfigurationRepositoryPolicy::agent_or_plugin_not_found(agent_id, plugin_id));
+        }
         Ok(())
     }
 

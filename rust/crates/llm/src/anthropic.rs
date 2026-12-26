@@ -72,29 +72,30 @@ fn split_system(messages: &[ChatMessage]) -> (Option<String>, Vec<serde_json::Va
     (system_text, rest)
 }
 
+fn messages_body(request: &ChatRequest) -> serde_json::Value {
+    let (system_text, messages) = split_system(&request.messages);
+    let mut body = serde_json::json!({
+        "model": request.model,
+        "max_tokens": request.max_tokens.unwrap_or(4096),
+        "messages": messages,
+    });
+    if let Some(system) = system_text {
+        body["system"] = serde_json::Value::String(system);
+    }
+    if let Some(temperature) = request.temperature {
+        body["temperature"] = serde_json::json!(temperature);
+    }
+    body
+}
+
 #[async_trait::async_trait]
 impl LlmStream for AnthropicProvider {
     async fn stream(
         &self,
-        mut request: ChatRequest,
+        request: ChatRequest,
     ) -> Result<BoxStream<'static, Result<StreamDelta, LlmError>>, LlmError> {
-        request.max_tokens.get_or_insert(4_096);
-        let (system_text, messages) = split_system(&request.messages);
-        let mut body = serde_json::json!({
-            "model": request.model,
-            "messages": messages,
-            "max_tokens": request.max_tokens,
-            "stream": true,
-        });
-        if let Some(sys) = system_text {
-            body["system"] = serde_json::Value::String(sys);
-        }
-        // Forward temperature on the streaming path too — `chat()` already does,
-        // and dropping it here silently gave streamed replies the provider default
-        // instead of the caller's requested value (F028).
-        if let Some(temp) = request.temperature {
-            body["temperature"] = serde_json::json!(temp);
-        }
+        let mut body = messages_body(&request);
+        body["stream"] = serde_json::Value::Bool(true);
 
         let resp = self
             .client
@@ -189,21 +190,7 @@ impl LlmProvider for AnthropicProvider {
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, LlmError> {
-        let (system_text, messages) = split_system(&request.messages);
-
-        let mut body = serde_json::json!({
-            "model": request.model,
-            "max_tokens": request.max_tokens.unwrap_or(4096),
-            "messages": messages,
-        });
-
-        if let Some(sys) = system_text {
-            body["system"] = serde_json::Value::String(sys);
-        }
-
-        if let Some(temp) = request.temperature {
-            body["temperature"] = serde_json::json!(temp);
-        }
+        let body = messages_body(&request);
 
         let resp = self
             .client
@@ -350,6 +337,78 @@ data: {\"type\":\"message_stop\"}\n\n";
             }
         }
         assert!(got_text, "stream produced no text deltas");
+    }
+
+    #[tokio::test]
+    async fn prop_contract_drift_anthropic_temperature_matches_chat_and_stream() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(|request: &wiremock::Request| {
+                let body: serde_json::Value = request.body_json().unwrap();
+                if body["stream"] == true {
+                    ResponseTemplate::new(200)
+                        .set_body_string(SSE_BODY)
+                        .insert_header("content-type", "text/event-stream")
+                } else {
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "content": [{ "type": "text", "text": "Hello" }] }))
+                }
+            })
+            .mount(&server)
+            .await;
+        let provider = AnthropicProvider::with_base_url("fixture".into(), server.uri());
+        let cases = [
+            (None, None, None),
+            (Some(0.0), None, Some("be terse")),
+            (Some(1.0), Some(100), None),
+            (Some(0.125), Some(42), Some("answer plainly")),
+            (Some(0.75), None, None),
+        ];
+        for (temperature, max_tokens, system) in cases {
+            let mut messages = vec![ChatMessage { role: "user".into(), content: "hi".into() }];
+            if let Some(system) = system {
+                messages.insert(0, ChatMessage { role: "system".into(), content: system.into() });
+            }
+            let request = ChatRequest { model: "fixture-model".into(), messages, max_tokens, temperature };
+            assert_eq!(provider.chat(request.clone()).await.unwrap().content, "Hello");
+            let mut streamed = provider.stream(request).await.unwrap();
+            let mut text = String::new();
+            let mut finished = false;
+            while let Some(delta) = streamed.next().await {
+                match delta.unwrap() {
+                    StreamDelta::Text(chunk) => text.push_str(&chunk),
+                    StreamDelta::Done { finish_reason } => finished = finish_reason == "end_turn",
+                    _ => {}
+                }
+            }
+            assert_eq!(text, "Hello");
+            assert!(finished);
+        }
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2 * cases.len());
+        let (request_pairs, _) = requests.as_chunks::<2>();
+        for ([chat_request, stream_request], (temperature, max_tokens, system)) in request_pairs.iter().zip(cases) {
+            let chat: serde_json::Value = chat_request.body_json().unwrap();
+            let mut streaming: serde_json::Value = stream_request.body_json().unwrap();
+            assert!(chat.get("stream").is_none());
+            assert_eq!(streaming.as_object_mut().unwrap().remove("stream"), Some(serde_json::Value::Bool(true)));
+
+            let mut expected = serde_json::json!({
+                "model": "fixture-model",
+                "max_tokens": max_tokens.unwrap_or(4096),
+                "messages": [{ "role": "user", "content": "hi" }],
+            });
+            if let Some(system) = system {
+                expected["system"] = serde_json::json!(system);
+            }
+            if let Some(temperature) = temperature {
+                expected["temperature"] = serde_json::json!(temperature);
+            }
+            assert_eq!(chat, expected, "chat request with temperature {temperature:?}");
+            assert_eq!(streaming, expected, "stream request with temperature {temperature:?}");
+        }
     }
 
     #[tokio::test]

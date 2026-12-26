@@ -23,6 +23,7 @@ import {
   getUserApi,
   getAuthFetch,
 } from '@app/shared/api/legacy'
+import { orchestrationApi } from '@app/shared/api/orchestration'
 import type { AuthManager } from '@app/shared/auth/AuthManager'
 
 // ---------------------------------------------------------------------------
@@ -375,7 +376,49 @@ describe('Legacy API adapter — auth header injection', () => {
 
   afterEach(() => {
     resetLegacyApis()
+    localStorage.removeItem('af:auth:access')
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('prop_concurrency_timing_task_list_recovers_once_after_refresh', async () => {
+    const tasks = [{ id: 'task-1', title: 'Run checks', state: 'running' }]
+    const url = '/api/v1/orchestration/groups/g/tasks?state=running'
+    for (const needsRefresh of [false, true]) {
+      resetLegacyApis()
+      localStorage.setItem('af:auth:access', 'first-token')
+      const am = makeAuthManager('first-token')
+      const onAuthExpired = vi.fn()
+      vi.mocked(am.refreshTokens).mockImplementation(async () => {
+        localStorage.setItem('af:auth:access', 'second-token')
+        vi.mocked(am.getAuthHeader).mockReturnValue({ Authorization: 'Bearer second-token' })
+        return 'refreshed'
+      })
+      initLegacyApis(am, onAuthExpired)
+
+      const fetchMock = vi.fn<typeof fetch>()
+      if (needsRefresh) fetchMock.mockResolvedValueOnce(new Response('expired', { status: 401 }))
+      fetchMock.mockResolvedValueOnce(Response.json({ ok: true, tasks }))
+      vi.stubGlobal('fetch', fetchMock)
+
+      expect(await orchestrationApi.getTasks('g', { state: 'running' })).toEqual(tasks)
+      expect(am.refreshTokens).toHaveBeenCalledTimes(needsRefresh ? 1 : 0)
+      expect(onAuthExpired).not.toHaveBeenCalled()
+      expect(fetchMock.mock.calls.map(([input]) => input)).toEqual(
+        needsRefresh ? [url, url] : [url]
+      )
+      expect(
+        fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get('Authorization'))
+      ).toEqual(
+        needsRefresh ? ['Bearer first-token', 'Bearer second-token'] : ['Bearer first-token']
+      )
+      if (needsRefresh) {
+        expect(fetchMock.mock.calls.map(([, init]) => init?.credentials)).toEqual([
+          'include',
+          'include',
+        ])
+      }
+    }
   })
 
   it('AgentAPI requests include Authorization header from authManager', async () => {
@@ -415,44 +458,62 @@ describe('Legacy API adapter — auth header injection', () => {
     expect(onAuthExpired).not.toHaveBeenCalled()
   })
 
-  it.each<{ kind: string; headers: HeadersInit }>([
-    { kind: 'record', headers: { authorization: 'Bearer expired', 'X-Request-ID': 'request-1' } },
-    {
-      kind: 'Headers',
-      headers: new Headers({ authorization: 'Bearer expired', 'X-Request-ID': 'request-1' }),
-    },
-    {
-      kind: 'tuples',
-      headers: [
-        ['authorization', 'Bearer expired'],
-        ['X-Request-ID', 'request-1'],
-      ],
-    },
-  ])('preserves $kind caller headers through a single refresh', async ({ headers }) => {
-    const am = makeAuthManager('current-token')
-    vi.mocked(am.refreshTokens).mockImplementation(async () => {
-      vi.mocked(am.getAuthHeader).mockReturnValue({ Authorization: 'Bearer refreshed-token' })
-      return 'refreshed' as const
-    })
-    initLegacyApis(am)
-    const fetchMock = makeFetchMock()
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 401 })
-    vi.stubGlobal('fetch', fetchMock)
-    const signal = new AbortController().signal
+  it('prop_ui_state_session_headers_follow_refresh', async () => {
+    const cases: { kind: string; headers: HeadersInit }[] = [
+      {
+        kind: 'record',
+        headers: { Authorization: 'Bearer current-token', 'X-Request-ID': 'request-1' },
+      },
+      {
+        kind: 'lowercase record',
+        headers: { authorization: 'Bearer expired', 'X-Request-ID': 'request-1' },
+      },
+      {
+        kind: 'Headers',
+        headers: new Headers({ authorization: 'Bearer expired', 'X-Request-ID': 'request-1' }),
+      },
+      {
+        kind: 'tuples',
+        headers: [
+          ['authorization', 'Bearer expired'],
+          ['X-Request-ID', 'request-1'],
+        ],
+      },
+    ]
+    for (const { kind, headers } of cases) {
+      resetLegacyApis()
+      const originalHeaders = [...new Headers(headers).entries()]
+      const am = makeAuthManager('current-token')
+      vi.mocked(am.refreshTokens).mockImplementation(async () => {
+        vi.mocked(am.getAuthHeader).mockReturnValue({ Authorization: 'Bearer refreshed-token' })
+        return 'refreshed'
+      })
+      initLegacyApis(am)
+      const response = Response.json({ ok: true })
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(new Response(null, { status: 401 }))
+        .mockResolvedValueOnce(response)
+      vi.stubGlobal('fetch', fetchMock)
+      const signal = new AbortController().signal
+      const url = '/api/v1/skills'
 
-    await getAuthFetch()('/api/v1/skills', { method: 'POST', headers, body: '{}', signal })
-
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-    for (const [index, [, init]] of fetchMock.mock.calls.entries()) {
-      const sent = init as RequestInit
-      const sentHeaders = new Headers(sent.headers)
-      expect(sentHeaders.get('X-Request-ID')).toBe('request-1')
-      expect(sentHeaders.get('Authorization')).toBe(
-        index === 0 ? 'Bearer current-token' : 'Bearer refreshed-token'
+      expect(await getAuthFetch()(url, { method: 'POST', headers, body: '{}', signal })).toBe(
+        response
       )
-      expect(sent).toMatchObject({ credentials: 'include', method: 'POST', body: '{}', signal })
+      expect(am.refreshTokens).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      for (const [index, [input, init]] of fetchMock.mock.calls.entries()) {
+        const sentHeaders = new Headers(init?.headers)
+        expect(sentHeaders.get('Authorization'), `${kind} attempt ${index + 1}`).toBe(
+          index === 0 ? 'Bearer current-token' : 'Bearer refreshed-token'
+        )
+        expect(sentHeaders.get('X-Request-ID'), kind).toBe('request-1')
+        expect(input).toBe(url)
+        expect(init).toMatchObject({ credentials: 'include', method: 'POST', body: '{}', signal })
+      }
+      expect([...new Headers(headers).entries()], kind).toEqual(originalHeaders)
     }
-    expect(new Headers(headers).get('Authorization')).toBe('Bearer expired')
   })
 
   it('returns the original 401 and expires the session when refresh is rejected', async () => {

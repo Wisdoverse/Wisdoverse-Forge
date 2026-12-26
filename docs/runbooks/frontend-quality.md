@@ -119,6 +119,22 @@ For `NOT_RUN`, restore a valid auth state for the exact target origin or fix the
 missing prerequisite. For `FAIL`, use the output's fixed `issue` code to find
 the failed stage. Fix that issue. Run the full 20-context cohort again.
 
+## Modal regression checks
+
+Use Node.js 24 or later and install the locked dependencies with `npm ci`.
+From the repository root, run these checks for task titles and AI service loading.
+
+```sh
+npm run test:unit -- tests/unit/app/TaskFormModal.test.tsx -t prop_ui_state_task_title_is_required_and_trimmed_on_submit
+npm run test:unit -- tests/unit/app/CreateAgentModal.test.tsx -t prop_ui_state_agent_modal_loads_providers_once_per_open
+```
+
+Each command should report one passing test. For #597 the task check verifies
+that submission trims ASCII and Unicode padding. Blank titles show an alert
+and never submit. The provider check covers opening with a populated, loading,
+or empty store, including empty completion and reopening. When loading
+succeeds, the configured service is available for a simple chat agent.
+
 ## Navigation request order
 
 For `selectOrg`, only the latest call starts project requests or publishes
@@ -181,6 +197,34 @@ when a read cannot match optimistic prompts to persisted rows by ID.
 
 ```sh
 npm run test:unit -- tests/unit/app/chat.store-errors.test.ts
+```
+
+## Browser task requests and session refresh
+
+An initialized browser client loads the task list directly when the request
+succeeds. If the task request returns 401 and the session refresh succeeds,
+the client retries the same filtered request once with the refreshed session.
+The shared fetch adapter also preserves caller headers and request options.
+
+Run from the repository root with Node.js 24 and dependencies installed via
+`npm ci`. The tests use mock transports and synthetic sessions.
+
+```sh
+npm run test:unit -- tests/unit/app/legacy-api.test.ts -t 'prop_concurrency_timing_task_list_recovers_once_after_refresh|prop_ui_state_session_headers_follow_refresh'
+```
+
+## Browser WebSocket recovery
+
+On an open connection, an unchanged session keeps the socket open. A refreshed
+access token replaces it, and signing out closes it without a replacement.
+Live updates can pause even while the socket stays open. Terminal output can
+still arrive, and the first ready frame after an outage registers one recovery.
+
+With the same local setup, exercise provider behavior with synthetic socket
+events and fake timers.
+
+```sh
+npm run test:unit -- tests/unit/app/WebSocketProvider.test.tsx -t 'prop_ui_state_socket_tracks_active_session|prop_ui_state_delivery_recovers_once_per_outage'
 ```
 
 ## Local validation (2026-10-10)

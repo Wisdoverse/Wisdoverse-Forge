@@ -85,9 +85,19 @@ Organization rename (`OrganizationRepository::update`) is allowed only for a
 live owner or admin membership of that organization, checked in the `UPDATE`
 statement itself.
 
+The project clone worker and manual retry mirror clone status only to a live
+project in the organization recorded on the attempt. A missing, soft-deleted,
+or out-of-organization project leaves the project summary untouched. Attempt
+state and retry outbox writes keep their existing transaction boundaries.
+
 `UserRepository::update_profile` requires membership in the scoped organization
 in the `UPDATE` predicate. The display name belongs to the account and is shared
 across its organizations.
+
+Setting an Agent plugin override checks the Agent's organization and the
+plugin's visibility in the upsert. Organization plugins and global plugins
+are eligible. A missing or out-of-scope Agent or plugin returns the same
+not-found response without changing an override.
 
 ### Legitimately unscoped writes
 
@@ -147,6 +157,23 @@ The test pairs each top-level let binding in an impl method with one row.
 Reviewers verify the operation, table, and reason from the source. If a change
 introduces a write outside that shape or multiple targets at one binding,
 extend the inventory and guard before accepting the new module fingerprint.
+
+### Plugin write inventory
+
+The [plugin write inventory](../../rust/crates/api/tests/fixtures/plugin-write-inventory.tsv)
+covers the plugin table update and delete and the Agent override delete and
+conflict update in `rust/crates/api/src/repositories/plugin.rs`. It records the
+plain plugin creation INSERT separately because it creates a row without an
+update or conflict branch.
+
+From `rust/`, run
+`cargo test -p agentforge-api --test route_ddd_boundary_test plugin_inventory_`.
+Both tests should pass. The guard checks the operation and table in the
+module's direct SQLx literals and pins the write methods, including their
+binds, as well as the complete production module. When changing a query or
+its callers, review its organization authority and recorded reason before
+refreshing either fingerprint. The guard detects source drift. PostgreSQL
+behavior and the authority behind the bindings require separate verification.
 
 ## Consequences
 

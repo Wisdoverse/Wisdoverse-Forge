@@ -63,7 +63,7 @@
     },
     "e5d2d1af8f1d04e95121c8c9fc875dc189262c85": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_dependency_release_on_completion"
     },
     "56ce456545767e4ec7c5274a4f70058351da1c50": {
       "class": "contract-drift",
@@ -103,7 +103,7 @@
     },
     "fa34b9736cde279e9fa08593bd1c03f966255fab": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_delivery_recovers_once_per_outage"
     },
     "a35a6aece1feae4e9a40292138cb4e81eb1fd937": {
       "class": "error-classification",
@@ -170,7 +170,7 @@
     },
     "a2635a41440ae2d687614f881d04fca1246a4e71": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_session_headers_follow_refresh"
     },
     "a181d87dbd319be1d862589992900f8e28d6ef5e": {
       "class": null,
@@ -215,7 +215,7 @@
     },
     "4bebe81eb9dd31e91d020c9abdbcbdbe31e403ac": {
       "class": "idempotency-dedup",
-      "property": null
+      "property": "prop_idempotency_dedup_completed_delivery_stays_out_of_replay"
     },
     "a8c233b3c40c3609689259ccbdc8387e6920095a": {
       "class": "contract-drift",
@@ -335,11 +335,11 @@
     },
     "4b4ab1927c35cae1fbfca815bff7905580cb8e5e": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_gemini_command_preserves_selected_model"
     },
     "2e99ce0803532e949333053a47b3410e335bfe2e": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_vision_gate_preserves_normalized_model_capability"
     },
     "9b6fb609e910afc84c7ed0767d2f750b8d2380ec": {
       "class": null,
@@ -357,7 +357,7 @@
     },
     "5d62fd767c867d21f661e5d42189023497b9f2fa": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_socket_tracks_active_session"
     },
     "4dbc82c777eb87b538acd8b2181a5929b8b87985": {
       "class": "ui-state",
@@ -365,11 +365,11 @@
     },
     "82796d055ccf48c3f4e4a768ffe4d4d8230160e5": {
       "class": "concurrency-timing",
-      "property": null
+      "property": "prop_concurrency_timing_task_list_recovers_once_after_refresh"
     },
     "5ea3631ed0a54ebeb1b6c1fd2db6096ff1548ba1": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_review_status_vocabulary"
     },
     "3a41db84824055065778c11039248c5726de637f": {
       "class": "tenant-authz",
@@ -394,7 +394,7 @@
     },
     "6d9db7d00851f0589bf471fbb8e2fad0410fbba2": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_anthropic_temperature_matches_chat_and_stream"
     },
     "84d9473e9eb5374666eb5c4f66c7cbaa86dc0a93": {
       "class": "concurrency-timing",
@@ -500,7 +500,7 @@
     },
     "6510bfdd13ab5d6c33339c029344530c1404e894": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_embedded_api_sources_match_disk"
     },
     "d98ad468e4d0bb7d6b1b7bf639fc2ead1407e94b": {
       "class": "tenant-authz",
@@ -594,7 +594,7 @@
     },
     "db1af2cebe807c68ba76f843e79c59ec8f43d30f": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_http_review_decisions_persist_human_audits"
     },
     "4dfa5ccc8b4004a6c7e77dc754e768a5f32b5875": {
       "class": null,
@@ -707,7 +707,7 @@
     },
     "b08ba8f2ce51ad0464210ed823735430b6f36a67": {
       "class": "idempotency-dedup",
-      "property": null
+      "property": "prop_idempotency_dedup_verified_stop_converges"
     },
     "d3551789a504deb79379fb118b59eb5bb397027e": {
       "class": null,
@@ -764,7 +764,7 @@
     },
     "f4708406017511eee9ccd9bbf3d034ebfcf26347": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_agent_modal_loads_providers_once_per_open"
     },
     "7be3b88b647d90abe12865534cd88a3b94437416": {
       "class": null,
@@ -819,7 +819,7 @@
     },
     "6281f906d253b449b58b393f5a24d111779502d2": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_task_title_is_required_and_trimmed_on_submit"
     },
     "a0fc115374effd54cd9b2e9111e540a7ccceed64": {
       "class": "contract-drift",
@@ -860,7 +860,7 @@
     },
     "d745252f3b1378bab5d6d06fb4bd05bb4a83030d": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_embedded_api_sources_match_disk"
     },
     "1129bf114f5910f3e9e630e1cf41a4077974b90c": {
       "class": "contract-drift",
@@ -873,7 +873,7 @@
     },
     "917ca2ee4524707a64f3369beca239ef9158d876": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_agent_writers_persist_runtime_kind"
     },
     "aef4736eced89db3914bfede871cd3472e978278": {
       "class": null,

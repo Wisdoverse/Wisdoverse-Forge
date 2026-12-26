@@ -251,6 +251,13 @@ applied. Record the command and both results in the PR, including the failing
 assertion or counterexample. Say which cases the property covers and leave the
 ledger mapping empty when that evidence does not cover the recorded defect.
 
+#### Model contracts
+
+The #971 tests check the Rust vision gate and TypeScript upload affordance
+across sampled provider and model names, ASCII casing, and whitespace. The #988
+property checks the Gemini Container CLI arguments for a default or selected
+model with zero, one, or two workspace images.
+
 #### WAL drain replay
 
 Start a fresh, disposable JetStream broker with no streams. Use the broker

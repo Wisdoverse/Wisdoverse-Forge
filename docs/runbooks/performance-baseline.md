@@ -47,6 +47,41 @@ branch under the same key. The candidate ranged from 340 seconds faster to 225
 seconds slower across the three cold pairs. Keep the current workflow based on
 these results.
 
+## Filtered Rust fixture execution (F2), December 26, 2026
+
+The #1406 trial compared standalone Cargo commands with filtered nextest for
+the clone image and Redis presence steps on `c278bcab`. Both pairs used
+`ubuntu-26.04`, runner image `20261214.36`, Rust 1.101.0, pinned nextest
+0.9.80, and matching PostgreSQL, Redis, and NATS image digests. Job times
+exclude runner queue time.
+
+| Cache        |          Control job (s) |          Filtered job (s) | Clone image, control → filtered (s) | Redis presence, control → filtered (s) |
+| ------------ | -----------------------: | ------------------------: | ----------------------------------: | -------------------------------------: |
+| Cold         | [1,529][f2-cold-control] | [1,066][f2-cold-filtered] |                           249 → 153 |                                 57 → 2 |
+| Matched warm | [1,000][f2-warm-control] |   [827][f2-warm-filtered] |                           207 → 162 |                                 14 → 2 |
+
+[f2-cold-control]: https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51876239797/job/160384734339
+[f2-cold-filtered]: https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51876240246/job/160384734715
+[f2-warm-control]: https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51876239797/job/160399517955
+[f2-warm-filtered]: https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51880828657/job/160399536669
+
+The cold control was attempt 1 and seeded cache entry `12765636628`. The warm
+control was attempt 2 of the same run. Both warm arms restored that exact
+immutable entry, whose metadata remained unchanged. Both filtered jobs were
+attempt 1 of their respective runs.
+
+Both pairs matched the workspace test inventory and outcomes (3,166
+discovered, 3,149 passed, 17 ignored), doctests (3 passed, 5 ignored), and
+the names and passing outcomes of both clone image cases and all five Redis
+presence cases. The clone image was built and both fixtures ran against real
+services.
+
+The two changed steps together took 151 seconds less in the cold pair and
+57 seconds less in the matched warm pair. Total job time fell by 463 and 173
+seconds, respectively. Timing also varied in other steps, including the
+workspace test step. One pair per cache condition gives no stable estimate
+of job savings. The 420-second main-branch median target remains open.
+
 ## Hosted shell and database sample, December 1, 2026
 
 [CI run 46704263624](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46704263624) exercised the production client, a debug Rust API, and disposable PostgreSQL 18. The measurement head was `0c7d232e`, based on `9b247816`. The runner used the fixed [browser profile](frontend-quality.md#run-the-measurement) with Chromium 156.0.8078.4 and a seeded account.
@@ -135,6 +170,69 @@ A separate run used the same authenticated detail endpoint with 0, 1,000, or 10,
 |       10,000 | 160.403 → 1.825 ms | 288.056 → 15.312 ms |                 3 → 1 |                    10,002 → 1 |
 
 The empty-queue p99 increased. With 30 observations, the nearest-rank p99 is the maximum. These timings describe one shared-host run against disposable PostgreSQL 18.7.
+
+## Queued-task position projection (F7), December 26, 2026
+
+Use two local Rust API builds, one disposable PostgreSQL 18.7 fixture per
+scale, and a seeded local account. Use identical fixture rows, requests, and
+database settings in both arms. The reference compared builds from
+`c994346a` with and without the position projection, using local
+authentication and no production credentials or traffic. These are timings
+from the measurement revision. Use the checked-in query and the same workload
+when measuring a later revision.
+
+The timer starts before the authenticated task request and ends after the
+client parses the JSON body. It covers the API's task lookup, names and
+counts, eligible wait estimation, response serialization, transfer, and
+client parsing. Each workload used five warmup pairs and 30 alternating
+baseline/candidate pairs. The repeat reversed which arm started. At 10,000
+extra queued tasks, the candidate was faster in every measured pair for all
+seven queued workloads in the first run and all three queued workloads in
+the repeat.
+
+| Extra queued tasks | Run      | Request                           | Before p50 / p95 / max (ms) | After p50 / p95 / max (ms) |
+| -----------------: | -------- | --------------------------------- | --------------------------: | -------------------------: |
+|                  0 | First    | Dense group list                  |    301.88 / 866.73 / 969.66 |   313.15 / 638.86 / 913.74 |
+|                  0 | Reversed | Dense group list                  |    136.24 / 323.26 / 491.78 |   111.43 / 304.38 / 366.77 |
+|                  0 | First    | Dense paginated organization list |    199.45 / 626.75 / 643.60 |   204.63 / 576.69 / 590.96 |
+|                  0 | Reversed | Dense paginated organization list |     99.79 / 165.28 / 299.26 |    94.52 / 187.72 / 230.88 |
+|              1,000 | First    | Dense group list                  |    476.75 / 903.10 / 931.34 |   243.55 / 652.97 / 738.51 |
+|              1,000 | Reversed | Dense group list                  |    151.04 / 510.96 / 517.65 |   108.37 / 516.54 / 769.08 |
+|             10,000 | First    | Sparse group list                 |  886.45 / 2074.17 / 2644.02 |    78.09 / 201.60 / 241.56 |
+|             10,000 | First    | Assigned-task detail              |  925.30 / 1880.60 / 1911.18 |   101.77 / 487.78 / 500.31 |
+|             10,000 | Reversed | Assigned-task detail              |  671.41 / 1914.58 / 2311.16 |    79.39 / 233.81 / 294.16 |
+|             10,000 | First    | Dense group list                  | 1213.17 / 2627.93 / 3175.45 |  431.61 / 781.60 / 1010.18 |
+|             10,000 | Reversed | Dense group list                  |  956.76 / 2011.58 / 2992.36 |   179.40 / 500.69 / 698.47 |
+|             10,000 | First    | Dense paginated organization list | 1469.29 / 2817.97 / 3481.87 |   200.76 / 591.74 / 625.95 |
+|             10,000 | Reversed | Dense paginated organization list |  862.95 / 2753.04 / 2907.06 |   273.83 / 693.09 / 826.26 |
+
+Zero extra rows still includes a 199-task dense group. The dense list
+medians rose slightly in the first zero-extra run and fell on reversal.
+At 1,000 extra rows the empty-group p95 rose in both runs. In the 10,000-row
+repeat, non-queued detail had a maximum of 265.19 ms after the change,
+compared with 95.33 ms before. Both controls bypass position lookup. The
+earlier completed-detail change (#1452) also recorded an empty-queue p99
+increase from 7.468 to 13.657 ms. The shared host showed substantial
+run-to-run variation. These local samples describe the measured requests
+and do not establish production latency, throughput, or SLOs.
+
+PostgreSQL ranks current queued rows within the requesting organization,
+with one lane per assigned Agent and one shared lane for unassigned tasks.
+The ranking query returns only requested IDs, and a task missing from the
+current queue has no estimate. If no requested task is still queued, the API
+skips the median lookup. Equal-priority tasks with equal creation timestamps
+receive distinct consecutive positions. Which peer receives which position
+is unspecified. Response comparisons allowed this peer assignment and the
+resulting difference in estimated seconds.
+
+A separate SQL sample with 10,000 extra queued rows and two requested IDs
+reduced driver-received rows from 10,011 to 2 and prepared response bytes
+from 1,231,245 to 188. The database still sorts the tenant's queued rows.
+Separate `EXPLAIN ANALYZE` samples showed server execution rising from
+27.72 to 36.50 ms for one requested task in a large lane and from 27.09 to
+31.84 ms for the dense list. No sort spilled in the 10,000-row sample.
+Record queue size, lane sizes, request sizes, and database sort behavior when
+repeating the comparison under a different load.
 
 ## Measure HTTP latency
 

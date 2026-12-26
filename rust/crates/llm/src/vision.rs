@@ -49,6 +49,32 @@ mod tests {
     use super::model_supports_image;
 
     #[test]
+    fn normalized_vision_gate_matches_sampled_model_capabilities() {
+        let cases = [
+            ("openai", "gpt-4o", true),
+            ("openai", "gpt-4.1-mini", true),
+            ("openai", "gpt-4-turbo", true),
+            ("openai", "gpt-5", true),
+            ("openai", "gpt-4", false),
+            ("openai", "gpt-3.5-turbo", false),
+            ("google", "gemini-2.5-pro", true),
+            ("custom", "gpt-4o", false),
+        ];
+        let variants = |value: &str| {
+            let upper = value.to_ascii_uppercase();
+            [value.to_owned(), format!(" \t{value}\t "), format!(" \t{upper}\t "), upper]
+        };
+
+        for (provider_name, model_name, expected) in cases {
+            for provider in variants(provider_name) {
+                for model in variants(model_name) {
+                    assert_eq!(model_supports_image(&provider, &model), expected, "{provider:?}/{model:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn anthropic_and_google_are_vision_for_any_model() {
         assert!(model_supports_image("anthropic", "claude-sonnet-4-6"));
         assert!(model_supports_image("anthropic", "claude-opus-4-8"));

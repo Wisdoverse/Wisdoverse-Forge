@@ -19,6 +19,7 @@ use agentforge_api::repositories::identity::GroupRepository;
 use agentforge_api::repositories::license::LicenseRepository;
 use agentforge_api::repositories::memory::{MemoryRepository, UpdateMemoryRecord};
 use agentforge_api::repositories::orchestration::TaskRunRepository;
+use agentforge_api::repositories::plugin::PluginRepository;
 use agentforge_api::repositories::skill::{SkillRepository, SkillSnapshot, UpdateSkillRecord};
 use agentforge_api::repositories::user::UserRepository;
 use agentforge_api::test_support::tenant_scope_for_ids_with_axes;
@@ -662,6 +663,74 @@ async fn context_candidate_state_update_is_constrained_by_organization(pool: PgP
     call(a.proof(), a_id).await.expect("own state update");
     assert_ne!(row(&pool, "context_candidates", "id", a_id).await, before.0);
     assert_eq!(row(&pool, "context_candidates", "id", b_id).await, before.1);
+}
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn agent_plugin_upsert_requires_scoped_agent_and_visible_plugin(pool: PgPool) {
+    let (a, b) = tenants(&pool).await;
+    let repo = PluginRepository::new(pool.clone());
+    let a_scope = a.scope();
+    let b_scope = b.scope();
+    let agent = Uuid::new_v4();
+    let other_agent = Uuid::new_v4();
+    let retired_agent = Uuid::new_v4();
+    exec(
+        &pool,
+        "INSERT INTO agents (id, organization_id, workspace_id, user_id, status)
+         VALUES ($1, $2, $2, $3, 'offline'), ($4, $5, $5, $6, 'idle'), ($7, $2, $2, $3, 'offline')",
+        &[agent, a.org, a.user, other_agent, b.org, b.user, retired_agent],
+    )
+    .await;
+    exec(&pool, "DELETE FROM agents WHERE id = $1", &[retired_agent]).await;
+
+    let tenant_plugin = Uuid::new_v4();
+    let other_plugin = Uuid::new_v4();
+    let global_plugin = Uuid::new_v4();
+    exec(
+        &pool,
+        "INSERT INTO plugins (id, organization_id, name, enabled)
+         VALUES ($1, $2, 'Tenant plugin', false), ($3, $4, 'Other tenant plugin', true),
+                ($5, NULL, 'Global plugin', true)",
+        &[tenant_plugin, a.org, other_plugin, b.org, global_plugin],
+    )
+    .await;
+
+    let config = serde_json::json!({"fixture": "override"});
+    repo.set_for_agent(&a_scope, agent.into(), tenant_plugin, true, Some(&config)).await.unwrap();
+    repo.set_for_agent(&a_scope, agent.into(), global_plugin, true, None).await.unwrap();
+    repo.set_for_agent(&b_scope, other_agent.into(), global_plugin, true, None).await.unwrap();
+    let override_row = |plugin| {
+        sqlx::query_as::<_, (bool, Option<serde_json::Value>)>(
+            "SELECT enabled, config FROM agent_plugins WHERE agent_id = $1 AND plugin_id = $2",
+        )
+        .bind(agent)
+        .bind(plugin)
+        .fetch_one(&pool)
+    };
+    assert_eq!(override_row(tenant_plugin).await.unwrap(), (true, Some(config.clone())));
+    assert_eq!(override_row(global_plugin).await.unwrap(), (true, None));
+    repo.set_for_agent(&a_scope, agent.into(), tenant_plugin, false, None).await.unwrap();
+    assert_eq!(override_row(tenant_plugin).await.unwrap(), (false, None));
+
+    let snapshot = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT jsonb_agg(to_jsonb(ap) ORDER BY ap.agent_id, ap.plugin_id)::text FROM agent_plugins ap",
+        )
+        .fetch_one(&pool)
+    };
+    let before = snapshot().await.unwrap();
+    for (agent, plugin) in [
+        (Uuid::new_v4(), tenant_plugin),
+        (retired_agent, tenant_plugin),
+        (other_agent, global_plugin),
+        (agent, Uuid::new_v4()),
+        (agent, other_plugin),
+    ] {
+        let error = repo.set_for_agent(&a_scope, agent.into(), plugin, true, Some(&config)).await.unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::NotFound(message)
+            if message == format!("agent {agent} or plugin {plugin}")));
+        assert_eq!(snapshot().await.unwrap(), before);
+    }
 }
 
 // ---------------------------------------------- collaborators and groups ----

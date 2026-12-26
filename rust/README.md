@@ -84,6 +84,10 @@ The Docker stop timeout contract test sends requests to a loopback HTTP
 fixture. It checks that timeouts within the signed 32-bit range reach the
 `t` query parameter unchanged and that wider values fail before a request.
 
+The Anthropic request contract test compares chat and streaming JSON at a
+local HTTP endpoint. Both paths use the same token budget and system prompt
+rules. An omitted temperature leaves the provider default in effect.
+
 ### Agent lifecycle lock test
 
 Set `DATABASE_URL` to a disposable PostgreSQL 18 instance with a role that can
@@ -98,6 +102,45 @@ Expect one passing test. A separate PostgreSQL connection checks that the lock
 is held before the lifecycle transaction finishes and can be acquired after it
 finishes. PostgreSQL also reports that the holder transaction committed.
 
+### API migration source checks
+
+From the repository checkout, run these checks with the Rust toolchain installed. The checks run without PostgreSQL.
+
+```sh
+cd rust
+cargo test --locked -p agentforge-db --lib migration_sources_tests
+```
+
+All four tests should pass. They compare the API's embedded migration names and
+SQL bytes with the files on disk and run the manifest verifier used before
+SQLx at startup.
+
+Commit `6510bfdd` restored the original bytes of
+`015_agent_fk_policy.sql` after a comment edit caused a manifest mismatch.
+If an already-applied migration changes, restore its original bytes and put
+any schema changes in a new migration. The source checks compare files with
+the embedded manifest. SQLx separately validates the checksums recorded in
+`_sqlx_migrations` on the target database.
+
+### Review migration contract tests
+
+Set `DATABASE_URL` to a disposable PostgreSQL 18 instance with a role that can
+create SQLx test databases. Then run these commands from the repository root.
+
+```sh
+cd rust
+cargo test --locked -p agentforge-orchestrator --test audit_actor_type_contract \
+  prop_migration_schema_http_review_decisions_persist_human_audits -- --exact
+cargo test --locked -p agentforge-db --test schema_hardening_contract \
+  prop_migration_schema_review_status_vocabulary -- --exact
+```
+
+Expect one passing test per command. The first sends a review approval and a
+workflow decision through the HTTP router and reads the two audit rows from
+PostgreSQL. It uses the in-memory workflow runtime. The second verifies that
+the review-status CHECK accepts the seven canonical values and NULL, and
+rejects a typo with PostgreSQL error 23514 without changing the saved value.
+
 ### Redis presence integration tests
 
 Start a disposable Redis instance and set `REDIS_TEST_URL` to its URL. From `rust/`, run:
@@ -106,7 +149,8 @@ Start a disposable Redis instance and set `REDIS_TEST_URL` to its URL. From `rus
 cargo test -p agentforge-jobs --test presence_redis_test -- --ignored
 ```
 
-The Rust Tests CI job starts Redis and runs this command.
+The Rust Tests CI job starts Redis and uses filtered nextest to run the five
+ignored cases in `presence_redis_test`.
 
 ### JetStream integration tests
 
@@ -168,6 +212,16 @@ The result writer contract test replays completed and failed deliveries for
 ordinary and self-fix tasks. A completed self-fix task has one PR preparation
 job and keeps the existing job identity if it was already queued.
 
+The sidecar inbox test reopens the same files twice with a finished delivery
+marker and each combination of leftover assignment and result files. Recovery
+keeps the marker, removes finished leftovers, and still lists unfinished
+assignments and their cached results for replay.
+
+The Agent stop contract test uses disposable PostgreSQL and a local Docker HTTP
+fixture. It clears an Agent's container reference and marks it offline when
+inspect confirms absence. A repeated stop needs no Docker request. A running
+container or a failed inspect leaves the stored reference and status intact.
+
 Run `python3 scripts/check-rust-test-skips.py` from the repository root to check formatted Rust test functions for explicit
 early success returns. This guard covers the common `return;` and `return Ok(())` forms. Assertions still need to cover
 the result of each operation, including branches that reach the end of the function.
@@ -196,7 +250,10 @@ Use `node scripts/report-rust-unused-deps.mjs --snapshot` to print the current r
 
 The Rust Tests job runs the workspace with the pinned nextest CI profile.
 It publishes JUnit results and a test inventory, then runs the workspace doctests with Cargo.
-The separate service steps still count the sidecar JetStream, known-agent authentication, clone image, and Redis presence tests.
+The separate service steps enforce pass counts for sidecar JetStream, known-agent
+authentication, clone image, and Redis presence. The clone image and Redis presence
+steps use filtered nextest with the same workspace build settings and run only
+the selected ignored cases.
 
 For a runner change, compare the two inventories in one checkout with the same toolchain and features.
 From `rust/`, capture the baseline and candidate lists:
@@ -233,9 +290,9 @@ seven binaries into one. Both layouts listed 45 cases, including seven ignored
 cases, with no missing or duplicate cases after removing one module prefix from
 each aggregate case name.
 
-The Rust Tests job runs `cargo test -p agentforge-jobs --test presence_redis_test -- --ignored`.
-An aggregate-only layout removes the `presence_redis_test` target, so that command
-fails before it can select its five ignored cases. The new name
+The Rust Tests job selects the `presence_redis_test` binary with nextest.
+An aggregate-only layout removes that target, so the CI step fails with no
+matching tests. The new name
 `orchestration_durable_delivery_test::measure_assignment_outbox_latency` also
 changes the `--exact` filter for `measure_assignment_outbox_latency`. Keeping the
 aggregate and all seven old targets in Cargo's default discovery registers every
