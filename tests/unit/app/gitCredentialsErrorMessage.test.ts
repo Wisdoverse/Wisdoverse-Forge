@@ -84,9 +84,7 @@ describe('gitCredentialsErrorMessage', () => {
   })
 
   test('keeps unformatted service failures on the Code access recovery path', () => {
-    const message = gitCredentialsErrorMessage(
-      new Error('database unavailable while saving token')
-    )
+    const message = gitCredentialsErrorMessage(new Error('database unavailable while saving token'))
 
     expectBeginnerMessage(
       message,
@@ -155,5 +153,27 @@ describe('gitCredentialsErrorMessage', () => {
     )
     expect(message).not.toContain('Try to')
     expect(message).not.toContain('vault')
+  })
+
+  test.each([
+    {
+      scenario: 'the session expires during a save',
+      error: 'HTTP 401: Unauthorized while saving code access',
+      expected: 'Sign in again, then save code access again. Your sign-in expired.',
+    },
+    {
+      scenario: 'code access already exists for the selected site',
+      error: 'HTTP 409: Code access already exists',
+      expected:
+        'Remove the old code access entry first or choose the other site. Code access for this GitHub or GitLab choice already exists.',
+    },
+    {
+      scenario: 'validation fails without a field name',
+      error: 'HTTP 422: Could not save code access',
+      expected:
+        'Check the selected site, code access key, and code website address, then save again.',
+    },
+  ])('offers a recovery step when $scenario', ({ error, expected }) => {
+    expectBeginnerMessage(gitCredentialsErrorMessage(error), expected)
   })
 })

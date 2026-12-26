@@ -144,4 +144,20 @@ describe('platformKeyErrorMessage', () => {
     expect(message).not.toContain('Try to')
     expect(message).not.toContain('parser')
   })
+
+  test.each([
+    {
+      scenario: 'the session expires during removal',
+      error: 'HTTP 401: Unauthorized while removing a tool access key',
+      expected: 'Sign in again, then remove this tool access key again. Your sign-in expired.',
+    },
+    {
+      scenario: 'the tool access service is unavailable during removal',
+      error: 'HTTP 503: Could not remove the tool access key',
+      expected:
+        'Open Settings and Tool access keys again, then remove this tool access key again. If it still fails, ask an owner or admin to check tool access key settings.',
+    },
+  ])('offers a recovery step when $scenario', ({ error, expected }) => {
+    expectBeginnerMessage(platformKeyErrorMessage(error), expected)
+  })
 })
