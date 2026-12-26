@@ -202,6 +202,17 @@ save fails, the controls re-enable and show the previously saved choice.
 npm run test:unit -- tests/unit/components/FeedbackControls.test.tsx -t prop_ui_state_feedback_choice_pending
 ```
 
+## Reopening the command palette
+
+A close event queued before reopening leaves the open palette and its focused
+search field in place. A close event delivered while the dialog is closed still
+reaches the parent. The unit test delivers both event types with the jsdom
+dialog shim.
+
+```sh
+npm run test:unit -- tests/unit/app/CommandPalette.test.tsx -t prop_ui_state_palette_ignores_stale_close
+```
+
 ## Local validation (2026-10-10)
 
 This result used source commit `238c172f217f4576c5a572c08603117aee53a5e0`.

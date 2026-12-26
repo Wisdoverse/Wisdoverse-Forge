@@ -203,7 +203,7 @@
     },
     "e35ccae7e4fd3c87a6a0a1c825cba89bdb14b804": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_palette_ignores_stale_close"
     },
     "4a630b6d4a85fa0868ffefb7ecc10bf596aaffda": {
       "class": "ui-state",
