@@ -107,7 +107,7 @@
     },
     "a35a6aece1feae4e9a40292138cb4e81eb1fd937": {
       "class": "error-classification",
-      "property": null
+      "property": "prop_error_classification_pr_preparation_reason_survives_acknowledgment"
     },
     "f7c9a4e756042d5ec5598af21a213a62023d1b85": {
       "class": null,
@@ -442,7 +442,7 @@
     },
     "03a0d785307490187a8f4dd2748511a30708681d": {
       "class": "error-classification",
-      "property": null
+      "property": "prop_error_classification_self_fix_pr_queue_retries_only_temporary_failures"
     },
     "e2b8df4fed7be9d2075898e07ff1b34dace60309": {
       "class": "state-machine",
