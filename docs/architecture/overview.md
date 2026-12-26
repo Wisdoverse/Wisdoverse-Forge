@@ -65,9 +65,10 @@ API proxies object access; browser clients do not connect to RustFS directly.
 Inside the agent container, the CLI relay hook (`hooks/`) forwards lifecycle and
 telemetry events to the sidecar over a Unix domain socket. The sidecar then
 durably relays each event to NATS using a write-ahead log (WAL): the event is
-persisted before the publish and the WAL record is deleted only after the NATS
-server confirms receipt, so events survive a NATS reconnect or a sidecar restart
-once they have reached the sidecar.
+persisted before the publish. The sidecar deletes a record only after
+JetStream acknowledges the publish on the event ingest stream. An error or
+acknowledgment timeout leaves the record available for retry. The event
+consumer deduplicates replayed lifecycle events when it persists them.
 
 Before WAL admission, the sidecar assigns a stable event ID and a crash-durable,
 per-container-generation sequence to lifecycle events. The platform verifies
