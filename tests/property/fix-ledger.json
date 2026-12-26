@@ -864,7 +864,7 @@
     },
     "1129bf114f5910f3e9e630e1cf41a4077974b90c": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_health_checks"
     },
     "bea2dedbdc2cfa2852f17891862624bc642fd0e1": {
       "class": null,
@@ -892,7 +892,7 @@
     },
     "7662de659400f38d47f4ad05f85b6a5d4429d9e3": {
       "class": "error-classification",
-      "property": null
+      "property": "prop_error_classification_restart_outcomes"
     },
     "559ab4770d62ab0aa4ca8822a96bc6c5b40b8ad6": {
       "class": "ui-state",
@@ -975,7 +975,7 @@
     },
     "ac11e5670fa8e714f7324741acea46833f21edc5": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_restart_refresh"
     },
     "7eccb7f24a4383934ef6f653da693ab2df06a81e": {
       "class": null,

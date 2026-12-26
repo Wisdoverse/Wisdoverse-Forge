@@ -604,6 +604,59 @@ describe('Agents Store', () => {
     expect(useAgentsStore.getState().error).not.toContain('setup command')
   })
 
+  test('prop_state_machine_restart_refresh', async () => {
+    for (const ok of [false, true]) {
+      for (const containerId of [null, 'new']) {
+        const row = managedAgent({ cliTool: 'codex', status: 'offline', containerId: 'old' })
+        agentApiMock.getAgents.mockReset().mockResolvedValueOnce({ ok: true, agents: [row] })
+        await useAgentsStore.getState().loadAgents()
+        agentApiMock.getAgents.mockClear()
+        const reply = ok ? { ok: true } : { ok: false, error: 'Network error' }
+        agentApiMock.restartAgent.mockReset().mockResolvedValueOnce(reply)
+
+        const refreshedRow = { ...row, containerId }
+        const refreshStarted = Promise.withResolvers<void>()
+        const refresh = Promise.withResolvers<{ ok: boolean; agents: (typeof refreshedRow)[] }>()
+        agentApiMock.getAgents.mockImplementationOnce(() => {
+          refreshStarted.resolve()
+          return refresh.promise
+        })
+
+        const restart = useAgentsStore.getState().restartAgent(row.id)
+        const first = await Promise.race([
+          refreshStarted.promise.then(() => 'refresh'),
+          restart.then(() => 'restart result'),
+        ])
+        const pending = useAgentsStore.getState()
+        refresh.resolve({ ok: true, agents: [refreshedRow] })
+
+        expect(await restart).toBe(ok)
+        expect(first).toBe(ok ? 'restart result' : 'refresh')
+        if (!ok) {
+          expect(pending).toMatchObject({
+            loading: true,
+            error: null,
+            agents: [{ id: row.id, status: 'offline', containerId: 'old' }],
+          })
+        }
+        expect(agentApiMock.restartAgent).toHaveBeenCalledExactlyOnceWith(row.id)
+        expect(agentApiMock.getAgents).toHaveBeenCalledTimes(ok ? 0 : 1)
+        const { agents, error, loading } = useAgentsStore.getState()
+        expect(agents[0]).toMatchObject({
+          id: row.id,
+          status: ok ? 'idle' : 'offline',
+          containerId: ok ? 'old' : containerId,
+        })
+        expect(loading).toBe(false)
+        expect(error).toBe(
+          ok
+            ? null
+            : 'Check your connection, then open Agents and choose this agent again. Forge could not restart the agent while updating Agents.'
+        )
+      }
+    }
+  })
+
   test('stores retry guidance when prompt send hits a conflict', async () => {
     agentApiMock.sendPrompt.mockResolvedValue({
       ok: false,

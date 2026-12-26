@@ -522,6 +522,47 @@ describe('CliImagesPanel', () => {
     expect(screen.queryByText(/Reported detail/i)).toBeNull()
   })
 
+  test('prop_error_classification_restart_outcomes', () => {
+    const outcomes = ['unconfirmed', 'respawn_failed', 'respawned', 'still_running'] as const
+    for (const first of outcomes) {
+      for (const second of outcomes) {
+        const pair = [first, second]
+        const results = pair.map((outcome, i) => ({
+          agentId: String(i),
+          ok: outcome === 'respawned',
+          stopped: outcome === 'respawn_failed',
+          outcome,
+        }))
+        const succeeded = results.filter((r) => r.ok).length
+        useAdminStore.setState({
+          ...originalAdminState,
+          cliImages: sampleStatus(),
+          loadCliImages: vi.fn(),
+          cliImageRollResult: {
+            tool: 'codex',
+            total: 2,
+            skippedBusy: 0,
+            succeeded,
+            failed: 2 - succeeded,
+            results,
+          },
+        })
+        const view = render(<CliImagesPanel />)
+        for (const [outcome, text] of [
+          ['respawn_failed', /now stopped/],
+          ['unconfirmed', /could not be confirmed stopped/],
+          ['still_running', /still running on the previous tool version/],
+        ] as const) {
+          const count = pair.filter((value) => value === outcome).length
+          const message = screen.queryByText(text)
+          if (count) expect(message?.textContent).toMatch(new RegExp('^' + count + ' agents? '))
+          else expect(message).toBeNull()
+        }
+        view.unmount()
+      }
+    }
+  })
+
   test('shows the restart outcome inline in the rolled tool row', () => {
     // Regression: nothing else on the row changes after a successful roll (the
     // agent count is blast radius, not staleness), so without an inline status
