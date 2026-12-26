@@ -12,7 +12,7 @@ use crate::test_support::tenant_scope_for_ids;
 /// first, then age) and the median must ignore zero-duration edge rows and
 /// other-tenant rows.
 #[sqlx::test(migrations = "../db/migrations")]
-async fn queue_order_and_typical_duration_are_tenant_scoped(pool: sqlx::PgPool) {
+async fn queue_positions_and_typical_duration_are_tenant_scoped(pool: sqlx::PgPool) {
     let org_id = Uuid::new_v4();
     let other_org = Uuid::new_v4();
     let user_id = Uuid::new_v4();
@@ -34,14 +34,15 @@ async fn queue_order_and_typical_duration_are_tenant_scoped(pool: sqlx::PgPool) 
 
     // Completed history: 60s + 120s + 180s -> median 120s. A zero-duration
     // edge row (same org) and the other org's fast task must not skew it.
-    for secs in [60, 120, 180, 0] {
+    let completed = Uuid::new_v4();
+    for (id, secs) in [(completed, 60), (Uuid::new_v4(), 120), (Uuid::new_v4(), 180), (Uuid::new_v4(), 0)] {
         sqlx::query(
             "INSERT INTO orchestration_tasks (id, organization_id, title, status, priority, \
             created_by, started_at, completed_at, created_at, updated_at) \
             VALUES ($1, $2, 'Done', 'completed', 'normal', $3, \
             NOW() - ($4 || ' seconds')::interval, NOW(), NOW() - interval '3 days', NOW())",
         )
-        .bind(Uuid::new_v4())
+        .bind(id)
         .bind(org_id)
         .bind(user_id)
         .bind(secs)
@@ -87,20 +88,32 @@ async fn queue_order_and_typical_duration_are_tenant_scoped(pool: sqlx::PgPool) 
         .await
         .expect("seed queued");
     }
+    let foreign_queued = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO orchestration_tasks (id, organization_id, title, status, priority, \
         created_by, created_at, updated_at) \
         VALUES ($1, $2, 'Other queued', 'queued', 'urgent', $3, NOW() - interval '10 hours', NOW())",
     )
-    .bind(Uuid::new_v4())
+    .bind(foreign_queued)
     .bind(other_org)
     .bind(user_id)
     .execute(&pool)
     .await
     .expect("seed other queued");
 
-    let queued = repo.queued_tasks_ordered(&scope).await.expect("queue");
-    let ids: Vec<Uuid> = queued.iter().map(|k| k.id).collect();
-    assert_eq!(ids, vec![urgent, normal_older, normal_newer], "urgent first, then age; other org excluded");
-    assert_eq!(queued[0].priority, "urgent");
+    let mut positions = repo
+        .queued_task_positions(&scope, &[normal_newer, normal_newer, normal_older, completed, foreign_queued])
+        .await
+        .expect("queue positions");
+    positions.sort_unstable_by_key(|(_, position)| *position);
+    assert_eq!(positions, vec![(normal_older, 2), (normal_newer, 3)]);
+
+    sqlx::query("UPDATE orchestration_tasks SET status = 'working' WHERE id = $1")
+        .bind(normal_older)
+        .execute(&pool)
+        .await
+        .expect("start older task after snapshot");
+    let positions =
+        repo.queued_task_positions(&scope, &[normal_newer, normal_older]).await.expect("current queue positions");
+    assert_eq!(positions, vec![(normal_newer, 2)]);
 }

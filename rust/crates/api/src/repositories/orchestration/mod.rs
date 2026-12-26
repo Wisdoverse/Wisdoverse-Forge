@@ -239,16 +239,6 @@ pub struct OrchestrationTaskRepository {
     pool: PgPool,
 }
 
-/// A waiting (queued) task's dispatch-order key — the queue snapshot used by
-/// queued-time prediction. Order matches the real dispatch order.
-#[derive(Debug, Clone, FromRow)]
-pub struct QueuedTaskKey {
-    pub id: Uuid,
-    pub assigned_agent_id: Option<AgentId>,
-    pub priority: String,
-    pub created_at: DateTime<Utc>,
-}
-
 /// Fields used to insert a new orchestration task.
 ///
 /// `initial_blocked_reason` and `initial_blocked_metadata` are stamped inside
@@ -305,18 +295,22 @@ impl OrchestrationTaskRepository {
         &self.pool
     }
 
-    /// Queued (waiting) tasks of the org in real dispatch order — priority
-    /// (urgent..normal) then age. The basis for queued-time prediction.
-    pub async fn queued_tasks_ordered(&self, scope: &TenantScope) -> AppResult<Vec<QueuedTaskKey>> {
-        sqlx::query_as::<_, QueuedTaskKey>(
-            r#"SELECT id, assigned_agent_id, priority, created_at FROM orchestration_tasks
-               WHERE organization_id = $1 AND status = 'queued'
-               ORDER BY CASE priority
-                          WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
-                          WHEN 'normal' THEN 2 ELSE 3
-                        END, created_at"#,
+    pub async fn queued_task_positions(&self, scope: &TenantScope, task_ids: &[Uuid]) -> AppResult<Vec<(Uuid, i64)>> {
+        sqlx::query_as(
+            r#"SELECT id, position FROM (
+                 SELECT id, ROW_NUMBER() OVER (
+                   PARTITION BY assigned_agent_id
+                   ORDER BY CASE priority
+                              WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
+                              WHEN 'normal' THEN 2 ELSE 3
+                            END, created_at
+                 ) AS position
+                 FROM orchestration_tasks
+                 WHERE organization_id = $1 AND status = 'queued'
+               ) ranked WHERE id = ANY($2::uuid[])"#,
         )
         .bind(scope.org_id().as_uuid())
+        .bind(task_ids)
         .fetch_all(&self.pool)
         .await
         .map_err(Into::into)
