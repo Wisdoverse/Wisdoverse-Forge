@@ -608,7 +608,7 @@
     },
     "6432afc07c07a37fac8960cf01cf4162abe8acc4": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_review_deadline_survives_metadata_replay"
     },
     "ffa2154060b8318b65e526edb83c9bb1555b6299": {
       "class": "state-machine",
