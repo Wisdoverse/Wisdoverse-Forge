@@ -184,6 +184,16 @@ The result writer contract test replays completed and failed deliveries for
 ordinary and self-fix tasks. A completed self-fix task has one PR preparation
 job and keeps the existing job identity if it was already queued.
 
+The sidecar inbox test reopens the same files twice with a finished delivery
+marker and each combination of leftover assignment and result files. Recovery
+keeps the marker, removes finished leftovers, and still lists unfinished
+assignments and their cached results for replay.
+
+The Agent stop contract test uses disposable PostgreSQL and a local Docker HTTP
+fixture. It clears an Agent's container reference and marks it offline when
+inspect confirms absence. A repeated stop needs no Docker request. A running
+container or a failed inspect leaves the stored reference and status intact.
+
 Run `python3 scripts/check-rust-test-skips.py` from the repository root to check formatted Rust test functions for explicit
 early success returns. This guard covers the common `return;` and `return Ok(())` forms. Assertions still need to cover
 the result of each operation, including branches that reach the end of the function.

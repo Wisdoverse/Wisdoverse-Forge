@@ -215,7 +215,7 @@
     },
     "4bebe81eb9dd31e91d020c9abdbcbdbe31e403ac": {
       "class": "idempotency-dedup",
-      "property": null
+      "property": "prop_idempotency_dedup_completed_delivery_stays_out_of_replay"
     },
     "a8c233b3c40c3609689259ccbdc8387e6920095a": {
       "class": "contract-drift",
@@ -707,7 +707,7 @@
     },
     "b08ba8f2ce51ad0464210ed823735430b6f36a67": {
       "class": "idempotency-dedup",
-      "property": null
+      "property": "prop_idempotency_dedup_verified_stop_converges"
     },
     "d3551789a504deb79379fb118b59eb5bb397027e": {
       "class": null,
