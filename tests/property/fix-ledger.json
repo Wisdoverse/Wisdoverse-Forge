@@ -103,7 +103,7 @@
     },
     "fa34b9736cde279e9fa08593bd1c03f966255fab": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_delivery_recovers_once_per_outage"
     },
     "a35a6aece1feae4e9a40292138cb4e81eb1fd937": {
       "class": "error-classification",
@@ -357,7 +357,7 @@
     },
     "5d62fd767c867d21f661e5d42189023497b9f2fa": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_socket_tracks_active_session"
     },
     "4dbc82c777eb87b538acd8b2181a5929b8b87985": {
       "class": "ui-state",

@@ -197,6 +197,20 @@ Run from the repository root with Node.js 24 and dependencies installed via
 npm run test:unit -- tests/unit/app/legacy-api.test.ts -t 'prop_concurrency_timing_task_list_recovers_once_after_refresh|prop_ui_state_session_headers_follow_refresh'
 ```
 
+## Browser WebSocket recovery
+
+On an open connection, an unchanged session keeps the socket open. A refreshed
+access token replaces it, and signing out closes it without a replacement.
+Live updates can pause even while the socket stays open. Terminal output can
+still arrive, and the first ready frame after an outage registers one recovery.
+
+With the same local setup, exercise provider behavior with synthetic socket
+events and fake timers.
+
+```sh
+npm run test:unit -- tests/unit/app/WebSocketProvider.test.tsx -t 'prop_ui_state_socket_tracks_active_session|prop_ui_state_delivery_recovers_once_per_outage'
+```
+
 ## Local validation (2026-10-10)
 
 This result used source commit `238c172f217f4576c5a572c08603117aee53a5e0`.
