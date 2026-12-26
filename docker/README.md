@@ -103,6 +103,19 @@ for the public redistribution boundary.
 | `redis`, `nats`         | Coordination and event transport       |
 | `caddy`                 | Reverse proxy and automatic HTTPS      |
 
+## Check MCP container creation defaults
+
+From `rust/`, use the repository Rust toolchain to run the focused test.
+It sends the create and inspect requests to a loopback HTTP fixture.
+
+```sh
+cargo test --locked -p agentforge-api --lib prop_tenant_authz_mcp_create_projects_hardened_defaults
+```
+
+Expect one passing test covering both workspace mount modes. A failure shows
+which create request or inspect response differed. The test checks the request
+payload, including CPU, memory, process limits and the configured network.
+
 ## Notes
 
 - `make dev` starts the backend platform, not the Vite frontend.

@@ -598,6 +598,96 @@ mod tests {
         assert!(agentforge_platform::validate_security(&config).is_err(), "unsafe network modes must stay denied");
     }
 
+    #[tokio::test]
+    async fn prop_tenant_authz_mcp_create_projects_hardened_defaults() {
+        use bollard::{API_DEFAULT_VERSION, Docker};
+        use httpmock::Method::{GET, POST};
+        use httpmock::MockServer;
+        use serde_json::json;
+
+        for (cli, source, read_only, bind) in [
+            ("codex", "/fixture/workspaces/one", false, "/fixture/workspaces/one:/workspace"),
+            ("claude", "/fixture/workspaces/two", true, "/fixture/workspaces/two:/workspace:ro"),
+        ] {
+            let server = MockServer::start_async().await;
+            let docker = Docker::connect_with_http(&server.base_url(), 5, API_DEFAULT_VERSION).unwrap();
+            let backend = LiveDockerMcpRuntimeBackend {
+                docker: Arc::new(DockerClient::from_bollard(docker)),
+                container_network: "isolated-agents".to_string(),
+                prompt_chunk_delay: Duration::ZERO,
+            };
+            let name = format!("fixture-agent-{cli}");
+            let image = format!("sha256:{}", "a".repeat(64));
+            let id = "fixture-container-id";
+            let create = server
+                .mock_async(|when, then| {
+                    when.method(POST).path("/containers/create").query_param("name", &name).json_body(json!({
+                        "Image": image,
+                        "WorkingDir": "/workspace",
+                        "Env": [format!("AGENTFORGE_CLI_TOOL={cli}")],
+                        "Labels": {"agentforge.agent_id": name, "agentforge.runtime": "rust-mcp"},
+                        "Tty": true,
+                        "OpenStdin": true,
+                        "AttachStdin": true,
+                        "AttachStdout": true,
+                        "AttachStderr": true,
+                        "HostConfig": {
+                            "Memory": 536_870_912,
+                            "MemorySwap": 1_073_741_824,
+                            "CpuQuota": 100_000,
+                            "PidsLimit": 256,
+                            "Binds": [bind],
+                            "NetworkMode": "isolated-agents",
+                            "Privileged": false,
+                            "CapDrop": ["ALL"],
+                            "SecurityOpt": ["no-new-privileges"]
+                        }
+                    }));
+                    then.status(201).json_body(json!({"Id":id,"Warnings":[]}));
+                })
+                .await;
+            let inspect = server
+                .mock_async(|when, then| {
+                    when.method(GET).path(format!("/containers/{id}/json"));
+                    then.status(200).json_body(json!({"Id":id,"Image":image}));
+                })
+                .await;
+            let unexpected = server
+                .mock_async(|_, then| {
+                    then.status(404);
+                })
+                .await;
+
+            let result = backend
+                .create_container(DockerCreateRequest {
+                    image,
+                    name: name.clone(),
+                    working_dir: "/workspace".to_string(),
+                    env: HashMap::from([("AGENTFORGE_CLI_TOOL".to_string(), cli.to_string())]),
+                    labels: HashMap::from([
+                        ("agentforge.agent_id".to_string(), name),
+                        ("agentforge.runtime".to_string(), "rust-mcp".to_string()),
+                    ]),
+                    mounts: vec![DockerMount {
+                        source: source.to_string(),
+                        target: "/workspace".to_string(),
+                        read_only,
+                    }],
+                    tty: true,
+                    open_stdin: true,
+                    attach_stdin: true,
+                    attach_stdout: true,
+                    attach_stderr: true,
+                })
+                .await;
+
+            create.assert_async().await;
+            inspect.assert_async().await;
+            unexpected.assert_calls_async(0).await;
+            assert_eq!(result.unwrap(), id);
+        }
+    }
+
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct RecordedCreateRequest {
         image: String,
