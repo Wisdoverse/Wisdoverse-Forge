@@ -284,7 +284,7 @@
     },
     "8a6efa598d78b5958c04c99f899384fe1c298e62": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_unassigned_task_start"
     },
     "aec18045ed04fcb9c1b145fa45298e874bb0f988": {
       "class": "tenant-authz",
@@ -327,7 +327,7 @@
     },
     "50ed9461847a07e20556df75ec176ec9ecdd8593": {
       "class": "other-behavioural",
-      "property": null
+      "property": "prop_other_behavioural_inline_agent_setup"
     },
     "029657e9c0c9cc82ae8acc5e2a05d7edc5c4ddb4": {
       "class": "contract-drift",

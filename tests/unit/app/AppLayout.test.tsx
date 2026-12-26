@@ -140,6 +140,67 @@ function seedProjectNavigation(selectedProjectId: string | null = 'p1') {
   })
 }
 
+const unassignedTask = {
+  id: 'modal-task-1',
+  groupId: 'group-1',
+  state: 'backlog',
+  method: 'tasks/send',
+  params: {
+    task: 'Start this task',
+    message: 'Where to work:\n- Forge\n\nDone when:\n- it starts',
+  },
+  priority: 'normal',
+  progress: 0,
+  createdAt: '2026-01-01T00:00:00Z',
+  updatedAt: '2026-01-01T00:00:00Z',
+} as const
+const startedTask = { ...unassignedTask, state: 'working', progress: 10 } as const
+
+async function submitUnassignedTask() {
+  seedProjectNavigation('p1')
+  useBoardStore.getState().setSelectedGroupId('group-1')
+  mockCreateTask.mockResolvedValueOnce({ ok: true, task: unassignedTask })
+
+  render(<MemoryRouter />)
+  fireEvent.click(screen.getByRole('button', { name: /new task/i }))
+  await waitFor(() => expect(mockGetParticipants).toHaveBeenCalledWith('all'))
+  fireEvent.change(await screen.findByLabelText(/what should the agent finish/i), {
+    target: { value: unassignedTask.params.task },
+  })
+  fireEvent.change(screen.getByLabelText(/details the agent should know/i), {
+    target: { value: unassignedTask.params.message },
+  })
+  fireEvent.click(screen.getByRole('button', { name: /create task/i }))
+  return screen.findByTestId('task-created-status')
+}
+
+const unassignedStartCases = [
+  {
+    outcome: 'working response',
+    respond: () => mockUpdateTask.mockResolvedValueOnce({ ok: true, task: startedTask }),
+    expectedTask: startedTask,
+    guidance: /watch it there for progress/i,
+  },
+  {
+    outcome: 'rejected request',
+    respond: () => mockUpdateTask.mockRejectedValueOnce(new Error('start failed')),
+    expectedTask: unassignedTask,
+    guidance: 'Task saved but not started. Move it to Waiting to start to retry.',
+  },
+  {
+    outcome: 'unsuccessful response',
+    respond: () => mockUpdateTask.mockResolvedValueOnce({ ok: false, task: startedTask }),
+    expectedTask: unassignedTask,
+    guidance: 'Task saved but not started. Move it to Waiting to start to retry.',
+  },
+  {
+    outcome: 'missing returned task',
+    respond: () => mockUpdateTask.mockResolvedValueOnce({ ok: true, task: null }),
+    expectedTask: unassignedTask,
+    guidance: 'Task saved but not started. Move it to Waiting to start to retry.',
+  },
+]
+
 describe('AppLayout', () => {
   test('announces paused live updates and clears the notice without moving focus', () => {
     const value = { status: 'connected' as const, send: vi.fn(), subscribe: vi.fn() }
@@ -800,49 +861,41 @@ describe('AppLayout', () => {
   })
 
   test('starts an unassigned task created from the New Task modal', async () => {
-    seedProjectNavigation('p1')
-    useBoardStore.getState().setSelectedGroupId('group-1')
-    mockCreateTask.mockResolvedValueOnce({
-      ok: true,
-      task: {
-        id: 'modal-task-1',
-        groupId: 'group-1',
-        state: 'backlog',
-        method: 'tasks/send',
-        params: {
-          task: 'Start this task',
-          message: 'Where to work:\n- Forge\n\nDone when:\n- it starts',
-        },
-        priority: 'normal',
-        progress: 0,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      },
-    })
+    mockUpdateTask.mockResolvedValueOnce({ ok: true, task: startedTask })
+    await submitUnassignedTask()
 
-    render(<MemoryRouter />)
-    fireEvent.click(screen.getByRole('button', { name: /new task/i }))
-
-    await waitFor(() => expect(mockGetParticipants).toHaveBeenCalledWith('all'))
-    fireEvent.change(await screen.findByLabelText(/what should the agent finish/i), {
-      target: { value: 'Start this task' },
-    })
-    fireEvent.change(screen.getByLabelText(/details the agent should know/i), {
-      target: { value: 'Where to work:\n- Forge\n\nDone when:\n- it starts' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: /create task/i }))
-
-    await waitFor(() =>
-      expect(mockUpdateTask).toHaveBeenCalledWith('modal-task-1', { state: 'queued' })
-    )
-    expect(useBoardStore.getState().columns.working.map((task) => task.id)).toContain(
-      'modal-task-1'
-    )
-    expect(useBoardStore.getState().columns.backlog.map((task) => task.id)).not.toContain(
-      'modal-task-1'
-    )
+    expect(mockUpdateTask).toHaveBeenCalledWith(unassignedTask.id, { state: 'queued' })
+    expect(useBoardStore.getState().columns.working).toContainEqual(startedTask)
+    expect(useBoardStore.getState().columns.backlog).toEqual([])
     expect(screen.queryByRole('dialog')).toBeNull()
   })
+
+  describe.each(unassignedStartCases)(
+    'unassigned task start ($outcome)',
+    ({ respond, expectedTask, guidance }) => {
+      test('prop_state_machine_unassigned_task_start', async () => {
+        respond()
+        const status = await submitUnassignedTask()
+
+        expect(mockCreateTask).toHaveBeenCalledExactlyOnceWith({
+          groupId: unassignedTask.groupId,
+          params: unassignedTask.params,
+          priority: unassignedTask.priority,
+        })
+        expect(mockUpdateTask).toHaveBeenCalledExactlyOnceWith(unassignedTask.id, {
+          state: 'queued',
+        })
+        expect(mockCreateTask).toHaveBeenCalledBefore(mockUpdateTask)
+        const rows = Object.entries(useBoardStore.getState().columns).flatMap(([lane, tasks]) =>
+          tasks.filter((task) => task.id === unassignedTask.id).map((task) => ({ lane, task }))
+        )
+        expect(rows).toEqual([{ lane: expectedTask.state, task: expectedTask }])
+        expect(status).toHaveAttribute('role', 'status')
+        expect(status).toHaveTextContent(guidance)
+        expect(screen.queryByRole('dialog')).toBeNull()
+      })
+    }
+  )
 
   test('keeps a task waiting instead of starting it before its prerequisite', async () => {
     seedProjectNavigation('p1')
@@ -912,46 +965,14 @@ describe('AppLayout', () => {
   })
 
   test('keeps a created task when starting it fails', async () => {
-    seedProjectNavigation('p1')
-    useBoardStore.getState().setSelectedGroupId('group-1')
-    mockCreateTask.mockResolvedValueOnce({
-      ok: true,
-      task: {
-        id: 'modal-task-1',
-        groupId: 'group-1',
-        state: 'backlog',
-        method: 'tasks/send',
-        params: {
-          task: 'Saved task',
-          message: 'Where to work:\n- Forge\n\nDone when:\n- it starts',
-        },
-        priority: 'normal',
-        progress: 0,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      },
-    })
     mockUpdateTask.mockRejectedValueOnce(new Error('start failed'))
+    const status = await submitUnassignedTask()
 
-    render(<MemoryRouter />)
-    fireEvent.click(screen.getByRole('button', { name: /new task/i }))
-
-    await waitFor(() => expect(mockGetParticipants).toHaveBeenCalledWith('all'))
-    fireEvent.change(await screen.findByLabelText(/what should the agent finish/i), {
-      target: { value: 'Saved task' },
-    })
-    fireEvent.change(screen.getByLabelText(/details the agent should know/i), {
-      target: { value: 'Where to work:\n- Forge\n\nDone when:\n- it starts' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: /create task/i }))
-
-    await waitFor(() => expect(mockUpdateTask).toHaveBeenCalledTimes(1))
+    expect(mockUpdateTask).toHaveBeenCalledTimes(1)
     expect(mockCreateTask).toHaveBeenCalledTimes(1)
-    expect(useBoardStore.getState().columns.backlog.map((task) => task.id)).toContain(
-      'modal-task-1'
-    )
+    expect(useBoardStore.getState().columns.backlog).toContainEqual(unassignedTask)
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(screen.getByTestId('task-created-status')).toHaveTextContent(
+    expect(status).toHaveTextContent(
       'Task saved but not started. Move it to Waiting to start to retry.'
     )
   })

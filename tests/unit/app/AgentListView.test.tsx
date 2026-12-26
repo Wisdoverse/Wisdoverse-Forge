@@ -58,6 +58,11 @@ function expandDisclosure(container: HTMLElement) {
   expect(toggle).toHaveAttribute('aria-expanded', 'true')
 }
 
+const agentSetupCases = [
+  { list: 'empty list', agents: [] },
+  { list: 'one Agent', agents: [makeAgent({})] },
+]
+
 describe('AgentListView', () => {
   test('explains the first agent loading state for beginners', () => {
     useAgentsStore.setState({ loading: true, agents: [] })
@@ -140,6 +145,35 @@ describe('AgentListView', () => {
     expect(screen.getByRole('heading', { name: 'Places for new tasks' })).toBeDefined()
     expect(screen.queryByRole('heading', { name: 'Task Queues' })).toBeNull()
     expect(screen.getByTestId('host-cli-enrollment-panel')).toBeDefined()
+  })
+
+  describe.each(agentSetupCases)('agent setup ($list)', ({ agents }) => {
+    test('prop_other_behavioural_inline_agent_setup', () => {
+      useAgentsStore.setState({ agents })
+      render(<AgentListView />)
+
+      const section = screen.getByRole('heading', { name: 'Agents' }).closest('section')!
+      expect(screen.queryByTestId('agent-groups-panel')).toBeNull()
+      expect(screen.queryByTestId('host-cli-enrollment-panel')).toBeNull()
+      const setup = within(section).getByRole('button', { name: /^More agent setup\b/i })
+      expect(setup).toHaveAttribute('aria-expanded', 'false')
+
+      fireEvent.click(setup)
+
+      const hideSetup = within(section).getByRole('button', { name: /^Hide more agent setup\b/i })
+      expect(hideSetup).toHaveAttribute('aria-expanded', 'true')
+      expect(section).toContainElement(screen.getByTestId('agent-groups-panel'))
+      expect(section).toContainElement(screen.getByTestId('host-cli-enrollment-panel'))
+
+      fireEvent.click(hideSetup)
+
+      expect(within(section).getByRole('button', { name: /^More agent setup\b/i })).toHaveAttribute(
+        'aria-expanded',
+        'false'
+      )
+      expect(screen.queryByTestId('agent-groups-panel')).toBeNull()
+      expect(screen.queryByTestId('host-cli-enrollment-panel')).toBeNull()
+    })
   })
 
   test('shows a recovery action when agents cannot load', () => {

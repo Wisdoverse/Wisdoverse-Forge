@@ -135,6 +135,28 @@ and never submit. The provider check covers opening with a populated, loading,
 or empty store, including empty completion and reopening. When loading
 succeeds, the configured service is available for a simple chat agent.
 
+## Task start and Agents layout regression checks
+
+Use Node.js 24 and install the locked dependencies with `npm ci`. From the
+repository root, run the focused cases with mocked task API responses and a
+fixture feed.
+
+```sh
+npm run test:unit -- tests/unit/app/AppLayout.test.tsx -t prop_state_machine_unassigned_task_start
+npm run test:unit -- tests/unit/app/AgentListView.test.tsx tests/unit/app/RightPanel.test.tsx -t 'prop_other_behavioural_inline_agent_setup|keeps the activity header outside the feed scroll container'
+```
+
+The first command should report four passing tests. Creating an unassigned
+backlog task requests a start once. A successful response puts the returned
+task in Working. If the request fails or returns no task, the original task
+stays in Not sent yet. The confirmation tells the user to move it to Waiting
+to start to retry.
+
+The second command should report three passing tests. Setup opens inside the
+Agents section and closes again with an empty list or one Agent. The live task
+updates header stays outside the feed's scroll container. These unit checks
+cover DOM grouping and the classes that assign overflow ownership.
+
 ## Theme, invoices, and Inbox regression checks
 
 Use Node.js 24 or later and install the locked dependencies with `npm ci`.

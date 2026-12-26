@@ -27,6 +27,23 @@ describe('RightPanel', () => {
     expect(await screen.findByTestId('activity-feed')).toBeVisible()
   })
 
+  test('keeps the activity header outside the feed scroll container', async () => {
+    render(<RightPanel collapsed={false} onToggle={() => {}} />)
+
+    const panel = screen.getByTestId('right-panel')
+    const heading = screen.getByRole('heading', { name: 'Live task updates' })
+    const hide = screen.getByRole('button', { name: 'Hide live task updates' })
+    const feed = await screen.findByTestId('activity-feed')
+    const scrollOwner = feed.closest<HTMLElement>('.overflow-y-auto')
+    expect(panel).toHaveClass('min-h-0', 'overflow-hidden')
+    expect(panel).toContainElement(heading)
+    expect(panel).toContainElement(hide)
+    expect(panel).toContainElement(scrollOwner)
+    expect(scrollOwner).toHaveClass('min-h-0', 'flex-1')
+    expect(scrollOwner).not.toContainElement(heading)
+    expect(scrollOwner).not.toContainElement(hide)
+  })
+
   test('calls the toggle handler from the readable hide control', async () => {
     const onToggle = vi.fn()
     const user = userEvent.setup()
