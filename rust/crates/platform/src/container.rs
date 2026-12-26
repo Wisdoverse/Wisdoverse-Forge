@@ -316,6 +316,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prop_parsing_bounds_docker_stop_timeout_preserves_signed_i32() {
+        use bollard::{API_DEFAULT_VERSION, Docker};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        use tokio::sync::oneshot;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (shutdown, mut stopped) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            loop {
+                let (stream, _) = tokio::select! {
+                    _ = &mut stopped => break,
+                    accepted = listener.accept() => accepted.unwrap(),
+                };
+                let mut stream = BufReader::new(stream);
+                let mut headers = (&mut stream).lines();
+                requests.push(headers.next_line().await.unwrap().unwrap());
+                while headers.next_line().await.unwrap().is_some_and(|line| !line.is_empty()) {}
+                stream.get_mut().write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").await.unwrap();
+            }
+            requests
+        });
+        let docker = DockerClient::from_bollard(
+            Docker::connect_with_http(&format!("http://{address}"), 5, API_DEFAULT_VERSION).unwrap(),
+        );
+
+        let low = i64::from(i32::MIN);
+        let high = i64::from(i32::MAX);
+        let accepted = [low, low + 1, -30, -1, 0, 1, 30, high - 1, high];
+        let rejected = [i64::MIN, -(1i64 << 32), low - 1, high + 1, 1i64 << 32, i64::MAX];
+        let mut outcomes = Vec::new();
+        for timeout in accepted.into_iter().chain(rejected) {
+            outcomes.push((timeout, docker.stop_container("timeout-fixture", timeout).await.is_ok()));
+        }
+        shutdown.send(()).unwrap();
+        let requests = server.await.unwrap();
+        let wire_timeouts: Vec<i64> = requests
+            .iter()
+            .map(|request| {
+                assert!(request.starts_with("POST "));
+                let (_, query) = request.split_once("/containers/timeout-fixture/stop?").unwrap();
+                query.strip_suffix(" HTTP/1.1").unwrap().strip_prefix("t=").unwrap().parse().unwrap()
+            })
+            .collect();
+        assert_eq!(wire_timeouts, accepted, "only signed i32 timeouts may reach the Docker API");
+        for (timeout, ok) in outcomes {
+            assert_eq!(ok, (low..=high).contains(&timeout), "timeout {timeout}");
+        }
+    }
+
+    #[tokio::test]
     #[ignore = "requires a local Docker daemon and FORGE_RUNTIME_ADMISSION_TEST_IMAGE"]
     async fn runtime_security_checks_actual_docker_settings() {
         use bollard::{Docker, models::ContainerInspectResponse};

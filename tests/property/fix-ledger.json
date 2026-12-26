@@ -937,7 +937,7 @@
     },
     "02dea431fd083f50c795fcfdabffb0f94740898c": {
       "class": "parsing-bounds",
-      "property": null
+      "property": "prop_parsing_bounds_docker_stop_timeout_preserves_signed_i32"
     },
     "c84bebcdf94acd277c315b429f0397821f4c1930": {
       "class": null,
