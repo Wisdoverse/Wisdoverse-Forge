@@ -160,6 +160,45 @@ async fn whoami_json() {
 }
 
 #[tokio::test]
+async fn prop_contract_drift_whoami_uses_current_identity_columns() {
+    for (user_id, org_id, role, is_admin) in [
+        ("00000000-0000-4000-8000-000000000011", "00000000-0000-4000-8000-000000000101", "member", false),
+        ("00000000-0000-4000-8000-000000000022", "00000000-0000-4000-8000-000000000202", "owner", true),
+    ] {
+        let identity = json!({
+            "user_id":user_id,
+            "org_id":org_id,
+            "role":role,
+            "isAdmin":is_admin,
+            "protocolVersion":agentforge_core::ws_protocol::PROTOCOL_VERSION
+        });
+        for format in ["json", "table"] {
+            let server = MockServer::start().await;
+            let mut response = identity.clone();
+            response["ok"] = json!(true);
+            mock_get(&server, "/api/v1/me", 200, response).await;
+            check(&server, &["whoami", "-o", format], Some("/api/v1/me"), |output| {
+                if format == "json" {
+                    assert_success(output, json!({"ok":true,"data":identity}));
+                } else {
+                    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+                    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+                    let text = std::str::from_utf8(&output.stdout).expect("UTF-8 identity table");
+                    let mut lines = text.lines();
+                    let headings: Vec<_> =
+                        lines.next().expect("identity table headings").split_ascii_whitespace().collect();
+                    let row: Vec<_> = lines.next().expect("one identity row").split_ascii_whitespace().collect();
+                    assert_eq!(headings, ["USER", "ID", "ORGANIZATION", "ID", "ROLE"]);
+                    assert_eq!(row, [user_id, org_id, role]);
+                    assert_eq!(lines.next(), None);
+                }
+            })
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn agents_list_json() {
     let server = MockServer::start().await;
     let agents = json!([

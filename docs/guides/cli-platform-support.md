@@ -320,7 +320,9 @@ The PR description should include:
 ### CLI command contract tests
 
 From `rust/`, run `cargo test --locked -p agentforge-cli --test parity`.
-The suite builds the Rust CLI once and runs twelve cases against local HTTP fixtures.
+The suite builds the Rust CLI once and runs thirteen cases against local HTTP fixtures.
+The identity regression checks the registered endpoint and both output formats
+for member and owner responses.
 Set `AGENTFORGE_RUST_BIN` to an absolute path to reuse an existing Rust CLI build.
 Set `AGENTFORGE_GO_BIN` to an absolute path to add stdout and exit-code comparisons with a Go CLI.
 
