@@ -865,6 +865,62 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn prop_error_classification_non_card_dependency_response() {
+        use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
+
+        let unavailable = (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "service unavailable: Stripe API unavailable; try again in a few minutes",
+        );
+        let cases = [
+            (
+                400,
+                (
+                    StatusCode::BAD_REQUEST,
+                    "VALIDATION_ERROR",
+                    "validation error: Stripe rejected the billing request; check the plan and payment details, then try again",
+                ),
+            ),
+            (
+                409,
+                (
+                    StatusCode::CONFLICT,
+                    "CONFLICT",
+                    "conflict: Stripe reported a conflicting billing change; refresh the billing page, then try again",
+                ),
+            ),
+            (429, unavailable),
+            (500, unavailable),
+            (502, unavailable),
+            (503, unavailable),
+            (504, unavailable),
+        ];
+        for (upstream_status, (status, code, message)) in cases {
+            for description in ["busy", "please retry", ""] {
+                let upstream = serde_json::json!({"error": {"type": "api_error", "message": description}});
+                let parsed = stripe_api_error(&upstream.to_string());
+                assert_eq!(parsed.error_type.as_deref(), Some("api_error"));
+                assert_eq!(parsed.message.as_deref(), Some(description));
+                let error = BillingStripeGatewayPolicy::api_error_from_status(
+                    upstream_status,
+                    parsed.error_type.as_deref(),
+                    parsed.message.unwrap(),
+                );
+                let response = AppError::from(error).into_response();
+                assert_eq!(response.status(), status, "Stripe HTTP {upstream_status}");
+                let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+                let envelope: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    envelope,
+                    serde_json::json!({"ok": false, "error": {"code": code, "message": message}}),
+                    "Stripe HTTP {upstream_status}, description {description:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn stripe_gateway_payload_helpers_own_json_decoding_contract() {
         let payload = stripe_webhook_payload(r#"{"type":"customer.subscription.updated","data":{"object":{}}}"#)
