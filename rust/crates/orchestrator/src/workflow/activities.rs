@@ -881,6 +881,58 @@ mod tests {
     }
 
     #[test]
+    fn prop_contract_drift_workflow_subscribers_receive_ordered_transitions() {
+        let org_id = "org-1";
+        let broadcaster = Arc::new(Broadcaster::new());
+        let (_, first) = broadcaster.subscribe(org_id);
+        let (_, second) = broadcaster.subscribe(org_id);
+        let activities = make_activities(Some(broadcaster));
+        let mut expected = Vec::new();
+
+        for (workflow_id, workflow_status, workflow_wire_status, node_status, node_wire_status, detail) in [
+            ("wf-1", WorkflowStatus::Completed, "completed", NodeStatus::Completed, "completed", None),
+            ("wf-2", WorkflowStatus::Failed, "failed", NodeStatus::Failed, "failed", Some("build failed")),
+        ] {
+            for (node_id, node_name, terminal, terminal_wire, terminal_detail) in [
+                ("node-1", "Prepare", NodeStatus::Completed, "completed", None),
+                ("node-2", "Build", node_status, node_wire_status, detail),
+            ] {
+                for (status, wire_status, detail) in
+                    [(NodeStatus::Running, "running", None), (terminal, terminal_wire, terminal_detail)]
+                {
+                    activities.emit_node_status(org_id, workflow_id, node_id, node_name, status, detail);
+                    expected.push(json!({
+                        "type": "workflow:node_status",
+                        "orgId": "org-1",
+                        "payload": {
+                            "workflowId": workflow_id,
+                            "nodeId": node_id,
+                            "nodeName": node_name,
+                            "status": wire_status,
+                            "detail": detail,
+                        }
+                    }));
+                }
+            }
+
+            activities.emit_workflow_status(org_id, workflow_id, workflow_status);
+            expected.push(json!({
+                "type": "workflow:status",
+                "orgId": "org-1",
+                "payload": {"workflowId": workflow_id, "status": workflow_wire_status}
+            }));
+        }
+
+        for mut subscriber in [first, second] {
+            for frame in &expected {
+                let event = subscriber.try_recv().expect("expected the next workflow status frame");
+                assert_eq!(&serde_json::to_value(event).unwrap(), frame);
+            }
+            assert!(matches!(subscriber.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)));
+        }
+    }
+
+    #[test]
     fn emit_node_status_detail_is_included_when_some() {
         let broadcaster = Arc::new(Broadcaster::new());
         let (_client_id, mut rx) = broadcaster.subscribe("org-1");
