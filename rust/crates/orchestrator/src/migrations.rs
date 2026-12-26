@@ -76,6 +76,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn prop_migration_schema_orchestrator_embedded_sources_match_disk() {
+        let migrations = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let mut disk: Vec<_> = std::fs::read_dir(migrations)
+            .expect("read orchestrator migration directory")
+            .map(|entry| entry.expect("read migration directory entry").path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "sql"))
+            .map(|path| {
+                let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+                let sql =
+                    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+                (name, sql)
+            })
+            .collect();
+        disk.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+
+        let mut embedded = MIGRATION_SOURCES.to_vec();
+        embedded.sort_unstable_by_key(|(name, _)| *name);
+        let disk: Vec<_> = disk.iter().map(|(name, sql)| (name.as_str(), sql.as_str())).collect();
+        assert_eq!(
+            disk.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            embedded.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            "SQL filenames on disk and in the embedded migration list must agree"
+        );
+        for ((name, disk_sql), (_, embedded_sql)) in disk.into_iter().zip(embedded) {
+            assert!(disk_sql == embedded_sql, "SQL on disk differs from embedded source for {name}");
+        }
+    }
+
+    #[test]
     fn manifest_matches_embedded_sources() {
         // The committed manifest must verify cleanly against the embedded
         // migration set. Catches a forgotten manifest regen or a source-list /
