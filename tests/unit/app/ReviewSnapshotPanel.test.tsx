@@ -329,26 +329,29 @@ describe('ReviewSnapshotPanel', () => {
     expect(alert).not.toHaveTextContent('addPullRequestReview')
   })
 
-  it('refetches the full snapshot when a pushed review-status change arrives', async () => {
-    // First load = in_review; the post-merge refetch returns the fresh snapshot.
-    const fetchSpy = vi
+  it('prop_ui_state_review_status_refreshes_the_snapshot_once', async () => {
+    const fetchReview = vi
       .spyOn(orchestrationApi, 'getSelfFixReview')
-      .mockResolvedValueOnce(review({ reviewStatus: 'in_review', checksGreen: true }))
+      .mockResolvedValueOnce(review({ checksGreen: false }))
       .mockResolvedValueOnce(review({ reviewStatus: 'merged', checksGreen: true }))
-    const { rerender } = render(<ReviewSnapshotPanel task={task({ reviewStatus: 'in_review' })} />)
+    const inReview = task({ reviewStatus: 'in_review' })
+    const { rerender } = render(<ReviewSnapshotPanel task={inReview} />)
 
-    // Initial snapshot load.
-    expect(await screen.findByText('Waiting for someone to check')).toBeInTheDocument()
-    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText('Automated checks still running')).toBeInTheDocument()
+    expect(fetchReview).toHaveBeenCalledTimes(1)
 
-    // Another operator's approve→merge arrives as an `orchestration:task_update`
-    // frame → board upsert → this task prop flips to `merged`. The panel re-pulls
-    // the full snapshot so every field stays consistent —
-    // never stale passing-check copy next to a fresh "Merged".
-    rerender(<ReviewSnapshotPanel task={task({ reviewStatus: 'merged' })} />)
+    const renamed = { ...inReview, params: { task: 'Revised task title', message: '' } }
+    rerender(<ReviewSnapshotPanel task={renamed} />)
+    expect(fetchReview).toHaveBeenCalledTimes(1)
 
-    await waitFor(() => expect(screen.getByTestId('review-approve')).toHaveTextContent('Finished'))
+    const merged = task({ ...renamed, reviewStatus: 'merged' })
+    rerender(<ReviewSnapshotPanel task={merged} />)
+    expect(fetchReview).toHaveBeenCalledTimes(2)
+    expect(await screen.findByText('Automated checks passed')).toBeInTheDocument()
+    expect(screen.getByTestId('review-approve')).toHaveTextContent('Finished')
     expect(screen.getByTestId('review-approve')).toBeDisabled()
-    expect(fetchSpy).toHaveBeenCalledTimes(2)
+
+    rerender(<ReviewSnapshotPanel task={{ ...merged }} />)
+    expect(fetchReview).toHaveBeenCalledTimes(2)
   })
 })
