@@ -301,6 +301,13 @@ confirmed** until you choose **Finish this fix** again. That retry detects a pul
 request that is already merged and records it as merged. The stuck-review reaper
 does not change this status, so the task waits for an operator.
 
+The review deadline starts when Forge first records the pull request. Recording
+another revision of the same pull request keeps that original deadline. When
+the deadline expires during review, the reaper moves the task to **Needs changes**
+on its next check. The default window is seven days. See
+[`SELF_FIX_REVIEW_DEADLINE_SECS`](configuration.md#project-git-clone-variables)
+for the allowed range.
+
 ## What success looks like
 
 After a successful finish, the PR is merged on GitHub, the task's review status

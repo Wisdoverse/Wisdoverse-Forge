@@ -19,6 +19,8 @@
 use agentforge_api::repositories::orchestration::{CreateTaskRow, OrchestrationTaskRepository};
 use agentforge_api::test_support::tenant_scope_for_ids;
 use agentforge_core::{TaskStatus, TenantScope};
+use agentforge_jobs::self_fix_review_reaper::SelfFixReviewReaperWorker;
+use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -174,4 +176,66 @@ async fn set_review_status_is_tenant_scoped(pool: PgPool) {
         Some("pending"),
         "org B must not overwrite org A's review_status — tenant guard on the UPDATE is load-bearing"
     );
+}
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn prop_state_machine_review_deadline_survives_metadata_replay(pool: PgPool) {
+    const DEADLINE_SECS: u64 = 7 * 24 * 60 * 60;
+    let (org_id, user_id) = seed_org(&pool).await;
+    let scope = scope_for(org_id, user_id);
+    let repo = OrchestrationTaskRepository::new(pool.clone());
+    let aged = repo.create(&scope, base_row("overdue review", true)).await.unwrap();
+    let fresh = repo.create(&scope, base_row("recent review", true)).await.unwrap();
+    let aged_url = "https://github.com/example/repo/pull/42";
+    let fresh_url = "https://github.com/example/repo/pull/43";
+    let first_head = "a".repeat(40);
+
+    for (task_id, number, url) in [(aged.id, 42, aged_url), (fresh.id, 43, fresh_url)] {
+        assert_eq!(review_opened_at(&pool, task_id).await, None);
+        repo.set_pr_metadata(&scope, task_id, number, url, &first_head, "in_review").await.unwrap();
+        assert!(review_opened_at(&pool, task_id).await.is_some(), "first PR metadata opens the review");
+    }
+    let fresh_opened_at = review_opened_at(&pool, fresh.id).await;
+    assert_eq!(SelfFixReviewReaperWorker::tick(&pool, DEADLINE_SECS).await.unwrap(), 0);
+
+    let overdue_at: DateTime<Utc> = sqlx::query_scalar(
+        "UPDATE orchestration_tasks SET review_opened_at = NOW() - INTERVAL '8 days' WHERE id = $1 RETURNING review_opened_at",
+    )
+    .bind(aged.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let second_head = "b".repeat(40);
+    let third_head = "c".repeat(40);
+    for head in [&second_head, &second_head, &third_head] {
+        repo.set_pr_metadata(&scope, aged.id, 42, aged_url, head, "in_review").await.unwrap();
+        let (_, _, number, url, latest_head, review) = pr_columns(&pool, aged.id).await;
+        assert_eq!(number, Some(42));
+        assert_eq!(url.as_deref(), Some(aged_url));
+        assert_eq!(latest_head.as_deref(), Some(head.as_str()));
+        assert_eq!(review.as_deref(), Some("in_review"));
+        assert_eq!(
+            review_opened_at(&pool, aged.id).await,
+            Some(overdue_at),
+            "replaying metadata keeps the review opening time"
+        );
+    }
+
+    assert_eq!(
+        SelfFixReviewReaperWorker::tick(&pool, DEADLINE_SECS).await.unwrap(),
+        1,
+        "one overdue review changes status"
+    );
+    assert_eq!(SelfFixReviewReaperWorker::tick(&pool, DEADLINE_SECS).await.unwrap(), 0);
+    assert_eq!(pr_columns(&pool, aged.id).await.5.as_deref(), Some("changes_requested"));
+    assert_eq!(pr_columns(&pool, fresh.id).await.5.as_deref(), Some("in_review"));
+    assert_eq!(review_opened_at(&pool, fresh.id).await, fresh_opened_at);
+}
+
+async fn review_opened_at(pool: &PgPool, task_id: Uuid) -> Option<DateTime<Utc>> {
+    sqlx::query_scalar("SELECT review_opened_at FROM orchestration_tasks WHERE id = $1")
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
