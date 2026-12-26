@@ -545,11 +545,8 @@ mod tests {
 
     #[tokio::test]
     async fn build_broadcaster_without_nats_url_degrades_gracefully_to_in_process() {
-        // Graceful-degradation arm: with no NATS_URL the orchestrator must still
-        // boot and return a working in-process-only Broadcaster.
         let config = Config { nats_url: None, ..Config::default() };
         let broadcaster = build_broadcaster(&config).await;
-        // In-process fan-out still works with zero subscribers / no NATS.
         assert_eq!(broadcaster.client_count(), 0);
         assert_eq!(broadcaster.relay_status(), "disabled");
     }
