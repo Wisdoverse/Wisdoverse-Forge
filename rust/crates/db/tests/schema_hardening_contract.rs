@@ -73,6 +73,15 @@ async fn seed_org_user(pool: &PgPool) -> (Uuid, Uuid) {
 /// else, so a typo'd review state cannot be persisted.
 #[sqlx::test(migrations = "./migrations")]
 async fn review_status_check_accepts_canonical_and_rejects_unknown(pool: PgPool) {
+    assert_review_status_vocabulary(pool).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn prop_migration_schema_review_status_vocabulary(pool: PgPool) {
+    assert_review_status_vocabulary(pool).await;
+}
+
+async fn assert_review_status_vocabulary(pool: PgPool) {
     let (org, user) = seed_org_user(&pool).await;
     let task: Uuid = sqlx::query_scalar(
         "INSERT INTO orchestration_tasks (organization_id, title, created_by, status) VALUES ($1,$2,$3,'backlog') RETURNING id",
@@ -105,8 +114,15 @@ async fn review_status_check_accepts_canonical_and_rejects_unknown(pool: PgPool)
         .execute(&pool)
         .await
         .expect_err("a non-canonical review_status must violate the CHECK");
-    let code = err.as_database_error().and_then(|e| e.code()).map(|c| c.into_owned());
-    assert_eq!(code.as_deref(), Some(SQLSTATE_CHECK_VIOLATION), "expected check_violation, got {err:?}");
+    let error = err.as_database_error().expect("expected PostgreSQL error");
+    assert_eq!(error.code().as_deref(), Some(SQLSTATE_CHECK_VIOLATION));
+    assert_eq!(error.constraint(), Some("orchestration_tasks_review_status_check"));
+    let persisted: Option<String> = sqlx::query_scalar("SELECT review_status FROM orchestration_tasks WHERE id = $1")
+        .bind(task)
+        .fetch_one(&pool)
+        .await
+        .expect("read review status after the failed write");
+    assert_eq!(persisted, None);
 }
 
 /// F048/F049/F050: the corrective constraints and indexes all exist on a fresh

@@ -171,11 +171,11 @@ describe('WebSocketProvider', () => {
     expect(screen.getByTestId('message').textContent).toContain('task.progress')
   })
 
-  test.each(['realtime_unavailable.json', 'realtime_disconnected.json'] as const)(
-    'reports %s while the socket is open and waits for confirmed delivery',
-    (fixture) => {
+  test('prop_ui_state_delivery_recovers_once_per_outage', () => {
+    for (const fixture of ['realtime_unavailable.json', 'realtime_disconnected.json'] as const) {
+      MockWebSocket.instances = []
       const { authManager } = createMockAuthManager()
-      renderWithAuth(
+      const { unmount } = renderWithAuth(
         authManager,
         <WebSocketProvider url="ws://localhost:4003/ws">
           <StatusDisplay />
@@ -189,9 +189,9 @@ describe('WebSocketProvider', () => {
       expect(screen.getByTestId('ready-version')).toHaveTextContent('1')
 
       act(() => socket.simulateMessage(controlFixture(fixture)))
+      expect(screen.getByTestId('message').textContent, fixture).toBe('none')
       expect(screen.getByTestId('status')).toHaveTextContent('connected')
       expect(screen.getByTestId('delivery')).toHaveTextContent('paused')
-      expect(screen.getByTestId('message')).toHaveTextContent('none')
       act(() => socket.simulateMessage({ type: 'terminal_output' }))
       expect(screen.getByTestId('message')).toHaveTextContent('terminal_output')
       expect(screen.getByTestId('delivery')).toHaveTextContent('paused')
@@ -200,12 +200,14 @@ describe('WebSocketProvider', () => {
         socket.simulateMessage(controlFixture('realtime_ready.json'))
         socket.simulateMessage(controlFixture('realtime_ready.json'))
       })
+      expect(screen.getByTestId('message').textContent, fixture).toBe('{"type":"terminal_output"}')
       expect(screen.getByTestId('delivery')).toHaveTextContent('active')
       expect(screen.getByTestId('recovery-version')).toHaveTextContent('1')
       expect(screen.getByTestId('ready-version')).toHaveTextContent('3')
       expect(MockWebSocket.instances).toHaveLength(1)
+      unmount()
     }
-  )
+  })
 
   test('socket reconnect alone does not clear the delivery outage', () => {
     vi.useFakeTimers()
@@ -246,44 +248,42 @@ describe('WebSocketProvider', () => {
     expect(screen.getByTestId('status').textContent).toBe('disconnected')
   })
 
-  // F070: auth reactivity on the live connection.
-  test('logout closes the socket and does not reconnect', () => {
-    const { authManager, fireTokenChange } = createMockAuthManager()
-    renderWithAuth(
-      authManager,
-      <WebSocketProvider url="ws://localhost:4003/ws">
-        <StatusDisplay />
-      </WebSocketProvider>
-    )
-    act(() => MockWebSocket.instances[0].simulateOpen())
-    const socket = MockWebSocket.instances[0]
+  test('prop_ui_state_socket_tracks_active_session', () => {
+    vi.useFakeTimers()
+    for (const token of ['test-token', 'new-token', null]) {
+      MockWebSocket.instances = []
+      localStorage.setItem('af:auth:access', 'test-token')
+      const { authManager, fireTokenChange } = createMockAuthManager()
+      const { unmount } = renderWithAuth(
+        authManager,
+        <WebSocketProvider url="ws://localhost:4003/ws" reconnectInterval={10}>
+          <StatusDisplay />
+        </WebSocketProvider>
+      )
+      const [socket] = MockWebSocket.instances
+      act(() => socket.simulateOpen())
+      expect(screen.getByTestId('status')).toHaveTextContent('connected')
+      expect(new URL(socket.url).searchParams.get('token')).toBe('test-token')
 
-    fireTokenChange(null)
+      if (token === null) localStorage.removeItem('af:auth:access')
+      else localStorage.setItem('af:auth:access', token)
+      fireTokenChange(token)
+      act(() => vi.advanceTimersByTime(40))
 
-    expect(socket.close).toHaveBeenCalled()
-    expect(screen.getByTestId('status').textContent).toBe('disconnected')
-    // No replacement socket — the prior session's connection is gone for good.
-    expect(MockWebSocket.instances).toHaveLength(1)
-  })
-
-  test('a refreshed token reconnects with the new token', () => {
-    const { authManager, fireTokenChange } = createMockAuthManager()
-    renderWithAuth(
-      authManager,
-      <WebSocketProvider url="ws://localhost:4003/ws">
-        <StatusDisplay />
-      </WebSocketProvider>
-    )
-    act(() => MockWebSocket.instances[0].simulateOpen())
-    const oldSocket = MockWebSocket.instances[0]
-
-    // AuthManager has persisted the refreshed token before notifying listeners.
-    localStorage.setItem('af:auth:access', 'new-token')
-    fireTokenChange('new-token')
-
-    expect(oldSocket.close).toHaveBeenCalled()
-    expect(MockWebSocket.instances).toHaveLength(2)
-    expect(new URL(MockWebSocket.instances[1].url).searchParams.get('token')).toBe('new-token')
+      expect(socket.close, `session changed to ${token}`).toHaveBeenCalledTimes(
+        token === 'test-token' ? 0 : 1
+      )
+      expect(MockWebSocket.instances).toHaveLength(token === 'new-token' ? 2 : 1)
+      if (token === 'new-token') {
+        const replacement = MockWebSocket.instances[1]
+        expect(new URL(replacement.url).searchParams.get('token')).toBe(token)
+        act(() => replacement.simulateOpen())
+      }
+      expect(screen.getByTestId('status')).toHaveTextContent(
+        token === null ? 'disconnected' : 'connected'
+      )
+      unmount()
+    }
   })
 
   // #1394: a refused upgrade may mean the token selects a lost team/project/
@@ -426,21 +426,5 @@ describe('WebSocketProvider', () => {
     await refuse()
     expect(refreshTokens).toHaveBeenCalledTimes(2)
     random.mockRestore()
-  })
-
-  test('an unchanged token does not rebuild the socket', () => {
-    const { authManager, fireTokenChange } = createMockAuthManager()
-    renderWithAuth(
-      authManager,
-      <WebSocketProvider url="ws://localhost:4003/ws">
-        <StatusDisplay />
-      </WebSocketProvider>
-    )
-    act(() => MockWebSocket.instances[0].simulateOpen())
-
-    // e.g. a user-profile update persists without changing the access token.
-    fireTokenChange('test-token')
-
-    expect(MockWebSocket.instances).toHaveLength(1)
   })
 })

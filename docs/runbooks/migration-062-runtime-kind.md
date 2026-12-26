@@ -159,3 +159,21 @@ On PostgreSQL 18.7, the same test binary failed with migrations from
 `cf941423b85c` and passed with migrations from `6f802afcc7ac` and `58f9ff6e320a`.
 The parent accepted a provider agent with a stale container ID during 062.
 The 063 CHECK rejected the same shape. A pass reports one test passed.
+
+## Agent creation regression test
+
+Set `DATABASE_URL` to a disposable PostgreSQL 18 instance with a role that can
+create SQLx test databases. Run this command from the repository root.
+
+```sh
+cd rust
+cargo test --locked -p agentforge-api --lib -- \
+  repositories::agent::tests::prop_migration_schema_agent_writers_persist_runtime_kind --exact
+```
+
+Expect one passing test. It checks the stored runtime kind, CLI tool and
+container ID for provider-backed and Container CLI Agents created through the
+legacy service and for a Container CLI Agent inserted by the MCP bridge. The
+test uses a synthetic container ID and only needs PostgreSQL. In #577, both
+Container CLI writes failed the `agents_runtime_kind_invariants` check when
+the INSERTs fell back to the column default of `api`.

@@ -1230,6 +1230,101 @@ mod tests {
 
     use super::*;
 
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn prop_idempotency_dedup_verified_stop_converges(pool: PgPool) {
+        use crate::test_support::{seed_cli_agent, seed_provider_agent, test_app_config};
+        use bollard::{API_DEFAULT_VERSION, Docker};
+        use httpmock::Method::{DELETE, GET, POST};
+        use httpmock::MockServer;
+
+        let owner = seed_provider_agent(&pool, "openai", "gpt-4o").await;
+        let oauth = tempfile::tempdir().unwrap();
+        let mut config = test_app_config("postgres://localhost/agentforge_test");
+        config.oauth_mount_dir = Some(oauth.path().to_str().unwrap().to_owned());
+        let server = MockServer::start_async().await;
+        let docker =
+            DockerClient::from_bollard(Docker::connect_with_http(&server.base_url(), 5, API_DEFAULT_VERSION).unwrap());
+        let service = AgentContainerControlService::from_runtime(
+            pool.clone(),
+            &config,
+            ContextFeatureFlags::default(),
+            None,
+            Some(Arc::new(docker)),
+            None,
+        );
+
+        for (operation_status, inspect_status, cleared) in
+            [(404, 404, true), (204, 404, true), (204, 503, false), (204, 200, false)]
+        {
+            let case = format!("stop/remove={operation_status}, inspect={inspect_status}");
+            let id = seed_cli_agent(&pool, owner.org_id.as_uuid(), owner.user_id.as_uuid(), "claude").await;
+            let container = format!("stop-fixture-{}", id.as_uuid());
+            sqlx::query("UPDATE agents SET container_id = $1 WHERE id = $2")
+                .bind(&container)
+                .bind(id.as_uuid())
+                .execute(&pool)
+                .await
+                .unwrap();
+            let read_row = || {
+                sqlx::query_as::<_, (Option<String>, String)>(
+                    "SELECT container_id, status::text FROM agents WHERE id = $1",
+                )
+                .bind(id.as_uuid())
+                .fetch_one(&pool)
+            };
+            let original = read_row().await.unwrap();
+
+            let mut calls = Vec::new();
+            for (method, suffix, status) in
+                [(POST, "/stop", operation_status), (DELETE, "", operation_status), (GET, "/json", inspect_status)]
+            {
+                let path = format!(r"/containers/{container}{suffix}$");
+                let body = match status {
+                    204 => "",
+                    200 => r#"{"State":{"Status":"running","Running":true}}"#,
+                    _ => r#"{"message":"fixture response"}"#,
+                };
+                calls.push(
+                    server
+                        .mock_async(|when, then| {
+                            when.method(method).path_matches(path);
+                            then.status(status).header("content-type", "application/json").body(body);
+                        })
+                        .await,
+                );
+            }
+
+            let result = service.stop(&owner.scope, id).await;
+            assert_eq!(result.is_ok(), cleared, "{case}: {result:?}");
+            if let Err(error) = result {
+                let reason = if inspect_status == 200 {
+                    "container is still running"
+                } else {
+                    "could not confirm container stopped"
+                };
+                assert!(error.to_string().contains(reason), "{case}: {error}");
+            }
+            let expected = if cleared { (None, "offline".to_owned()) } else { original };
+            assert_eq!(read_row().await.unwrap(), expected, "{case}");
+            for call in calls {
+                call.assert_calls_async(1).await;
+                call.delete_async().await;
+            }
+            if cleared {
+                let any_call = server
+                    .mock_async(|when, then| {
+                        when.any_request();
+                        then.status(503);
+                    })
+                    .await;
+                service.stop(&owner.scope, id).await.expect("repeat stop");
+                assert_eq!(read_row().await.unwrap(), expected, "{case} after repeat stop");
+                any_call.assert_calls_async(0).await;
+                any_call.delete_async().await;
+            }
+        }
+    }
+
     #[test]
     fn runtime_admission_errors_quarantine_only_verified_rejections_and_hide_details() {
         let rejected = ContainerAdmissionError::from(PlatformError::SecurityViolation("private host path".to_owned()));

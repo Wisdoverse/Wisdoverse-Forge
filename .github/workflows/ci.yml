@@ -339,13 +339,13 @@ jobs:
         run: |
           make build-clone
           cd rust
-          cargo test -p agentforge-platform --lib clone_runtime::tests::e2e_ -- --ignored | python3 -u ../scripts/summarize-rust-tests.py "Clone image" 2
+          cargo nextest run --workspace --locked --profile default --run-ignored only --no-tests=fail --no-capture -E 'package(=agentforge-platform) & kind(lib) & test(~clone_runtime::tests::e2e_)' | python3 -u ../scripts/summarize-rust-tests.py "Clone image" 2
       - name: Run Redis presence integration tests
         shell: bash
         working-directory: rust
         env:
           REDIS_TEST_URL: redis://127.0.0.1:6379
-        run: cargo test -p agentforge-jobs --test presence_redis_test -- --ignored | python3 -u ../scripts/summarize-rust-tests.py "Redis presence" 5
+        run: cargo nextest run --workspace --locked --profile default --run-ignored only --no-tests=fail --no-capture -E 'package(=agentforge-jobs) & binary(=presence_redis_test)' | python3 -u ../scripts/summarize-rust-tests.py "Redis presence" 5
 
       - name: Upload workspace nextest results
         if: always()

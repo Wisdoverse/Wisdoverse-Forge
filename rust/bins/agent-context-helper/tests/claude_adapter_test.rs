@@ -93,8 +93,15 @@ fn claude_adapter_writes_minimal_header_for_empty_context() {
     let report = apply_claude_adapter(&envelope, &home).expect("apply empty claude adapter");
     let claude_md = fs::read_to_string(home.join(".claude/CLAUDE.md")).expect("read CLAUDE.md");
 
-    assert!(claude_md.contains("<!-- agentforge-context:start v1 -->"));
-    assert!(claude_md.contains("No approved AgentForge context was applied to this run."));
+    assert_eq!(
+        claude_md,
+        format!(
+            "<!-- agentforge-context:start v1 -->\n# AgentForge Runtime Context\n\n\
+             Run: {}\nTask: {}\nAgent: {}\n\n\
+             No approved AgentForge context was applied to this run.\n<!-- agentforge-context:end -->\n",
+            envelope.run_id, envelope.task_id, envelope.agent_id,
+        )
+    );
     assert_eq!(report.applied_items, 0);
     assert!(report.degradation.is_empty());
 }

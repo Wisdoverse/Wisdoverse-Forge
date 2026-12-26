@@ -101,17 +101,30 @@ describe('ErrorBoundary (F069)', () => {
 
   // The reload is injected (no window.location mocking — jsdom's location.reload
   // is non-configurable and cannot be spied).
-  test('recoverFromChunkError reloads once then guards against a loop', () => {
+  test('prop_ui_state_chunk_recovery_limits_reload_until_guard_reset', () => {
     const reload = vi.fn()
-    const chunkErr = Object.assign(new Error('Failed to fetch dynamically imported module'), {
-      name: 'ChunkLoadError',
-    })
-    // First episode this session: reload triggered.
-    expect(recoverFromChunkError(chunkErr, reload)).toBe(true)
-    expect(reload).toHaveBeenCalledTimes(1)
-    // Still broken in the same session: no second reload (loop guard).
-    expect(recoverFromChunkError(chunkErr, reload)).toBe(false)
-    expect(reload).toHaveBeenCalledTimes(1)
+    const failures = [
+      new Error('Failed to fetch dynamically imported module'),
+      new Error('Error loading dynamically imported module'),
+      new Error('Loading chunk 42 failed'),
+      new Error('Importing a module script failed'),
+    ]
+    const ordinary = new Error('plain error')
+
+    for (const [index, first] of failures.entries()) {
+      chunkRecovery.clearChunkReloadGuard()
+      reload.mockClear()
+      expect(recoverFromChunkError(ordinary, reload)).toBe(false)
+      expect(recoverFromChunkError(first, reload)).toBe(true)
+      for (const subsequent of [ordinary, ...failures, first]) {
+        expect(recoverFromChunkError(subsequent, reload)).toBe(false)
+      }
+      expect(reload).toHaveBeenCalledTimes(1)
+
+      chunkRecovery.clearChunkReloadGuard()
+      expect(recoverFromChunkError(failures[(index + 1) % failures.length], reload)).toBe(true)
+      expect(reload).toHaveBeenCalledTimes(2)
+    }
   })
 
   test('recoverFromChunkError ignores non-chunk errors', () => {

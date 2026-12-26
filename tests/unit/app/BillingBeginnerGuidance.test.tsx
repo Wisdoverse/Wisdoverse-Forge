@@ -242,6 +242,56 @@ describe('Billing beginner guidance', () => {
     expect(screen.queryByText('No link')).not.toBeInTheDocument()
   })
 
+  test('prop_ui_state_invoice_guidance_follows_each_row_status', () => {
+    const guidance = [
+      { status: 'paid', label: 'Paid', description: 'No action needed.' },
+      {
+        status: 'open',
+        label: 'Payment due',
+        description: 'Pay this invoice to keep your plan active.',
+      },
+      {
+        status: 'void',
+        label: 'Canceled',
+        description: 'This invoice was voided and no payment is needed.',
+      },
+      {
+        status: 'draft',
+        label: 'Preparing',
+        description: 'This invoice is still being prepared.',
+      },
+      {
+        status: 'uncollectible',
+        label: 'Payment failed',
+        description: 'Update your payment method to resolve this invoice.',
+      },
+    ] as const
+    const { rerender } = render(<InvoiceList invoices={[]} />)
+
+    for (let offset = 0; offset < guidance.length; offset++) {
+      const expectedRows = guidance.map((_, index) => guidance[(index + offset) % guidance.length])
+      const invoices: BillingInvoice[] = expectedRows.map(({ status }, index) => ({
+        id: `inv_${index}`,
+        number: `INV-${index}`,
+        status,
+        amountDue: 0,
+        amountPaid: 0,
+        total: 2900,
+        currency: 'usd',
+        createdAt: '2026-05-10T00:00:00.000Z',
+      }))
+      rerender(<InvoiceList invoices={invoices} />)
+
+      for (const [index, { label, description }] of expectedRows.entries()) {
+        const invoiceRow = screen.getByText(`INV-${index}`).closest('tr')
+        expect(invoiceRow).toBeInTheDocument()
+        const row = within(invoiceRow!)
+        expect(row.getByText(label)).toBeInTheDocument()
+        expect(row.getByText(description)).toBeInTheDocument()
+      }
+    }
+  })
+
   test('keeps invoice empty and error states actionable', () => {
     const { rerender } = render(<InvoiceList invoices={[]} />)
 

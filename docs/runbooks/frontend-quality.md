@@ -119,6 +119,45 @@ For `NOT_RUN`, restore a valid auth state for the exact target origin or fix the
 missing prerequisite. For `FAIL`, use the output's fixed `issue` code to find
 the failed stage. Fix that issue. Run the full 20-context cohort again.
 
+## Modal regression checks
+
+Use Node.js 24 or later and install the locked dependencies with `npm ci`.
+From the repository root, run these checks for task titles and AI service loading.
+
+```sh
+npm run test:unit -- tests/unit/app/TaskFormModal.test.tsx -t prop_ui_state_task_title_is_required_and_trimmed_on_submit
+npm run test:unit -- tests/unit/app/CreateAgentModal.test.tsx -t prop_ui_state_agent_modal_loads_providers_once_per_open
+```
+
+Each command should report one passing test. For #597 the task check verifies
+that submission trims ASCII and Unicode padding. Blank titles show an alert
+and never submit. The provider check covers opening with a populated, loading,
+or empty store, including empty completion and reopening. When loading
+succeeds, the configured service is available for a simple chat agent.
+
+## Theme, invoices, and Inbox regression checks
+
+Use Node.js 24 or later and install the locked dependencies with `npm ci`.
+From the repository root, run the three focused properties.
+
+```sh
+npm run test:unit -- tests/unit/app/ThemeProvider.test.tsx -t prop_ui_state_theme_preference_and_document_stay_in_sync
+npm run test:unit -- tests/unit/app/BillingBeginnerGuidance.test.tsx -t prop_ui_state_invoice_guidance_follows_each_row_status
+npm run test:unit -- tests/unit/app/InboxView.test.tsx -t prop_ui_state_empty_inbox_keeps_retry_available_until_updates_load
+```
+
+Each command should report one passing test.
+
+- #2 checks the theme provider when there is no prepaint attribute. The
+  displayed theme, document attribute, dark class, color scheme, and stored
+  preference agree through mount, system changes, and manual selection.
+- #448 checks that each of the five invoice statuses gives the appropriate
+  payment guidance in its own row, including when a displayed invoice changes
+  status.
+- #449 checks an initially empty Inbox after one or two saved-update failures.
+  The alert offers a retry after every failure. A successful retry shows the
+  saved update and clears the alert.
+
 ## Navigation request order
 
 For `selectOrg`, only the latest call starts project requests or publishes
@@ -137,6 +176,36 @@ npm run test:unit -- tests/unit/app/navigation.store.test.ts -t prop_concurrency
 With four teams in each of two stale results, the fixture reduces project
 requests from nine to one. The current selection supplies the one remaining request.
 The guard discards late results from requests that already started.
+
+## Project loading and creation
+
+The Projects page keeps available rows visible when one team's project list
+fails and explains that some projects may be missing. After a successful
+create, it refreshes the workspace navigation before selecting the new project.
+
+```sh
+npm run test:unit -- tests/unit/app/WorkspaceSettingsEmptyStates.test.tsx -t 'prop_ui_state_partial_project_load|prop_ui_state_created_project_becomes_active'
+```
+
+## Context feedback while saving
+
+The selected feedback choice keeps its accessible name while saving. If the
+save fails, the controls re-enable and show the previously saved choice.
+
+```sh
+npm run test:unit -- tests/unit/components/FeedbackControls.test.tsx -t prop_ui_state_feedback_choice_pending
+```
+
+## Reopening the command palette
+
+A close event queued before reopening leaves the open palette and its focused
+search field in place. A close event delivered while the dialog is closed still
+reaches the parent. The unit test delivers both event types with the jsdom
+dialog shim.
+
+```sh
+npm run test:unit -- tests/unit/app/CommandPalette.test.tsx -t prop_ui_state_palette_ignores_stale_close
+```
 
 ## Agent chat history request order
 
@@ -183,35 +252,59 @@ when a read cannot match optimistic prompts to persisted rows by ID.
 npm run test:unit -- tests/unit/app/chat.store-errors.test.ts
 ```
 
-## Project loading and creation
+## Browser task requests and session refresh
 
-The Projects page keeps available rows visible when one team's project list
-fails and explains that some projects may be missing. After a successful
-create, it refreshes the workspace navigation before selecting the new project.
+An initialized browser client loads the task list directly when the request
+succeeds. If the task request returns 401 and the session refresh succeeds,
+the client retries the same filtered request once with the refreshed session.
+The shared fetch adapter also preserves caller headers and request options.
 
-```sh
-npm run test:unit -- tests/unit/app/WorkspaceSettingsEmptyStates.test.tsx -t 'prop_ui_state_partial_project_load|prop_ui_state_created_project_becomes_active'
-```
-
-## Context feedback while saving
-
-The selected feedback choice keeps its accessible name while saving. If the
-save fails, the controls re-enable and show the previously saved choice.
+Run from the repository root with Node.js 24 and dependencies installed via
+`npm ci`. The tests use mock transports and synthetic sessions.
 
 ```sh
-npm run test:unit -- tests/unit/components/FeedbackControls.test.tsx -t prop_ui_state_feedback_choice_pending
+npm run test:unit -- tests/unit/app/legacy-api.test.ts -t 'prop_concurrency_timing_task_list_recovers_once_after_refresh|prop_ui_state_session_headers_follow_refresh'
 ```
 
-## Reopening the command palette
+## Browser WebSocket recovery
 
-A close event queued before reopening leaves the open palette and its focused
-search field in place. A close event delivered while the dialog is closed still
-reaches the parent. The unit test delivers both event types with the jsdom
-dialog shim.
+On an open connection, an unchanged session keeps the socket open. A refreshed
+access token replaces it, and signing out closes it without a replacement.
+Live updates can pause even while the socket stays open. Terminal output can
+still arrive, and the first ready frame after an outage registers one recovery.
+
+With the same local setup, exercise provider behavior with synthetic socket
+events and fake timers.
 
 ```sh
-npm run test:unit -- tests/unit/app/CommandPalette.test.tsx -t prop_ui_state_palette_ignores_stale_close
+npm run test:unit -- tests/unit/app/WebSocketProvider.test.tsx -t 'prop_ui_state_socket_tracks_active_session|prop_ui_state_delivery_recovers_once_per_outage'
 ```
+
+## Analytics, review, startup, and Admin navigation checks
+
+Use Node.js 24 or later and install the locked dependencies with `npm ci`.
+From the repository root, run these checks.
+
+```sh
+npm run test:unit -- tests/unit/app/AnalyticsEnablement.test.tsx -t prop_ui_state_analytics_enablement_loads_context_usage
+npm run test:unit -- tests/unit/app/ReviewSnapshotPanel.test.tsx -t prop_ui_state_review_status_refreshes_the_snapshot_once
+npm run test:unit -- tests/unit/app/AppStartupRecovery.test.tsx -t prop_ui_state_startup_provider_failure_offers_reload
+npm run test:unit -- tests/unit/app/ErrorBoundary.test.tsx -t prop_ui_state_chunk_recovery_limits_reload_until_guard_reset
+npm run test:unit -- tests/unit/app/SidebarNav.test.tsx -t prop_ui_state_admin_link_follows_platform_capability
+```
+
+Each command should report one passing test.
+
+- #209 checks all three date ranges. Enabling context analytics loads and
+  displays context usage without changing the selected range.
+- #637 checks that a changed review status refreshes the snapshot and its check
+  result. Updating unrelated task fields leaves the request count unchanged.
+- #947 checks that a startup provider failure exposes a Reload button. Chunk
+  recovery allows one automatic reload until the session guard is explicitly
+  cleared.
+- #499 tracks Admin link visibility in both sidebar layouts. The historical
+  owner case remains visible when the account has platform Admin capability.
+  Current link visibility follows that capability across organization roles.
 
 ## Local validation (2026-10-10)
 

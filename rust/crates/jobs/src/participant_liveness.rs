@@ -11,7 +11,6 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use agentforge_core::RuntimeKind;
 use agentforge_core::orchestration_protocol::{
     DEFAULT_ASSIGNMENT_LEASE_SECS, TaskAssignment, container_generation_fingerprint,
 };
@@ -19,6 +18,7 @@ use agentforge_core::orchestration_view::TaskInstruction;
 use agentforge_core::ws_protocol::{
     OrchestrationParticipantBrief, OrchestrationParticipantUpdatePayload, ServerMessage,
 };
+use agentforge_core::{ParticipantStatus, RuntimeKind};
 use agentforge_db::entities::{OrchestrationTask, Participant};
 use anyhow::{Context, Result, anyhow};
 use async_nats::Client;
@@ -852,7 +852,7 @@ pub async fn handle_heartbeat(
         tracing::warn!(error = %err, participant_id = %participant.id, "Failed to broadcast participant heartbeat");
     }
 
-    if participant.status == "available"
+    if participant.status == ParticipantStatus::Available.as_str()
         && let Some((task, busy_participant)) = claim_next_task_for_participant(pool, subject_agent).await?
     {
         metrics::counter!("agentforge_orchestration_participant_tasks_claimed_total").increment(1);
@@ -1017,7 +1017,7 @@ pub async fn reconcile_orphaned_busy(client: &Client, pool: &PgPool) -> Result<u
 /// the caller can count real transitions separately from no-op steady-state
 /// beats (ADR 0008).
 async fn update_agent_status_from_participant(pool: &PgPool, participant: &Participant) -> Result<bool> {
-    let status = if participant.status == "busy" { "working" } else { "idle" };
+    let status = if participant.status == ParticipantStatus::Busy.as_str() { "working" } else { "idle" };
     let mut tx = pool.begin().await?;
     agentforge_db::lock_agent_lifecycle_in_tx(&mut tx, participant.agent_id.as_uuid()).await?;
     let result = sqlx::query(UPDATE_AGENT_STATUS_FROM_HEARTBEAT_SQL)
@@ -1134,7 +1134,7 @@ async fn claim_next_task_for_participant(
         return Ok(None);
     };
 
-    if participant.status != "available"
+    if participant.status != ParticipantStatus::Available.as_str()
         || !participant.capabilities.iter().any(|capability| !capability.trim().is_empty())
     {
         tx.commit().await?;
@@ -1211,7 +1211,7 @@ async fn claim_next_task_for_participant(
 
     let busy_participant = sqlx::query_as::<_, Participant>(SET_PARTICIPANT_STATUS_SQL)
         .bind(participant.id)
-        .bind("busy")
+        .bind(ParticipantStatus::Busy.as_str())
         .fetch_one(&mut *tx)
         .await?;
 
@@ -1272,9 +1272,9 @@ async fn publish_expired_lease_updates(client: &Client, outcomes: &[ExpiredLease
             tracing::warn!(error = %err, task_id = %outcome.task.id, "Failed to broadcast expired task update");
         }
         if let Some(participant) = &outcome.participant {
-            let action = match participant.status.as_str() {
-                "offline" => "participant.offline",
-                "busy" => "participant.busy",
+            let action = match participant.status.parse::<ParticipantStatus>() {
+                Ok(ParticipantStatus::Offline) => "participant.offline",
+                Ok(ParticipantStatus::Busy) => "participant.busy",
                 _ => "participant.available",
             };
             if let Err(err) = publish_participant_update(client, participant, action).await {
@@ -1313,9 +1313,9 @@ async fn publish_participant_update(client: &Client, participant: &Participant, 
 }
 
 fn participant_status_for_ws(status: &str) -> &str {
-    match status {
-        "busy" => "busy",
-        "offline" => "offline",
+    match status.parse::<ParticipantStatus>() {
+        Ok(ParticipantStatus::Busy) => "busy",
+        Ok(ParticipantStatus::Offline) => "offline",
         _ => "online",
     }
 }
@@ -2103,6 +2103,130 @@ mod tests {
         assert_eq!(released as usize, cases.iter().filter(|case| case.release_on_reconcile).count());
         assert_prerequisite_release(&pool, &cases, |case| case.release_on_reconcile).await;
         assert_eq!(DependencyReconcileWorker::tick(&pool).await.unwrap(), 0);
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn prop_state_machine_dependency_release_on_completion(pool: PgPool) {
+        assert_dependency_release_set(&pool, true).await;
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn prop_state_machine_dependency_release_on_reconcile(pool: PgPool) {
+        assert_dependency_release_set(&pool, false).await;
+    }
+
+    async fn assert_dependency_release_set(pool: &PgPool, immediate: bool) {
+        let fixture = seed_dispatch_fixture(pool).await;
+        let agent_id = seed_agent_participant(pool, &fixture).await;
+        let source = seed_dispatch_task(pool, &fixture, Some(fixture.group_a), "Source").await;
+        let peer = seed_dispatch_task(pool, &fixture, Some(fixture.group_a), "Peer").await;
+        let delivery_id = Uuid::new_v4();
+        sqlx::query(
+            "UPDATE orchestration_tasks SET status = 'working', assigned_agent_id = $1, \
+             last_assignment_id = $2, attempt = 1 WHERE id = $3",
+        )
+        .bind(agent_id)
+        .bind(delivery_id)
+        .bind(source)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE orchestration_tasks SET status = 'working' WHERE id = $1")
+            .bind(peer)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE orchestration_tasks SET status = 'completed' WHERE id = $1")
+            .bind(peer)
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let alternate = format!("UrN:UuId:{}", source.to_string().to_ascii_uppercase());
+        let waiting = Some("waiting_dependency");
+        let mut expected = std::collections::BTreeMap::new();
+        let mut held = std::collections::BTreeMap::new();
+        for (title, dependencies, status, reason, approval, releases) in [
+            ("canonical", json!([source]), "blocked", waiting, false, true),
+            ("alternate with completed peer", json!([peer, alternate]), "blocked", waiting, false, true),
+            ("independent ready", json!([peer]), "blocked", waiting, false, !immediate),
+            ("missing peer", json!([alternate, Uuid::new_v4()]), "blocked", waiting, false, false),
+            ("approval required", json!([alternate]), "blocked", waiting, true, false),
+            ("waiting for input", json!([alternate]), "blocked", Some("waiting_input"), false, false),
+            ("backlog", json!([alternate]), "backlog", None, false, false),
+        ] {
+            let (id, row): (Uuid, Value) = sqlx::query_as(
+                r#"INSERT INTO orchestration_tasks AS task
+                       (organization_id, title, status, blocked_reason, blocked_metadata, params, requires_approval, created_by)
+                   VALUES ($1, $2, $3, $4, '{"fixture":true}'::jsonb, $5, $6, $7)
+                   RETURNING id, to_jsonb(task)"#,
+            )
+            .bind(fixture.org_id)
+            .bind(title)
+            .bind(status)
+            .bind(reason)
+            .bind(json!({"dependency_ids": dependencies}))
+            .bind(approval)
+            .bind(fixture.user_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if releases {
+                expected.insert(title.to_string(), id);
+            } else {
+                held.insert(id, row);
+            }
+        }
+
+        if immediate {
+            SqlxTaskWriter::new(pool.clone())
+                .apply(
+                    fixture.org_id,
+                    TaskResult {
+                        task_id: source,
+                        agent_id,
+                        delivery_id: Some(delivery_id),
+                        attempt: Some(1),
+                        outcome: TaskOutcome::Completed { stdout: String::new() },
+                    },
+                )
+                .await
+                .unwrap();
+        } else {
+            sqlx::query("UPDATE orchestration_tasks SET status = 'completed' WHERE id = $1")
+                .bind(source)
+                .execute(pool)
+                .await
+                .unwrap();
+            DependencyReconcileWorker::tick(pool).await.unwrap();
+        }
+
+        let released: std::collections::BTreeMap<String, Uuid> =
+            sqlx::query_as("SELECT title, id FROM orchestration_tasks WHERE status = 'queued'")
+                .fetch_all(pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect();
+        assert_eq!(released, expected);
+        let held_ids: Vec<_> = held.keys().copied().collect();
+        let after: std::collections::BTreeMap<Uuid, Value> =
+            sqlx::query_as("SELECT id, to_jsonb(task) FROM orchestration_tasks task WHERE id = ANY($1)")
+                .bind(held_ids)
+                .fetch_all(pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect();
+        assert_eq!(after, held);
+        let dirty_releases: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM orchestration_tasks WHERE status = 'queued' \
+             AND (blocked_reason IS NOT NULL OR blocked_metadata IS NOT NULL)",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(dirty_releases, 0);
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
