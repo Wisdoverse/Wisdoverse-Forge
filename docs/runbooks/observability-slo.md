@@ -453,6 +453,17 @@ The API reads the pool gauges during each authorized scrape. It samples open
 and idle connections separately, so activity can change the pool between reads.
 These gauges describe the API process pool. PostgreSQL may have other clients.
 
+### NATS callout counters and workflow events
+
+After the API starts, scrape its authenticated `/metrics` endpoint. The NATS
+callout denial, revocation, worker status, and signing error counters expose a
+zero sample for every supported label before activity. A missing series after
+startup calls for checking scrape access and confirming the API is healthy.
+
+Workflow event subscribers receive node state changes and a separate workflow
+status event. When checking a completed or failed workflow, use the workflow ID
+to match its final status to the node events on the subscriber.
+
 ## Logs
 
 The API and orchestrator emit structured JSON logs via `tracing`. The default
