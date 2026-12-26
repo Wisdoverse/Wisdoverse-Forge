@@ -23,7 +23,6 @@ test('prop_contract_drift_prometheus_alerts_preserve_signal_identity', () => {
 })
 
 test('prop_contract_drift_latency_dashboard_buckets_resolve', () => {
-  // A historical checkout can be observed without using its checker as the oracle.
   const source = process.env.FORGE_OBSERVABILITY_SOURCE ?? root
   const read = (file) => readFileSync(path.join(source, file), 'utf8')
   const server = 'rust/bins/server/src/main.rs'
@@ -42,7 +41,6 @@ test('prop_contract_drift_latency_dashboard_buckets_resolve', () => {
   assert.deepEqual(names, new Set(expected), 'both latency panels query their bucket series')
 
   const catalog = collectRecorded(source)
-  // Buckets configured by another exporter do not qualify the API server's series.
   const configuration = scanRustSource(stripTestItems(rustViews(read(server))), server)
   assert.deepEqual(configuration.problems, [])
   catalog.bucketed = configuration.bucketed
