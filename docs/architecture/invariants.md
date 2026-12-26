@@ -42,8 +42,9 @@ The unit property compares the four lists independently against literal template
 ## Status vocabularies and transitions
 
 Migration 114 enforces the task move table for ordinary updates from any writer
-of the API database. The task service also checks retry eligibility against the
-block reason, assignment and approval, dependencies, and the task version it read.
+of the API database. For retry, the service checks the block reason and approval
+state, resolves dependencies for the unassigned retry, and uses the observed
+status and row version when it clears the assignment.
 
 The source literal lint checks individual tokens in the listed files, including
 generated Rust files in either scanned source tree. Its scope excludes longer
