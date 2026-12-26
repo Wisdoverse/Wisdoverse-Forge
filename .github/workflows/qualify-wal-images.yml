@@ -1,0 +1,47 @@
+name: Sidecar WAL Agent image qualification
+on:
+  push:
+    branches: [verify/1411-wal-images-7c8f0d1b]
+permissions:
+  contents: read
+jobs:
+  images:
+    name: Rebuild Sidecar and all four Agent images
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7c8f0d1b049b21ed228c5140e43fdf37629f69d9
+          persist-credentials: false
+      - name: Build from the reviewed product head
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '7c8f0d1b049b21ed228c5140e43fdf37629f69d9'
+          git diff --exit-code
+          for image in agentforge-agent-base:latest agentforge-agent:claude agentforge-agent:codex agentforge-agent:gemini agentforge-agent:opencode; do
+            if docker image inspect "$image" >/dev/null 2>&1; then
+              echo "Expected a clean runner, found $image" >&2
+              exit 1
+            fi
+          done
+          make build-agent-base
+          make build-agent-all LOCAL_AGENT_TOOLS='claude codex gemini opencode'
+      - name: Verify the Sidecar embedded in every image
+        run: |
+          set -euo pipefail
+          binary=/usr/local/bin/agentforge-sidecar
+          hash() {
+            docker run --rm --network none --entrypoint sha256sum "$1" "$binary" | cut -d ' ' -f1
+          }
+          base=agentforge-agent-base:latest
+          expected=$(hash "$base")
+          echo "Product head $(git rev-parse HEAD)"
+          echo "Sidecar SHA256 $expected"
+          for tool in claude codex gemini opencode; do
+            image="agentforge-agent:$tool"
+            test "$(hash "$image")" = "$expected"
+            docker image inspect --format '{{.Id}}' "$image"
+            docker run --rm --network none --entrypoint "$binary" "$image" --version
+            echo "Verified $tool"
+          done
