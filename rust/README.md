@@ -122,6 +122,25 @@ any schema changes in a new migration. The source checks compare files with
 the embedded manifest. SQLx separately validates the checksums recorded in
 `_sqlx_migrations` on the target database.
 
+### Review migration contract tests
+
+Set `DATABASE_URL` to a disposable PostgreSQL 18 instance with a role that can
+create SQLx test databases. Then run these commands from the repository root.
+
+```sh
+cd rust
+cargo test --locked -p agentforge-orchestrator --test audit_actor_type_contract \
+  prop_migration_schema_http_review_decisions_persist_human_audits -- --exact
+cargo test --locked -p agentforge-db --test schema_hardening_contract \
+  prop_migration_schema_review_status_vocabulary -- --exact
+```
+
+Expect one passing test per command. The first sends a review approval and a
+workflow decision through the HTTP router and reads the two audit rows from
+PostgreSQL. It uses the in-memory workflow runtime. The second verifies that
+the review-status CHECK accepts the seven canonical values and NULL, and
+rejects a typo with PostgreSQL error 23514 without changing the saved value.
+
 ### Redis presence integration tests
 
 Start a disposable Redis instance and set `REDIS_TEST_URL` to its URL. From `rust/`, run:

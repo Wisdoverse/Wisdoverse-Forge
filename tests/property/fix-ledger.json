@@ -369,7 +369,7 @@
     },
     "5ea3631ed0a54ebeb1b6c1fd2db6096ff1548ba1": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_review_status_vocabulary"
     },
     "3a41db84824055065778c11039248c5726de637f": {
       "class": "tenant-authz",
@@ -594,7 +594,7 @@
     },
     "db1af2cebe807c68ba76f843e79c59ec8f43d30f": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_http_review_decisions_persist_human_audits"
     },
     "4dfa5ccc8b4004a6c7e77dc754e768a5f32b5875": {
       "class": null,
