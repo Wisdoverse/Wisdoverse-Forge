@@ -119,6 +119,22 @@ For `NOT_RUN`, restore a valid auth state for the exact target origin or fix the
 missing prerequisite. For `FAIL`, use the output's fixed `issue` code to find
 the failed stage. Fix that issue. Run the full 20-context cohort again.
 
+## Modal regression checks
+
+Use Node.js 24 or later and install the locked dependencies with `npm ci`.
+From the repository root, run these checks for task titles and AI service loading.
+
+```sh
+npm run test:unit -- tests/unit/app/TaskFormModal.test.tsx -t prop_ui_state_task_title_is_required_and_trimmed_on_submit
+npm run test:unit -- tests/unit/app/CreateAgentModal.test.tsx -t prop_ui_state_agent_modal_loads_providers_once_per_open
+```
+
+Each command should report one passing test. For #597 the task check verifies
+that submission trims ASCII and Unicode padding. Blank titles show an alert
+and never submit. The provider check covers opening with a populated, loading,
+or empty store, including empty completion and reopening. When loading
+succeeds, the configured service is available for a simple chat agent.
+
 ## Navigation request order
 
 For `selectOrg`, only the latest call starts project requests or publishes

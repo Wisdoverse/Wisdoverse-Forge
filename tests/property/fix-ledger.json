@@ -764,7 +764,7 @@
     },
     "f4708406017511eee9ccd9bbf3d034ebfcf26347": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_agent_modal_loads_providers_once_per_open"
     },
     "7be3b88b647d90abe12865534cd88a3b94437416": {
       "class": null,
@@ -819,7 +819,7 @@
     },
     "6281f906d253b449b58b393f5a24d111779502d2": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_task_title_is_required_and_trimmed_on_submit"
     },
     "a0fc115374effd54cd9b2e9111e540a7ccceed64": {
       "class": "contract-drift",
