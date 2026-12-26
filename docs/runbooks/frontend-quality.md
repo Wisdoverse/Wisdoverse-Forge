@@ -276,6 +276,20 @@ Each command should report one passing test.
   owner case remains visible when the account has platform Admin capability.
   Current link visibility follows that capability across organization roles.
 
+## Browser copy guard expectations
+
+The copy guard suite went from 17,647 to 16,257 lines by collecting 412
+expected diagnostics in 102 same-rule, same-file groups. Use `findingsAt` for
+these groups with explicit line numbers in expected order. Keep the fixture
+and the `exact` or `contains` comparison in each case.
+
+With Node.js 24.15.0 or later, install dependencies with `npm ci`. Then run
+this command from the repository root. The suite should report 633 passing cases.
+
+```sh
+npm run test:unit -- tests/unit/shared/check-beginner-ux-copy.test.ts
+```
+
 ## Local validation (2026-10-10)
 
 This result used source commit `238c172f217f4576c5a572c08603117aee53a5e0`.

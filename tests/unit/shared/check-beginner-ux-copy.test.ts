@@ -34,6 +34,10 @@ function acceptsCopy(name: string, files: Record<string, string>) {
 
 type ExpectedFinding = Partial<Record<'type' | 'location' | 'message' | 'sample', unknown>>
 
+function findingsAt(type: string, file: string, lines: readonly number[]) {
+  return lines.map((line) => ({ type, location: `${file}:${line}` }))
+}
+
 type FlaggedCopyCase = { files: Record<string, string> } & (
   { exact: ExpectedFinding[] } | { contains: ExpectedFinding[] }
 )
@@ -193,16 +197,7 @@ export function TaskError({ message }: { message: string }) {
 }
 `,
     },
-    contains: [
-      {
-        type: 'alert-live-announcement',
-        location: 'src/app/features/tasks/TaskError.tsx:5',
-      },
-      {
-        type: 'alert-live-announcement',
-        location: 'src/app/features/tasks/TaskError.tsx:6',
-      },
-    ],
+    contains: findingsAt('alert-live-announcement', 'src/app/features/tasks/TaskError.tsx', [5, 6]),
   })
 
   acceptsCopy('accepts alert regions that announce updates to screen readers', {
@@ -578,24 +573,11 @@ function unknownMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'provider-test-error-copy',
-        location: 'src/app/features/settings/providerTestErrorMessage.ts:3',
-      },
-      {
-        type: 'provider-test-error-copy',
-        location: 'src/app/features/settings/providerTestErrorMessage.ts:6',
-      },
-      {
-        type: 'provider-test-error-copy',
-        location: 'src/app/features/settings/providerTestErrorMessage.ts:9',
-      },
-      {
-        type: 'provider-test-error-copy',
-        location: 'src/app/features/settings/providerTestErrorMessage.ts:12',
-      },
-    ],
+    contains: findingsAt(
+      'provider-test-error-copy',
+      'src/app/features/settings/providerTestErrorMessage.ts',
+      [3, 6, 9, 12]
+    ),
   })
 
   acceptsCopy('accepts AI service connection check errors that start with the next step', {
@@ -646,40 +628,11 @@ function genericRateLimitMessage() {
 }
 `,
       },
-      contains: [
-        {
-          type: 'provider-settings-error-copy',
-          location: 'src/app/features/settings/providerSettingsErrorMessage.ts:3',
-        },
-        {
-          type: 'provider-settings-error-copy',
-          location: 'src/app/features/settings/providerSettingsErrorMessage.ts:6',
-        },
-        {
-          type: 'provider-settings-error-copy',
-          location: 'src/app/features/settings/providerSettingsErrorMessage.ts:9',
-        },
-        {
-          type: 'provider-settings-error-copy',
-          location: 'src/app/features/settings/providerSettingsErrorMessage.ts:12',
-        },
-        {
-          type: 'provider-settings-error-copy',
-          location: 'src/app/features/settings/providerSettingsErrorMessage.ts:15',
-        },
-        {
-          type: 'provider-settings-error-copy',
-          location: 'src/app/features/settings/providerSettingsErrorMessage.ts:18',
-        },
-        {
-          type: 'provider-settings-error-copy',
-          location: 'src/app/features/settings/providerSettingsErrorMessage.ts:21',
-        },
-        {
-          type: 'provider-settings-error-copy',
-          location: 'src/app/features/settings/providerSettingsErrorMessage.ts:24',
-        },
-      ],
+      contains: findingsAt(
+        'provider-settings-error-copy',
+        'src/app/features/settings/providerSettingsErrorMessage.ts',
+        [3, 6, 9, 12, 15, 18, 21, 24]
+      ),
     }
   )
 
@@ -705,16 +658,11 @@ function baseUrlPlaceholder() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'provider-address-copy',
-        location: 'src/app/features/settings/ProvidersSection.tsx:3',
-      },
-      {
-        type: 'provider-address-copy',
-        location: 'src/app/features/settings/ProvidersSection.tsx:6',
-      },
-    ],
+    contains: findingsAt(
+      'provider-address-copy',
+      'src/app/features/settings/ProvidersSection.tsx',
+      [3, 6]
+    ),
   })
 
   acceptsCopy('accepts AI service address copy that starts from the safe default', {
@@ -934,24 +882,11 @@ function CreateAgentModal() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'create-agent-ai-service-setup-copy',
-        location: 'src/app/features/agents/CreateAgentModal.tsx:5',
-      },
-      {
-        type: 'create-agent-ai-service-setup-copy',
-        location: 'src/app/features/agents/CreateAgentModal.tsx:6',
-      },
-      {
-        type: 'create-agent-ai-service-setup-copy',
-        location: 'src/app/features/agents/CreateAgentModal.tsx:7',
-      },
-      {
-        type: 'create-agent-ai-service-setup-copy',
-        location: 'src/app/features/agents/CreateAgentModal.tsx:8',
-      },
-    ],
+    contains: findingsAt(
+      'create-agent-ai-service-setup-copy',
+      'src/app/features/agents/CreateAgentModal.tsx',
+      [5, 6, 7, 8]
+    ),
   })
 
   flagsCopy('flags user management empty states that do not point to inviting people', {
@@ -1003,16 +938,11 @@ const ROLE_DETAILS = {
 }
 `,
     },
-    contains: [
-      {
-        type: 'admin-user-role-copy',
-        location: 'src/app/features/admin/UserManagement.tsx:3',
-      },
-      {
-        type: 'admin-user-role-copy',
-        location: 'src/app/features/admin/UserManagement.tsx:4',
-      },
-    ],
+    contains: findingsAt(
+      'admin-user-role-copy',
+      'src/app/features/admin/UserManagement.tsx',
+      [3, 4]
+    ),
   })
 
   acceptsCopy('accepts admin role copy that names people and safety controls', {
@@ -1040,20 +970,11 @@ function OrganizationsGuide() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'admin-orgs-empty-copy',
-        location: 'src/app/features/admin/OrganizationsPanel.tsx:3',
-      },
-      {
-        type: 'admin-orgs-empty-copy',
-        location: 'src/app/features/admin/OrganizationsPanel.tsx:7',
-      },
-      {
-        type: 'admin-orgs-empty-copy',
-        location: 'src/app/features/admin/OrganizationsPanel.tsx:11',
-      },
-    ],
+    contains: findingsAt(
+      'admin-orgs-empty-copy',
+      'src/app/features/admin/OrganizationsPanel.tsx',
+      [3, 7, 11]
+    ),
   })
 
   acceptsCopy('accepts team space empty states that tell users to create or sync first', {
@@ -1073,16 +994,11 @@ function formatLastActivity(epochMs) {
 }
 `,
     },
-    exact: [
-      {
-        type: 'admin-agent-activity-copy',
-        location: 'src/app/features/admin/AgentsPanel.tsx:3',
-      },
-      {
-        type: 'admin-agent-activity-copy',
-        location: 'src/app/features/admin/AgentsPanel.tsx:4',
-      },
-    ],
+    exact: findingsAt(
+      'admin-agent-activity-copy',
+      'src/app/features/admin/AgentsPanel.tsx',
+      [3, 4]
+    ),
   })
 
   acceptsCopy('accepts admin agent activity copy that says work must start first', {
@@ -1129,16 +1045,11 @@ function CreatedAgentHint() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'admin-agent-empty-copy',
-        location: 'src/app/features/admin/AgentsPanel.tsx:3',
-      },
-      {
-        type: 'admin-agent-empty-copy',
-        location: 'src/app/features/admin/AgentsPanel.tsx:6',
-      },
-    ],
+    contains: findingsAt(
+      'admin-agent-empty-copy',
+      'src/app/features/admin/AgentsPanel.tsx',
+      [3, 6]
+    ),
   })
 
   acceptsCopy('accepts admin agent empty titles that name the next setup action', {
@@ -1160,16 +1071,11 @@ function AgentsEmptyState() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'admin-agent-review-action-copy',
-        location: 'src/app/features/admin/AgentsPanel.tsx:3',
-      },
-      {
-        type: 'admin-agent-review-action-copy',
-        location: 'src/app/features/admin/AgentsPanel.tsx:6',
-      },
-    ],
+    contains: findingsAt(
+      'admin-agent-review-action-copy',
+      'src/app/features/admin/AgentsPanel.tsx',
+      [3, 6]
+    ),
   })
 
   acceptsCopy('accepts admin agent empty guidance that uses check for ordinary status checks', {
@@ -1195,16 +1101,11 @@ export function cliImageStatusErrorMessage(error) {
 }
 `,
     },
-    contains: [
-      {
-        type: 'admin-load-error-copy',
-        location: 'src/app/features/admin/adminErrorCopy.ts:3',
-      },
-      {
-        type: 'admin-load-error-copy',
-        location: 'src/app/features/admin/adminErrorCopy.ts:7',
-      },
-    ],
+    contains: findingsAt(
+      'admin-load-error-copy',
+      'src/app/features/admin/adminErrorCopy.ts',
+      [3, 7]
+    ),
   })
 
   acceptsCopy('accepts admin load error titles that tell users the next action', {
@@ -1245,32 +1146,11 @@ function adminUserActionErrorMessage(action) {
 }
 `,
     },
-    contains: [
-      {
-        type: 'admin-store-error-copy',
-        location: 'src/app/entities/admin/model/admin.store.ts:3',
-      },
-      {
-        type: 'admin-store-error-copy',
-        location: 'src/app/entities/admin/model/admin.store.ts:7',
-      },
-      {
-        type: 'admin-store-error-copy',
-        location: 'src/app/entities/admin/model/admin.store.ts:11',
-      },
-      {
-        type: 'admin-store-error-copy',
-        location: 'src/app/entities/admin/model/admin.store.ts:15',
-      },
-      {
-        type: 'admin-store-error-copy',
-        location: 'src/app/entities/admin/model/admin.store.ts:20',
-      },
-      {
-        type: 'admin-store-error-copy',
-        location: 'src/app/entities/admin/model/admin.store.ts:21',
-      },
-    ],
+    contains: findingsAt(
+      'admin-store-error-copy',
+      'src/app/entities/admin/model/admin.store.ts',
+      [3, 7, 11, 15, 20, 21]
+    ),
   })
 
   acceptsCopy('accepts admin store error copy that starts with the recovery step', {
@@ -1391,36 +1271,11 @@ function genericRateLimitMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'code-access-error-copy',
-        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:3',
-      },
-      {
-        type: 'code-access-error-copy',
-        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:6',
-      },
-      {
-        type: 'code-access-error-copy',
-        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:9',
-      },
-      {
-        type: 'code-access-error-copy',
-        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:12',
-      },
-      {
-        type: 'code-access-error-copy',
-        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:15',
-      },
-      {
-        type: 'code-access-error-copy',
-        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:18',
-      },
-      {
-        type: 'code-access-error-copy',
-        location: 'src/app/features/settings/gitCredentialsErrorMessage.ts:21',
-      },
-    ],
+    contains: findingsAt(
+      'code-access-error-copy',
+      'src/app/features/settings/gitCredentialsErrorMessage.ts',
+      [3, 6, 9, 12, 15, 18, 21]
+    ),
   })
 
   acceptsCopy('accepts code access errors that start with the next step', {
@@ -1460,36 +1315,11 @@ function genericRateLimitMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'ssh-code-access-error-copy',
-        location: 'src/app/features/settings/sshKeysErrorMessage.ts:3',
-      },
-      {
-        type: 'ssh-code-access-error-copy',
-        location: 'src/app/features/settings/sshKeysErrorMessage.ts:6',
-      },
-      {
-        type: 'ssh-code-access-error-copy',
-        location: 'src/app/features/settings/sshKeysErrorMessage.ts:9',
-      },
-      {
-        type: 'ssh-code-access-error-copy',
-        location: 'src/app/features/settings/sshKeysErrorMessage.ts:12',
-      },
-      {
-        type: 'ssh-code-access-error-copy',
-        location: 'src/app/features/settings/sshKeysErrorMessage.ts:15',
-      },
-      {
-        type: 'ssh-code-access-error-copy',
-        location: 'src/app/features/settings/sshKeysErrorMessage.ts:18',
-      },
-      {
-        type: 'ssh-code-access-error-copy',
-        location: 'src/app/features/settings/sshKeysErrorMessage.ts:21',
-      },
-    ],
+    contains: findingsAt(
+      'ssh-code-access-error-copy',
+      'src/app/features/settings/sshKeysErrorMessage.ts',
+      [3, 6, 9, 12, 15, 18, 21]
+    ),
   })
 
   acceptsCopy('accepts SSH code access errors that start with the next step', {
@@ -1534,40 +1364,11 @@ function genericRateLimitMessage() {
 }
 `,
       },
-      contains: [
-        {
-          type: 'platform-key-error-copy',
-          location: 'src/app/features/settings/platformKeyErrorMessage.ts:3',
-        },
-        {
-          type: 'platform-key-error-copy',
-          location: 'src/app/features/settings/platformKeyErrorMessage.ts:6',
-        },
-        {
-          type: 'platform-key-error-copy',
-          location: 'src/app/features/settings/platformKeyErrorMessage.ts:9',
-        },
-        {
-          type: 'platform-key-error-copy',
-          location: 'src/app/features/settings/platformKeyErrorMessage.ts:12',
-        },
-        {
-          type: 'platform-key-error-copy',
-          location: 'src/app/features/settings/platformKeyErrorMessage.ts:15',
-        },
-        {
-          type: 'platform-key-error-copy',
-          location: 'src/app/features/settings/platformKeyErrorMessage.ts:18',
-        },
-        {
-          type: 'platform-key-error-copy',
-          location: 'src/app/features/settings/platformKeyErrorMessage.ts:21',
-        },
-        {
-          type: 'platform-key-error-copy',
-          location: 'src/app/features/settings/platformKeyErrorMessage.ts:24',
-        },
-      ],
+      contains: findingsAt(
+        'platform-key-error-copy',
+        'src/app/features/settings/platformKeyErrorMessage.ts',
+        [3, 6, 9, 12, 15, 18, 21, 24]
+      ),
     }
   )
 
@@ -1614,44 +1415,11 @@ function teamSpaceRefreshMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'account-settings-error-copy',
-        location: 'src/app/features/settings/accountErrorMessages.ts:3',
-      },
-      {
-        type: 'account-settings-error-copy',
-        location: 'src/app/features/settings/accountErrorMessages.ts:6',
-      },
-      {
-        type: 'account-settings-error-copy',
-        location: 'src/app/features/settings/accountErrorMessages.ts:9',
-      },
-      {
-        type: 'account-settings-error-copy',
-        location: 'src/app/features/settings/accountErrorMessages.ts:12',
-      },
-      {
-        type: 'account-settings-error-copy',
-        location: 'src/app/features/settings/accountErrorMessages.ts:15',
-      },
-      {
-        type: 'account-settings-error-copy',
-        location: 'src/app/features/settings/accountErrorMessages.ts:18',
-      },
-      {
-        type: 'account-settings-error-copy',
-        location: 'src/app/features/settings/accountErrorMessages.ts:21',
-      },
-      {
-        type: 'account-settings-error-copy',
-        location: 'src/app/features/settings/accountErrorMessages.ts:24',
-      },
-      {
-        type: 'account-settings-error-copy',
-        location: 'src/app/features/settings/accountErrorMessages.ts:27',
-      },
-    ],
+    contains: findingsAt(
+      'account-settings-error-copy',
+      'src/app/features/settings/accountErrorMessages.ts',
+      [3, 6, 9, 12, 15, 18, 21, 24, 27]
+    ),
   })
 
   acceptsCopy('accepts account settings errors that start with the next step', {
@@ -1682,28 +1450,7 @@ export const en = {
 }
 `,
     },
-    contains: [
-      {
-        type: 'common-error-copy',
-        location: 'src/app/shared/i18n/locales/en.ts:4',
-      },
-      {
-        type: 'common-error-copy',
-        location: 'src/app/shared/i18n/locales/en.ts:5',
-      },
-      {
-        type: 'common-error-copy',
-        location: 'src/app/shared/i18n/locales/en.ts:6',
-      },
-      {
-        type: 'common-error-copy',
-        location: 'src/app/shared/i18n/locales/en.ts:7',
-      },
-      {
-        type: 'common-error-copy',
-        location: 'src/app/shared/i18n/locales/en.ts:8',
-      },
-    ],
+    contains: findingsAt('common-error-copy', 'src/app/shared/i18n/locales/en.ts', [4, 5, 6, 7, 8]),
   })
 
   flagsCopy('flags common Chinese error translations that start with the failure', {
@@ -1720,28 +1467,7 @@ export const zh = {
 }
 `,
     },
-    contains: [
-      {
-        type: 'common-error-copy',
-        location: 'src/app/shared/i18n/locales/zh.ts:4',
-      },
-      {
-        type: 'common-error-copy',
-        location: 'src/app/shared/i18n/locales/zh.ts:5',
-      },
-      {
-        type: 'common-error-copy',
-        location: 'src/app/shared/i18n/locales/zh.ts:6',
-      },
-      {
-        type: 'common-error-copy',
-        location: 'src/app/shared/i18n/locales/zh.ts:7',
-      },
-      {
-        type: 'common-error-copy',
-        location: 'src/app/shared/i18n/locales/zh.ts:8',
-      },
-    ],
+    contains: findingsAt('common-error-copy', 'src/app/shared/i18n/locales/zh.ts', [4, 5, 6, 7, 8]),
   })
 
   acceptsCopy('accepts common error translations that start with recovery actions', {
@@ -2003,56 +1729,11 @@ function teamGenericNameMessage() {
 }
 `,
       },
-      contains: [
-        {
-          type: 'workspace-settings-error-copy',
-          location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:3',
-        },
-        {
-          type: 'workspace-settings-error-copy',
-          location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:6',
-        },
-        {
-          type: 'workspace-settings-error-copy',
-          location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:9',
-        },
-        {
-          type: 'workspace-settings-error-copy',
-          location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:12',
-        },
-        {
-          type: 'workspace-settings-error-copy',
-          location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:15',
-        },
-        {
-          type: 'workspace-settings-error-copy',
-          location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:18',
-        },
-        {
-          type: 'workspace-settings-error-copy',
-          location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:21',
-        },
-        {
-          type: 'workspace-settings-error-copy',
-          location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:24',
-        },
-        {
-          type: 'workspace-settings-error-copy',
-          location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:27',
-        },
-        {
-          type: 'workspace-settings-error-copy',
-          location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:30',
-        },
-        {
-          type: 'workspace-settings-error-copy',
-          location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:33',
-        },
-        {
-          type: 'workspace-settings-error-copy',
-          location: 'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts:36',
-        },
-      ],
+      contains: findingsAt(
+        'workspace-settings-error-copy',
+        'src/app/pages/settings/model/workspaceSettingsErrorMessage.ts',
+        [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36]
+      ),
     }
   )
 
@@ -2337,20 +2018,11 @@ function listMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'agent-plugin-error-copy',
-        location: 'src/app/features/agents/model/pluginErrorMessage.ts:3',
-      },
-      {
-        type: 'agent-plugin-error-copy',
-        location: 'src/app/features/agents/model/pluginErrorMessage.ts:6',
-      },
-      {
-        type: 'agent-plugin-error-copy',
-        location: 'src/app/features/agents/model/pluginErrorMessage.ts:9',
-      },
-    ],
+    contains: findingsAt(
+      'agent-plugin-error-copy',
+      'src/app/features/agents/model/pluginErrorMessage.ts',
+      [3, 6, 9]
+    ),
   })
 
   acceptsCopy('accepts agent tool errors that start with the next step', {
@@ -2399,36 +2071,11 @@ function oldMembersListMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'resource-member-error-copy',
-        location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:3',
-      },
-      {
-        type: 'resource-member-error-copy',
-        location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:7',
-      },
-      {
-        type: 'resource-member-error-copy',
-        location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:11',
-      },
-      {
-        type: 'resource-member-error-copy',
-        location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:15',
-      },
-      {
-        type: 'resource-member-error-copy',
-        location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:19',
-      },
-      {
-        type: 'resource-member-error-copy',
-        location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:23',
-      },
-      {
-        type: 'resource-member-error-copy',
-        location: 'src/app/features/manage-members/model/resourceMemberErrorMessages.ts:27',
-      },
-    ],
+    contains: findingsAt(
+      'resource-member-error-copy',
+      'src/app/features/manage-members/model/resourceMemberErrorMessages.ts',
+      [3, 7, 11, 15, 19, 23, 27]
+    ),
   })
 
   acceptsCopy('accepts member access errors that start with the next step', {
@@ -2877,16 +2524,11 @@ function metricCopy() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'billing-usage-action-copy',
-        location: 'src/app/features/billing/UsageMeter.tsx:4',
-      },
-      {
-        type: 'billing-usage-action-copy',
-        location: 'src/app/features/billing/UsageMeter.tsx:5',
-      },
-    ],
+    contains: findingsAt(
+      'billing-usage-action-copy',
+      'src/app/features/billing/UsageMeter.tsx',
+      [4, 5]
+    ),
   })
 
   flagsCopy(
@@ -2908,32 +2550,11 @@ function BillingNotConfigured() {
 }
 `,
       },
-      contains: [
-        {
-          type: 'billing-setup-copy',
-          location: 'src/app/features/billing/BillingPage.tsx:5',
-        },
-        {
-          type: 'billing-setup-copy',
-          location: 'src/app/features/billing/BillingPage.tsx:6',
-        },
-        {
-          type: 'billing-setup-copy',
-          location: 'src/app/features/billing/BillingPage.tsx:7',
-        },
-        {
-          type: 'billing-setup-copy',
-          location: 'src/app/features/billing/BillingPage.tsx:8',
-        },
-        {
-          type: 'billing-setup-copy',
-          location: 'src/app/features/billing/BillingPage.tsx:9',
-        },
-        {
-          type: 'billing-setup-copy',
-          location: 'src/app/features/billing/BillingPage.tsx:10',
-        },
-      ],
+      contains: findingsAt(
+        'billing-setup-copy',
+        'src/app/features/billing/BillingPage.tsx',
+        [5, 6, 7, 8, 9, 10]
+      ),
     }
   )
 
@@ -2965,16 +2586,7 @@ function PlanCard() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'billing-plan-copy',
-        location: 'src/app/features/billing/PlanCard.tsx:5',
-      },
-      {
-        type: 'billing-plan-copy',
-        location: 'src/app/features/billing/PlanCard.tsx:6',
-      },
-    ],
+    contains: findingsAt('billing-plan-copy', 'src/app/features/billing/PlanCard.tsx', [5, 6]),
   })
 
   acceptsCopy('accepts billing plan copy that starts with the safe next step', {
@@ -2999,16 +2611,11 @@ export function InvoiceList() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'billing-receipt-link-copy',
-        location: 'src/app/features/billing/InvoiceList.tsx:3',
-      },
-      {
-        type: 'billing-receipt-link-copy',
-        location: 'src/app/features/billing/InvoiceList.tsx:4',
-      },
-    ],
+    contains: findingsAt(
+      'billing-receipt-link-copy',
+      'src/app/features/billing/InvoiceList.tsx',
+      [3, 4]
+    ),
   })
 
   acceptsCopy('accepts invoice receipt copy that tells people when the link appears', {
@@ -3077,16 +2684,11 @@ export function AnalyticsDashboard() {
 }
 `,
     },
-    exact: [
-      {
-        type: 'analytics-chart-empty-copy',
-        location: 'src/app/features/analytics/AnalyticsDashboard.tsx:5',
-      },
-      {
-        type: 'analytics-chart-empty-copy',
-        location: 'src/app/features/analytics/AnalyticsDashboard.tsx:6',
-      },
-    ],
+    exact: findingsAt(
+      'analytics-chart-empty-copy',
+      'src/app/features/analytics/AnalyticsDashboard.tsx',
+      [5, 6]
+    ),
   })
 
   acceptsCopy('accepts analytics chart empty states that explain how to create data', {
@@ -3114,16 +2716,11 @@ export function analyticsNetworkErrorMessage() {
 }
 `,
     },
-    exact: [
-      {
-        type: 'analytics-error-copy',
-        location: 'src/app/features/analytics/model/analytics.store.ts:3',
-      },
-      {
-        type: 'analytics-error-copy',
-        location: 'src/app/features/analytics/model/analytics.store.ts:7',
-      },
-    ],
+    exact: findingsAt(
+      'analytics-error-copy',
+      'src/app/features/analytics/model/analytics.store.ts',
+      [3, 7]
+    ),
   })
 
   acceptsCopy('accepts analytics errors that start with the next step', {
@@ -3288,24 +2885,11 @@ function taskKindLabel() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'analytics-refresh-copy',
-        location: 'src/app/features/analytics/ContextUsageDashboard.tsx:3',
-      },
-      {
-        type: 'analytics-refresh-copy',
-        location: 'src/app/features/analytics/ContextUsageDashboard.tsx:6',
-      },
-      {
-        type: 'analytics-refresh-copy',
-        location: 'src/app/features/analytics/ContextUsageDashboard.tsx:9',
-      },
-      {
-        type: 'analytics-refresh-copy',
-        location: 'src/app/features/analytics/ContextUsageDashboard.tsx:12',
-      },
-    ],
+    contains: findingsAt(
+      'analytics-refresh-copy',
+      'src/app/features/analytics/ContextUsageDashboard.tsx',
+      [3, 6, 9, 12]
+    ),
   })
 
   flagsCopy('flags optional saved item empty copy that does not explain how more items appear', {
@@ -3348,28 +2932,11 @@ export function InjectionPreviewModal() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'saved-item-selection-empty-copy',
-        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:5',
-      },
-      {
-        type: 'saved-item-selection-empty-copy',
-        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:6',
-      },
-      {
-        type: 'saved-item-selection-empty-copy',
-        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:7',
-      },
-      {
-        type: 'saved-item-selection-empty-copy',
-        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:8',
-      },
-      {
-        type: 'saved-item-selection-empty-copy',
-        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:9',
-      },
-    ],
+    contains: findingsAt(
+      'saved-item-selection-empty-copy',
+      'src/app/entities/context/ui/InjectionPreviewModal.tsx',
+      [5, 6, 7, 8, 9]
+    ),
   })
 
   acceptsCopy('accepts saved item selection empty copy that names selected and pinned items', {
@@ -3428,16 +2995,7 @@ function EmptyList() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'task-list-empty-copy',
-        location: 'src/app/features/list/ListView.tsx:4',
-      },
-      {
-        type: 'task-list-empty-copy',
-        location: 'src/app/features/list/ListView.tsx:5',
-      },
-    ],
+    contains: findingsAt('task-list-empty-copy', 'src/app/features/list/ListView.tsx', [4, 5]),
   })
 
   acceptsCopy('accepts task list empty copy that points to opening the board', {
@@ -3685,20 +3243,11 @@ function emptyInstructionBadge() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'agent-config-detail-copy',
-        location: 'src/app/features/agents/AgentConfigTab.tsx:3',
-      },
-      {
-        type: 'agent-config-detail-copy',
-        location: 'src/app/features/agents/AgentConfigTab.tsx:7',
-      },
-      {
-        type: 'agent-config-detail-copy',
-        location: 'src/app/features/agents/AgentConfigTab.tsx:11',
-      },
-    ],
+    contains: findingsAt(
+      'agent-config-detail-copy',
+      'src/app/features/agents/AgentConfigTab.tsx',
+      [3, 7, 11]
+    ),
   })
 
   acceptsCopy('accepts agent configuration detail copy that names what to check', {
@@ -3889,16 +3438,11 @@ function WorkStylePicker() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'create-agent-work-location-copy',
-        location: 'src/app/features/agents/CreateAgentModal.tsx:3',
-      },
-      {
-        type: 'create-agent-work-location-copy',
-        location: 'src/app/features/agents/CreateAgentModal.tsx:6',
-      },
-    ],
+    contains: findingsAt(
+      'create-agent-work-location-copy',
+      'src/app/features/agents/CreateAgentModal.tsx',
+      [3, 6]
+    ),
   })
 
   flagsCopy('flags create-agent starter template hints that only say they fill the name', {
@@ -4352,16 +3896,11 @@ function ProjectReadiness() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'create-agent-project-copy',
-        location: 'src/app/features/agents/CreateAgentModal.tsx:3',
-      },
-      {
-        type: 'create-agent-project-copy',
-        location: 'src/app/features/agents/CreateAgentModal.tsx:6',
-      },
-    ],
+    contains: findingsAt(
+      'create-agent-project-copy',
+      'src/app/features/agents/CreateAgentModal.tsx',
+      [3, 6]
+    ),
   })
 
   acceptsCopy('accepts create-agent project labels that explain where new tasks start', {
@@ -4386,24 +3925,11 @@ function userRoleLabel() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'access-level-copy',
-        location: 'src/app/entities/user/model/roleLabels.ts:3',
-      },
-      {
-        type: 'access-level-copy',
-        location: 'src/app/entities/user/model/roleLabels.ts:4',
-      },
-      {
-        type: 'access-level-copy',
-        location: 'src/app/entities/user/model/roleLabels.ts:5',
-      },
-      {
-        type: 'access-level-copy',
-        location: 'src/app/entities/user/model/roleLabels.ts:6',
-      },
-    ],
+    contains: findingsAt(
+      'access-level-copy',
+      'src/app/entities/user/model/roleLabels.ts',
+      [3, 4, 5, 6]
+    ),
   })
 
   acceptsCopy('accepts access level fallback copy that tells users to check Account settings', {
@@ -4442,28 +3968,11 @@ function drawTimeline(ctx) {
 }
 `,
     },
-    contains: [
-      {
-        type: 'timeline-empty-copy',
-        location: 'src/app/widgets/views/TimelineView.tsx:5',
-      },
-      {
-        type: 'timeline-empty-copy',
-        location: 'src/app/widgets/views/TimelineView.tsx:6',
-      },
-      {
-        type: 'timeline-empty-copy',
-        location: 'src/app/widgets/views/TimelineView.tsx:7',
-      },
-      {
-        type: 'timeline-empty-copy',
-        location: 'src/app/widgets/views/TimelineView.tsx:8',
-      },
-      {
-        type: 'timeline-empty-copy',
-        location: 'src/app/widgets/views/TimelineView.tsx:14',
-      },
-    ],
+    contains: findingsAt(
+      'timeline-empty-copy',
+      'src/app/widgets/views/TimelineView.tsx',
+      [5, 6, 7, 8, 14]
+    ),
   })
 
   acceptsCopy('accepts timeline empty titles that tell users how to begin', {
@@ -4629,24 +4138,11 @@ function refreshDetail() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'agent-detail-activity-copy',
-        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:3',
-      },
-      {
-        type: 'agent-detail-activity-copy',
-        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:6',
-      },
-      {
-        type: 'agent-detail-activity-copy',
-        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:9',
-      },
-      {
-        type: 'agent-detail-activity-copy',
-        location: 'src/app/widgets/agent-detail/AgentDetailView.tsx:12',
-      },
-    ],
+    contains: findingsAt(
+      'agent-detail-activity-copy',
+      'src/app/widgets/agent-detail/AgentDetailView.tsx',
+      [3, 6, 9, 12]
+    ),
   })
 
   acceptsCopy('accepts agent detail activity copy that tells users to open Tasks first', {
@@ -4970,16 +4466,11 @@ const SECTIONS = [
 ]
 `,
     },
-    contains: [
-      {
-        type: 'outside-tool-access-nav-copy',
-        location: 'src/app/pages/settings/ui/SettingsLayout.tsx:5',
-      },
-      {
-        type: 'outside-tool-access-nav-copy',
-        location: 'src/app/pages/settings/ui/SettingsLayout.tsx:6',
-      },
-    ],
+    contains: findingsAt(
+      'outside-tool-access-nav-copy',
+      'src/app/pages/settings/ui/SettingsLayout.tsx',
+      [5, 6]
+    ),
   })
 
   acceptsCopy('accepts action-first beginner guidance', {
@@ -5474,28 +4965,11 @@ function TaskCard() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'task-card-publish-copy',
-        location: 'src/app/features/board/TaskCard.tsx:4',
-      },
-      {
-        type: 'task-card-publish-copy',
-        location: 'src/app/features/board/TaskCard.tsx:5',
-      },
-      {
-        type: 'task-card-publish-copy',
-        location: 'src/app/features/board/TaskCard.tsx:6',
-      },
-      {
-        type: 'task-card-publish-copy',
-        location: 'src/app/features/board/TaskCard.tsx:7',
-      },
-      {
-        type: 'task-card-publish-copy',
-        location: 'src/app/features/board/TaskCard.tsx:8',
-      },
-    ],
+    contains: findingsAt(
+      'task-card-publish-copy',
+      'src/app/features/board/TaskCard.tsx',
+      [4, 5, 6, 7, 8]
+    ),
   })
 
   acceptsCopy('accepts task cards that use send wording for task actions', {
@@ -5544,20 +5018,11 @@ function stdoutSummary() {
 }
 `,
       },
-      contains: [
-        {
-          type: 'task-completion-details-copy',
-          location: 'src/app/hooks/useWsDispatch.ts:3',
-        },
-        {
-          type: 'task-completion-details-copy',
-          location: 'src/app/hooks/useWsDispatch.ts:6',
-        },
-        {
-          type: 'task-completion-details-copy',
-          location: 'src/app/hooks/useWsDispatch.ts:9',
-        },
-      ],
+      contains: findingsAt(
+        'task-completion-details-copy',
+        'src/app/hooks/useWsDispatch.ts',
+        [3, 6, 9]
+      ),
     }
   )
 
@@ -5750,16 +5215,11 @@ function ToolUpdateEmpty() {
 }
 `,
       },
-      contains: [
-        {
-          type: 'cli-image-status-copy',
-          location: 'src/app/features/admin/CliImagesPanel.tsx:5',
-        },
-        {
-          type: 'cli-image-status-copy',
-          location: 'src/app/features/admin/CliImagesPanel.tsx:6',
-        },
-      ],
+      contains: findingsAt(
+        'cli-image-status-copy',
+        'src/app/features/admin/CliImagesPanel.tsx',
+        [5, 6]
+      ),
     }
   )
 
@@ -5818,24 +5278,11 @@ function RollResultBlock({ result, prune }) {
 }
 `,
     },
-    contains: [
-      {
-        type: 'cli-image-result-copy',
-        location: 'src/app/features/admin/CliImagesPanel.tsx:5',
-      },
-      {
-        type: 'cli-image-result-copy',
-        location: 'src/app/features/admin/CliImagesPanel.tsx:6',
-      },
-      {
-        type: 'cli-image-result-copy',
-        location: 'src/app/features/admin/CliImagesPanel.tsx:7',
-      },
-      {
-        type: 'cli-image-result-copy',
-        location: 'src/app/features/admin/CliImagesPanel.tsx:8',
-      },
-    ],
+    contains: findingsAt(
+      'cli-image-result-copy',
+      'src/app/features/admin/CliImagesPanel.tsx',
+      [5, 6, 7, 8]
+    ),
   })
 
   acceptsCopy('accepts agent tool update result copy that explains next status', {
@@ -5868,20 +5315,11 @@ function ConnectButton() {
 }
 `,
     },
-    exact: [
-      {
-        type: 'runtime-sign-in-copy',
-        location: 'src/app/features/settings/RuntimeSection.tsx:3',
-      },
-      {
-        type: 'runtime-sign-in-copy',
-        location: 'src/app/features/settings/RuntimeSection.tsx:7',
-      },
-      {
-        type: 'runtime-sign-in-copy',
-        location: 'src/app/features/settings/RuntimeSection.tsx:10',
-      },
-    ],
+    exact: findingsAt(
+      'runtime-sign-in-copy',
+      'src/app/features/settings/RuntimeSection.tsx',
+      [3, 7, 10]
+    ),
   })
 
   acceptsCopy('accepts work setup summaries that tell users to sign in before starting agents', {
@@ -6057,28 +5495,11 @@ function runtimeGenericRateLimitMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'runtime-error-copy',
-        location: 'src/app/features/settings/runtimeErrorMessages.ts:3',
-      },
-      {
-        type: 'runtime-error-copy',
-        location: 'src/app/features/settings/runtimeErrorMessages.ts:7',
-      },
-      {
-        type: 'runtime-error-copy',
-        location: 'src/app/features/settings/runtimeErrorMessages.ts:11',
-      },
-      {
-        type: 'runtime-error-copy',
-        location: 'src/app/features/settings/runtimeErrorMessages.ts:15',
-      },
-      {
-        type: 'runtime-error-copy',
-        location: 'src/app/features/settings/runtimeErrorMessages.ts:19',
-      },
-    ],
+    contains: findingsAt(
+      'runtime-error-copy',
+      'src/app/features/settings/runtimeErrorMessages.ts',
+      [3, 7, 11, 15, 19]
+    ),
   })
 
   flagsCopy(
@@ -6532,32 +5953,11 @@ function runtimeReadinessSummary() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'runtime-setup-status-copy',
-        location: 'src/app/features/settings/RuntimeSection.tsx:3',
-      },
-      {
-        type: 'runtime-setup-status-copy',
-        location: 'src/app/features/settings/RuntimeSection.tsx:7',
-      },
-      {
-        type: 'runtime-setup-status-copy',
-        location: 'src/app/features/settings/RuntimeSection.tsx:11',
-      },
-      {
-        type: 'runtime-setup-status-copy',
-        location: 'src/app/features/settings/RuntimeSection.tsx:15',
-      },
-      {
-        type: 'runtime-setup-status-copy',
-        location: 'src/app/features/settings/RuntimeSection.tsx:19',
-      },
-      {
-        type: 'runtime-setup-status-copy',
-        location: 'src/app/features/settings/RuntimeSection.tsx:23',
-      },
-    ],
+    contains: findingsAt(
+      'runtime-setup-status-copy',
+      'src/app/features/settings/RuntimeSection.tsx',
+      [3, 7, 11, 15, 19, 23]
+    ),
   })
 
   flagsCopy('flags validation copy that does not explain the next change', {
@@ -6576,20 +5976,7 @@ export const en = {
 }
 `,
     },
-    exact: [
-      {
-        type: 'validation-next-action',
-        location: 'src/app/shared/i18n/locales/en.ts:4',
-      },
-      {
-        type: 'validation-next-action',
-        location: 'src/app/shared/i18n/locales/en.ts:7',
-      },
-      {
-        type: 'validation-next-action',
-        location: 'src/app/shared/i18n/locales/en.ts:10',
-      },
-    ],
+    exact: findingsAt('validation-next-action', 'src/app/shared/i18n/locales/en.ts', [4, 7, 10]),
   })
 
   flagsCopy('flags Chinese validation copy that does not explain the next change', {
@@ -6608,20 +5995,7 @@ export const zh = {
 }
 `,
     },
-    exact: [
-      {
-        type: 'validation-next-action',
-        location: 'src/app/shared/i18n/locales/zh.ts:4',
-      },
-      {
-        type: 'validation-next-action',
-        location: 'src/app/shared/i18n/locales/zh.ts:7',
-      },
-      {
-        type: 'validation-next-action',
-        location: 'src/app/shared/i18n/locales/zh.ts:10',
-      },
-    ],
+    exact: findingsAt('validation-next-action', 'src/app/shared/i18n/locales/zh.ts', [4, 7, 10]),
   })
 
   flagsCopy('flags agent project folder copy that uses path wording', {
@@ -6714,28 +6088,11 @@ export const en = {
 }
 `,
     },
-    exact: [
-      {
-        type: 'confirmation-impact',
-        location: 'src/app/shared/i18n/locales/en.ts:4',
-      },
-      {
-        type: 'confirmation-impact',
-        location: 'src/app/shared/i18n/locales/en.ts:7',
-      },
-      {
-        type: 'confirmation-impact',
-        location: 'src/app/shared/i18n/locales/en.ts:10',
-      },
-      {
-        type: 'confirmation-impact',
-        location: 'src/app/shared/i18n/locales/en.ts:11',
-      },
-      {
-        type: 'confirmation-impact',
-        location: 'src/app/shared/i18n/locales/en.ts:15',
-      },
-    ],
+    exact: findingsAt(
+      'confirmation-impact',
+      'src/app/shared/i18n/locales/en.ts',
+      [4, 7, 10, 11, 15]
+    ),
   })
 
   flagsCopy('flags Chinese confirmation copy that hides the impact from beginners', {
@@ -6760,28 +6117,11 @@ export const zh = {
 }
 `,
     },
-    exact: [
-      {
-        type: 'confirmation-impact',
-        location: 'src/app/shared/i18n/locales/zh.ts:4',
-      },
-      {
-        type: 'confirmation-impact',
-        location: 'src/app/shared/i18n/locales/zh.ts:7',
-      },
-      {
-        type: 'confirmation-impact',
-        location: 'src/app/shared/i18n/locales/zh.ts:10',
-      },
-      {
-        type: 'confirmation-impact',
-        location: 'src/app/shared/i18n/locales/zh.ts:11',
-      },
-      {
-        type: 'confirmation-impact',
-        location: 'src/app/shared/i18n/locales/zh.ts:15',
-      },
-    ],
+    exact: findingsAt(
+      'confirmation-impact',
+      'src/app/shared/i18n/locales/zh.ts',
+      [4, 7, 10, 11, 15]
+    ),
   })
 
   acceptsCopy('accepts confirmation copy when it names the impact', {
@@ -6839,36 +6179,11 @@ export const en = {
 }
 `,
     },
-    exact: [
-      {
-        type: 'limit-conflict-next-action',
-        location: 'src/app/shared/i18n/locales/en.ts:4',
-      },
-      {
-        type: 'limit-conflict-next-action',
-        location: 'src/app/shared/i18n/locales/en.ts:5',
-      },
-      {
-        type: 'limit-conflict-next-action',
-        location: 'src/app/shared/i18n/locales/en.ts:6',
-      },
-      {
-        type: 'limit-conflict-next-action',
-        location: 'src/app/shared/i18n/locales/en.ts:7',
-      },
-      {
-        type: 'limit-conflict-next-action',
-        location: 'src/app/shared/i18n/locales/en.ts:10',
-      },
-      {
-        type: 'limit-conflict-next-action',
-        location: 'src/app/shared/i18n/locales/en.ts:13',
-      },
-      {
-        type: 'limit-conflict-next-action',
-        location: 'src/app/shared/i18n/locales/en.ts:14',
-      },
-    ],
+    exact: findingsAt(
+      'limit-conflict-next-action',
+      'src/app/shared/i18n/locales/en.ts',
+      [4, 5, 6, 7, 10, 13, 14]
+    ),
   })
 
   flagsCopy('flags Chinese limit and conflict copy that does not explain what to change next', {
@@ -6891,32 +6206,11 @@ export const zh = {
 }
 `,
     },
-    exact: [
-      {
-        type: 'limit-conflict-next-action',
-        location: 'src/app/shared/i18n/locales/zh.ts:4',
-      },
-      {
-        type: 'limit-conflict-next-action',
-        location: 'src/app/shared/i18n/locales/zh.ts:5',
-      },
-      {
-        type: 'limit-conflict-next-action',
-        location: 'src/app/shared/i18n/locales/zh.ts:6',
-      },
-      {
-        type: 'limit-conflict-next-action',
-        location: 'src/app/shared/i18n/locales/zh.ts:7',
-      },
-      {
-        type: 'limit-conflict-next-action',
-        location: 'src/app/shared/i18n/locales/zh.ts:13',
-      },
-      {
-        type: 'limit-conflict-next-action',
-        location: 'src/app/shared/i18n/locales/zh.ts:14',
-      },
-    ],
+    exact: findingsAt(
+      'limit-conflict-next-action',
+      'src/app/shared/i18n/locales/zh.ts',
+      [4, 5, 6, 7, 13, 14]
+    ),
   })
 
   acceptsCopy('accepts limit and conflict copy when it tells beginners what to change', {
@@ -6951,20 +6245,7 @@ export const en = {
 }
 `,
     },
-    exact: [
-      {
-        type: 'activity-jargon-copy',
-        location: 'src/app/shared/i18n/locales/en.ts:5',
-      },
-      {
-        type: 'activity-jargon-copy',
-        location: 'src/app/shared/i18n/locales/en.ts:6',
-      },
-      {
-        type: 'activity-jargon-copy',
-        location: 'src/app/shared/i18n/locales/en.ts:9',
-      },
-    ],
+    exact: findingsAt('activity-jargon-copy', 'src/app/shared/i18n/locales/en.ts', [5, 6, 9]),
   })
 
   flagsCopy('flags Chinese activity feed labels that expose internal event names', {
@@ -6983,20 +6264,7 @@ export const zh = {
 }
 `,
     },
-    exact: [
-      {
-        type: 'activity-jargon-copy',
-        location: 'src/app/shared/i18n/locales/zh.ts:5',
-      },
-      {
-        type: 'activity-jargon-copy',
-        location: 'src/app/shared/i18n/locales/zh.ts:6',
-      },
-      {
-        type: 'activity-jargon-copy',
-        location: 'src/app/shared/i18n/locales/zh.ts:9',
-      },
-    ],
+    exact: findingsAt('activity-jargon-copy', 'src/app/shared/i18n/locales/zh.ts', [5, 6, 9]),
   })
 
   acceptsCopy('accepts activity feed labels that describe what happened', {
@@ -7087,20 +6355,7 @@ export const zh = {
 }
 `,
     },
-    exact: [
-      {
-        type: 'agent-status-copy',
-        location: 'src/app/shared/i18n/locales/zh.ts:5',
-      },
-      {
-        type: 'agent-status-copy',
-        location: 'src/app/shared/i18n/locales/zh.ts:6',
-      },
-      {
-        type: 'agent-status-copy',
-        location: 'src/app/shared/i18n/locales/zh.ts:7',
-      },
-    ],
+    exact: findingsAt('agent-status-copy', 'src/app/shared/i18n/locales/zh.ts', [5, 6, 7]),
   })
 
   acceptsCopy('accepts agent status labels that explain readiness', {
@@ -7137,20 +6392,11 @@ export function legacyAgentStatusLabel(status) {
 }
 `,
     },
-    exact: [
-      {
-        type: 'agent-shared-status-copy',
-        location: 'src/app/entities/agent/model/status-labels.ts:3',
-      },
-      {
-        type: 'agent-shared-status-copy',
-        location: 'src/app/entities/agent/model/status-labels.ts:4',
-      },
-      {
-        type: 'agent-shared-status-copy',
-        location: 'src/app/entities/agent/model/status-labels.ts:7',
-      },
-    ],
+    exact: findingsAt(
+      'agent-shared-status-copy',
+      'src/app/entities/agent/model/status-labels.ts',
+      [3, 4, 7]
+    ),
   })
 
   acceptsCopy('accepts shared agent status fallbacks that give users a next step', {
@@ -7528,16 +6774,11 @@ export function InjectionPreviewModal() {
 }
 `,
     },
-    exact: [
-      {
-        type: 'note-space-copy',
-        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:5',
-      },
-      {
-        type: 'note-space-copy',
-        location: 'src/app/entities/context/ui/InjectionPreviewModal.tsx:6',
-      },
-    ],
+    exact: findingsAt(
+      'note-space-copy',
+      'src/app/entities/context/ui/InjectionPreviewModal.tsx',
+      [5, 6]
+    ),
   })
 
   acceptsCopy('accepts saved-note capacity copy that uses plain size language', {
@@ -8290,48 +7531,11 @@ function agentFileWorkMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'agent-store-error-copy',
-        location: 'src/app/entities/agent/model/agents.store.ts:3',
-      },
-      {
-        type: 'agent-store-error-copy',
-        location: 'src/app/entities/agent/model/agents.store.ts:7',
-      },
-      {
-        type: 'agent-store-error-copy',
-        location: 'src/app/entities/agent/model/agents.store.ts:11',
-      },
-      {
-        type: 'agent-store-error-copy',
-        location: 'src/app/entities/agent/model/agents.store.ts:15',
-      },
-      {
-        type: 'agent-store-error-copy',
-        location: 'src/app/entities/agent/model/agents.store.ts:19',
-      },
-      {
-        type: 'agent-store-error-copy',
-        location: 'src/app/entities/agent/model/agents.store.ts:23',
-      },
-      {
-        type: 'agent-store-error-copy',
-        location: 'src/app/entities/agent/model/agents.store.ts:27',
-      },
-      {
-        type: 'agent-store-error-copy',
-        location: 'src/app/entities/agent/model/agents.store.ts:31',
-      },
-      {
-        type: 'agent-store-error-copy',
-        location: 'src/app/entities/agent/model/agents.store.ts:35',
-      },
-      {
-        type: 'agent-store-error-copy',
-        location: 'src/app/entities/agent/model/agents.store.ts:39',
-      },
-    ],
+    contains: findingsAt(
+      'agent-store-error-copy',
+      'src/app/entities/agent/model/agents.store.ts',
+      [3, 7, 11, 15, 19, 23, 27, 31, 35, 39]
+    ),
   })
 
   flagsCopy('flags vague agent-detail recovery copy in agent stores', {
@@ -8515,16 +7719,11 @@ export function liveWorkStatusLabel() {
 const LIVE_WORK_CONNECTION_NOTICE = 'Live work notice: Connection dropped. Refresh this page first.'
 `,
     },
-    contains: [
-      {
-        type: 'live-work-status-copy',
-        location: 'src/app/features/agents/AgentTerminalTab.tsx:3',
-      },
-      {
-        type: 'live-work-status-copy',
-        location: 'src/app/features/agents/AgentTerminalTab.tsx:5',
-      },
-    ],
+    contains: findingsAt(
+      'live-work-status-copy',
+      'src/app/features/agents/AgentTerminalTab.tsx',
+      [3, 5]
+    ),
   })
 
   acceptsCopy('accepts live work status copy that points users to Overview', {
@@ -8884,16 +8083,11 @@ function staleSenderMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'chat-message-fallback-copy',
-        location: 'src/app/features/chat/ChatView.tsx:3',
-      },
-      {
-        type: 'chat-message-fallback-copy',
-        location: 'src/app/features/chat/ChatView.tsx:6',
-      },
-    ],
+    contains: findingsAt(
+      'chat-message-fallback-copy',
+      'src/app/features/chat/ChatView.tsx',
+      [3, 6]
+    ),
   })
 
   acceptsCopy('accepts chat sender fallback copy that tells users what to do', {
@@ -8915,16 +8109,7 @@ function chatOnlyBanner() {
 }
 `,
     },
-    exact: [
-      {
-        type: 'chat-operator-copy',
-        location: 'src/app/features/chat/ChatView.tsx:3',
-      },
-      {
-        type: 'chat-operator-copy',
-        location: 'src/app/features/chat/ChatView.tsx:6',
-      },
-    ],
+    exact: findingsAt('chat-operator-copy', 'src/app/features/chat/ChatView.tsx', [3, 6]),
   })
 
   acceptsCopy('accepts chat filters that explain You as the current user', {
@@ -8970,36 +8155,11 @@ function toolEmptyNextStep() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'chat-filter-empty-copy',
-        location: 'src/app/features/chat/ChatView.tsx:3',
-      },
-      {
-        type: 'chat-filter-empty-copy',
-        location: 'src/app/features/chat/ChatView.tsx:7',
-      },
-      {
-        type: 'chat-filter-empty-copy',
-        location: 'src/app/features/chat/ChatView.tsx:11',
-      },
-      {
-        type: 'chat-filter-empty-copy',
-        location: 'src/app/features/chat/ChatView.tsx:15',
-      },
-      {
-        type: 'chat-filter-empty-copy',
-        location: 'src/app/features/chat/ChatView.tsx:19',
-      },
-      {
-        type: 'chat-filter-empty-copy',
-        location: 'src/app/features/chat/ChatView.tsx:23',
-      },
-      {
-        type: 'chat-filter-empty-copy',
-        location: 'src/app/features/chat/ChatView.tsx:27',
-      },
-    ],
+    contains: findingsAt(
+      'chat-filter-empty-copy',
+      'src/app/features/chat/ChatView.tsx',
+      [3, 7, 11, 15, 19, 23, 27]
+    ),
   })
 
   flagsCopy('flags chat attention filters that expose internal status jargon', {
@@ -9018,20 +8178,11 @@ function attentionEmptyDetail() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'chat-attention-filter-copy',
-        location: 'src/app/features/chat/ChatView.tsx:3',
-      },
-      {
-        type: 'chat-attention-filter-copy',
-        location: 'src/app/features/chat/ChatView.tsx:7',
-      },
-      {
-        type: 'chat-attention-filter-copy',
-        location: 'src/app/features/chat/ChatView.tsx:11',
-      },
-    ],
+    contains: findingsAt(
+      'chat-attention-filter-copy',
+      'src/app/features/chat/ChatView.tsx',
+      [3, 7, 11]
+    ),
   })
 
   acceptsCopy('accepts chat attention filters that explain the next step', {
@@ -9469,20 +8620,11 @@ function dynamicLine(agent) {
 }
 `,
     },
-    contains: [
-      {
-        type: 'chat-tool-folder-path-copy',
-        location: 'src/app/features/chat/ToolCallDetail.tsx:3',
-      },
-      {
-        type: 'chat-tool-folder-path-copy',
-        location: 'src/app/features/chat/ToolCallDetail.tsx:7',
-      },
-      {
-        type: 'chat-tool-folder-path-copy',
-        location: 'src/app/features/chat/ToolCallDetail.tsx:11',
-      },
-    ],
+    contains: findingsAt(
+      'chat-tool-folder-path-copy',
+      'src/app/features/chat/ToolCallDetail.tsx',
+      [3, 7, 11]
+    ),
   })
 
   acceptsCopy('accepts chat tool step folder details that explain where file work ran', {
@@ -9991,16 +9133,11 @@ function savedDetailValue() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'context-evidence-empty-detail-copy',
-        location: 'src/app/features/detail/ContextEvidenceList.tsx:3',
-      },
-      {
-        type: 'context-evidence-empty-detail-copy',
-        location: 'src/app/features/detail/ContextEvidenceList.tsx:6',
-      },
-    ],
+    contains: findingsAt(
+      'context-evidence-empty-detail-copy',
+      'src/app/features/detail/ContextEvidenceList.tsx',
+      [3, 6]
+    ),
   })
 
   acceptsCopy('accepts saved detail empty values that explain what users can do next', {
@@ -10115,36 +9252,11 @@ function chatStreamNoBodyMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'chat-stream-error-copy',
-        location: 'src/app/features/chat/useChatStream.ts:3',
-      },
-      {
-        type: 'chat-stream-error-copy',
-        location: 'src/app/features/chat/useChatStream.ts:6',
-      },
-      {
-        type: 'chat-stream-error-copy',
-        location: 'src/app/features/chat/useChatStream.ts:9',
-      },
-      {
-        type: 'chat-stream-error-copy',
-        location: 'src/app/features/chat/useChatStream.ts:12',
-      },
-      {
-        type: 'chat-stream-error-copy',
-        location: 'src/app/features/chat/useChatStream.ts:15',
-      },
-      {
-        type: 'chat-stream-error-copy',
-        location: 'src/app/features/chat/useChatStream.ts:18',
-      },
-      {
-        type: 'chat-stream-error-copy',
-        location: 'src/app/features/chat/useChatStream.ts:21',
-      },
-    ],
+    contains: findingsAt(
+      'chat-stream-error-copy',
+      'src/app/features/chat/useChatStream.ts',
+      [3, 6, 9, 12, 15, 18, 21]
+    ),
   })
 
   acceptsCopy('accepts chat stream errors that start with the resend action', {
@@ -10269,16 +9381,11 @@ const SERVICE_DEFINITIONS = [
 ]
 `,
     },
-    contains: [
-      {
-        type: 'system-health-live-update-copy',
-        location: 'src/app/features/admin/SystemHealth.tsx:3',
-      },
-      {
-        type: 'system-health-live-update-copy',
-        location: 'src/app/features/admin/SystemHealth.tsx:4',
-      },
-    ],
+    contains: findingsAt(
+      'system-health-live-update-copy',
+      'src/app/features/admin/SystemHealth.tsx',
+      [3, 4]
+    ),
   })
 
   acceptsCopy('accepts app health live update copy that describes visible progress', {
@@ -10486,16 +9593,11 @@ export function systemHealthErrorMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'system-health-error-copy',
-        location: 'src/app/features/admin/systemHealthErrorMessage.ts:3',
-      },
-      {
-        type: 'system-health-error-copy',
-        location: 'src/app/features/admin/systemHealthErrorMessage.ts:4',
-      },
-    ],
+    contains: findingsAt(
+      'system-health-error-copy',
+      'src/app/features/admin/systemHealthErrorMessage.ts',
+      [3, 4]
+    ),
   })
 
   acceptsCopy('accepts app health error copy that starts with the next step', {
@@ -10604,24 +9706,11 @@ export function SkillDraftModal() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'saved-instruction-draft-copy',
-        location: 'src/app/features/detail/SkillDraftModal.tsx:3',
-      },
-      {
-        type: 'saved-instruction-draft-copy',
-        location: 'src/app/features/detail/SkillDraftModal.tsx:4',
-      },
-      {
-        type: 'saved-instruction-draft-copy',
-        location: 'src/app/features/detail/SkillDraftModal.tsx:5',
-      },
-      {
-        type: 'saved-instruction-draft-copy',
-        location: 'src/app/features/detail/SkillDraftModal.tsx:6',
-      },
-    ],
+    contains: findingsAt(
+      'saved-instruction-draft-copy',
+      'src/app/features/detail/SkillDraftModal.tsx',
+      [3, 4, 5, 6]
+    ),
   })
 
   acceptsCopy('accepts saved instruction draft copy that names the field and check step', {
@@ -10977,16 +10066,11 @@ const createConflictMessage =
 const createDefaultMessage = 'Review the fields, then create the instruction again.'
 `,
     },
-    exact: [
-      {
-        type: 'saved-instruction-create-copy',
-        location: 'src/app/entities/skill/model/skills.store.ts:3',
-      },
-      {
-        type: 'saved-instruction-create-copy',
-        location: 'src/app/entities/skill/model/skills.store.ts:4',
-      },
-    ],
+    exact: findingsAt(
+      'saved-instruction-create-copy',
+      'src/app/entities/skill/model/skills.store.ts',
+      [3, 4]
+    ),
   })
 
   flagsCopy('flags saved instruction templates that expose PR and CI status jargon', {
@@ -12206,16 +11290,11 @@ export function ResourcesSection() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'resource-sizes-load-copy',
-        location: 'src/app/features/settings/ResourcesSection.tsx:3',
-      },
-      {
-        type: 'resource-sizes-load-copy',
-        location: 'src/app/features/settings/ResourcesSection.tsx:4',
-      },
-    ],
+    contains: findingsAt(
+      'resource-sizes-load-copy',
+      'src/app/features/settings/ResourcesSection.tsx',
+      [3, 4]
+    ),
   })
 
   acceptsCopy('accepts agent size load copy that uses a plain load-again step', {
@@ -12423,16 +11502,11 @@ function ProjectTree() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'project-menu-create-task-copy',
-        location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
-      },
-      {
-        type: 'project-menu-create-task-copy',
-        location: 'src/app/layouts/sidebar/ProjectTree.tsx:3',
-      },
-    ],
+    contains: findingsAt(
+      'project-menu-create-task-copy',
+      'src/app/layouts/sidebar/ProjectTree.tsx',
+      [3, 3]
+    ),
   })
 
   acceptsCopy('accepts project menu task action copy that explains the result', {
@@ -12589,16 +11663,11 @@ function TaskFormModal() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'task-form-no-agent-copy',
-        location: 'src/app/features/board/TaskFormModal.tsx:5',
-      },
-      {
-        type: 'task-form-no-agent-copy',
-        location: 'src/app/features/board/TaskFormModal.tsx:6',
-      },
-    ],
+    contains: findingsAt(
+      'task-form-no-agent-copy',
+      'src/app/features/board/TaskFormModal.tsx',
+      [5, 6]
+    ),
   })
 
   flagsCopy('flags task form unavailable-agent copy that leaves setup disconnected', {
@@ -12614,16 +11683,11 @@ function TaskFormModal() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'task-form-no-agent-copy',
-        location: 'src/app/features/board/TaskFormModal.tsx:5',
-      },
-      {
-        type: 'task-form-no-agent-copy',
-        location: 'src/app/features/board/TaskFormModal.tsx:6',
-      },
-    ],
+    contains: findingsAt(
+      'task-form-no-agent-copy',
+      'src/app/features/board/TaskFormModal.tsx',
+      [5, 6]
+    ),
   })
 
   acceptsCopy('accepts task form no-agent copy that links to setup', {
@@ -12865,24 +11929,11 @@ function fallback() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'kanban-column-empty-copy',
-        location: 'src/app/features/board/KanbanColumn.tsx:3',
-      },
-      {
-        type: 'kanban-column-empty-copy',
-        location: 'src/app/features/board/KanbanColumn.tsx:4',
-      },
-      {
-        type: 'kanban-column-empty-copy',
-        location: 'src/app/features/board/KanbanColumn.tsx:5',
-      },
-      {
-        type: 'kanban-column-empty-copy',
-        location: 'src/app/features/board/KanbanColumn.tsx:9',
-      },
-    ],
+    contains: findingsAt(
+      'kanban-column-empty-copy',
+      'src/app/features/board/KanbanColumn.tsx',
+      [3, 4, 5, 9]
+    ),
   })
 
   acceptsCopy('accepts board column empty copy that gives a visible next action', {
@@ -12908,16 +11959,11 @@ const QUICK_TASK_EXAMPLES = [
 ]
 `,
     },
-    exact: [
-      {
-        type: 'quick-create-example-copy',
-        location: 'src/app/features/board/QuickCreate.tsx:3',
-      },
-      {
-        type: 'quick-create-example-copy',
-        location: 'src/app/features/board/QuickCreate.tsx:4',
-      },
-    ],
+    exact: findingsAt(
+      'quick-create-example-copy',
+      'src/app/features/board/QuickCreate.tsx',
+      [3, 4]
+    ),
   })
 
   acceptsCopy('accepts quick task examples that say what to check', {
@@ -12998,16 +12044,11 @@ function AgentGroupsPanel() {
 }
 `,
     },
-    exact: [
-      {
-        type: 'agent-task-queue-empty-copy',
-        location: 'src/app/features/agents/AgentGroupsPanel.tsx:5',
-      },
-      {
-        type: 'agent-task-queue-empty-copy',
-        location: 'src/app/features/agents/AgentGroupsPanel.tsx:6',
-      },
-    ],
+    exact: findingsAt(
+      'agent-task-queue-empty-copy',
+      'src/app/features/agents/AgentGroupsPanel.tsx',
+      [5, 6]
+    ),
   })
 
   acceptsCopy('accepts task queue empty states that start with the next action', {
@@ -13181,20 +12222,11 @@ export function CreateAgentModal() {
 }
 `,
     },
-    exact: [
-      {
-        type: 'create-agent-optional-context-copy',
-        location: 'src/app/features/agents/CreateAgentModal.tsx:5',
-      },
-      {
-        type: 'create-agent-optional-context-copy',
-        location: 'src/app/features/agents/CreateAgentModal.tsx:6',
-      },
-      {
-        type: 'create-agent-optional-context-copy',
-        location: 'src/app/features/agents/CreateAgentModal.tsx:7',
-      },
-    ],
+    exact: findingsAt(
+      'create-agent-optional-context-copy',
+      'src/app/features/agents/CreateAgentModal.tsx',
+      [5, 6, 7]
+    ),
   })
 
   acceptsCopy(
@@ -13275,16 +12307,11 @@ export function SkillCard() {
 }
 `,
       },
-      contains: [
-        {
-          type: 'saved-instruction-summary-fallback-copy',
-          location: 'src/app/features/skills/SkillCard.tsx:3',
-        },
-        {
-          type: 'saved-instruction-summary-fallback-copy',
-          location: 'src/app/features/skills/SkillCard.tsx:4',
-        },
-      ],
+      contains: findingsAt(
+        'saved-instruction-summary-fallback-copy',
+        'src/app/features/skills/SkillCard.tsx',
+        [3, 4]
+      ),
     }
   )
 
@@ -13694,24 +12721,11 @@ function tamperStatusLabel() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'governance-audit-fallback-copy',
-        location: 'src/app/features/governance/AuditLogView.tsx:3',
-      },
-      {
-        type: 'governance-audit-fallback-copy',
-        location: 'src/app/features/governance/AuditLogView.tsx:7',
-      },
-      {
-        type: 'governance-audit-fallback-copy',
-        location: 'src/app/features/governance/AuditLogView.tsx:11',
-      },
-      {
-        type: 'governance-audit-fallback-copy',
-        location: 'src/app/features/governance/AuditLogView.tsx:15',
-      },
-    ],
+    contains: findingsAt(
+      'governance-audit-fallback-copy',
+      'src/app/features/governance/AuditLogView.tsx',
+      [3, 7, 11, 15]
+    ),
   })
 
   acceptsCopy('accepts governance audit fallbacks that tell beginners which field to check', {
@@ -13754,36 +12768,11 @@ function permission() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'governance-audit-error-copy',
-        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:3',
-      },
-      {
-        type: 'governance-audit-error-copy',
-        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:4',
-      },
-      {
-        type: 'governance-audit-error-copy',
-        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:7',
-      },
-      {
-        type: 'governance-audit-error-copy',
-        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:10',
-      },
-      {
-        type: 'governance-audit-error-copy',
-        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:13',
-      },
-      {
-        type: 'governance-audit-error-copy',
-        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:16',
-      },
-      {
-        type: 'governance-audit-error-copy',
-        location: 'src/app/features/governance/governanceAuditErrorMessages.ts:19',
-      },
-    ],
+    contains: findingsAt(
+      'governance-audit-error-copy',
+      'src/app/features/governance/governanceAuditErrorMessages.ts',
+      [3, 4, 7, 10, 13, 16, 19]
+    ),
   })
 
   acceptsCopy('accepts governance audit errors that start with the next step', {
@@ -14130,20 +13119,11 @@ function busyNavigationRetryMessage(actionPhrase) {
 }
 `,
     },
-    contains: [
-      {
-        type: 'navigation-error-copy',
-        location: 'src/app/entities/navigation/model/navigation.store.ts:3',
-      },
-      {
-        type: 'navigation-error-copy',
-        location: 'src/app/entities/navigation/model/navigation.store.ts:6',
-      },
-      {
-        type: 'navigation-error-copy',
-        location: 'src/app/entities/navigation/model/navigation.store.ts:9',
-      },
-    ],
+    contains: findingsAt(
+      'navigation-error-copy',
+      'src/app/entities/navigation/model/navigation.store.ts',
+      [3, 6, 9]
+    ),
   })
 
   acceptsCopy('accepts navigation permission errors that start with the next step', {
@@ -14180,44 +13160,11 @@ function busyMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'task-detail-load-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:3',
-      },
-      {
-        type: 'task-detail-load-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:4',
-      },
-      {
-        type: 'task-detail-load-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:5',
-      },
-      {
-        type: 'task-detail-load-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:6',
-      },
-      {
-        type: 'task-detail-load-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:9',
-      },
-      {
-        type: 'task-detail-load-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:12',
-      },
-      {
-        type: 'task-detail-load-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:15',
-      },
-      {
-        type: 'task-detail-load-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:18',
-      },
-      {
-        type: 'task-detail-load-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:21',
-      },
-    ],
+    contains: findingsAt(
+      'task-detail-load-copy',
+      'src/app/features/detail/taskDetailErrorMessages.ts',
+      [3, 4, 5, 6, 9, 12, 15, 18, 21]
+    ),
   })
 
   acceptsCopy('accepts task detail load copy that starts with the next step', {
@@ -14267,40 +13214,11 @@ function busyTaskActionMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'task-detail-action-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:3',
-      },
-      {
-        type: 'task-detail-action-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:4',
-      },
-      {
-        type: 'task-detail-action-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:5',
-      },
-      {
-        type: 'task-detail-action-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:6',
-      },
-      {
-        type: 'task-detail-action-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:7',
-      },
-      {
-        type: 'task-detail-action-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:10',
-      },
-      {
-        type: 'task-detail-action-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:13',
-      },
-      {
-        type: 'task-detail-action-copy',
-        location: 'src/app/features/detail/taskDetailErrorMessages.ts:16',
-      },
-    ],
+    contains: findingsAt(
+      'task-detail-action-copy',
+      'src/app/features/detail/taskDetailErrorMessages.ts',
+      [3, 4, 5, 6, 7, 10, 13, 16]
+    ),
   })
 
   acceptsCopy('accepts task detail action copy that starts with the next step', {
@@ -14367,32 +13285,11 @@ function networkRecoveryMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'board-load-copy',
-        location: 'src/app/features/board/boardErrorMessages.ts:3',
-      },
-      {
-        type: 'board-load-copy',
-        location: 'src/app/features/board/boardErrorMessages.ts:4',
-      },
-      {
-        type: 'board-load-copy',
-        location: 'src/app/features/board/boardErrorMessages.ts:5',
-      },
-      {
-        type: 'board-load-copy',
-        location: 'src/app/features/board/boardErrorMessages.ts:8',
-      },
-      {
-        type: 'board-load-copy',
-        location: 'src/app/features/board/boardErrorMessages.ts:11',
-      },
-      {
-        type: 'board-load-copy',
-        location: 'src/app/features/board/boardErrorMessages.ts:14',
-      },
-    ],
+    contains: findingsAt(
+      'board-load-copy',
+      'src/app/features/board/boardErrorMessages.ts',
+      [3, 4, 5, 8, 11, 14]
+    ),
   })
 
   acceptsCopy('accepts board load copy that starts with the next step', {
@@ -14575,32 +13472,11 @@ function authRecoveryErrorMessage(action) {
 }
 `,
     },
-    contains: [
-      {
-        type: 'auth-error-copy',
-        location: 'src/app/features/auth/AuthPage.ts:3',
-      },
-      {
-        type: 'auth-error-copy',
-        location: 'src/app/features/auth/AuthPage.ts:6',
-      },
-      {
-        type: 'auth-error-copy',
-        location: 'src/app/features/auth/AuthPage.ts:9',
-      },
-      {
-        type: 'auth-error-copy',
-        location: 'src/app/features/auth/AuthPage.ts:13',
-      },
-      {
-        type: 'auth-error-copy',
-        location: 'src/app/features/auth/AuthPage.ts:16',
-      },
-      {
-        type: 'auth-error-copy',
-        location: 'src/app/features/auth/AuthPage.ts:18',
-      },
-    ],
+    contains: findingsAt(
+      'auth-error-copy',
+      'src/app/features/auth/AuthPage.ts',
+      [3, 6, 9, 13, 16, 18]
+    ),
   })
 
   acceptsCopy('accepts authentication errors that start with recovery', {
@@ -14708,16 +13584,7 @@ export function render() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'auth-visible-symbol-copy',
-        location: 'src/app/features/auth/AuthPage.ts:2',
-      },
-      {
-        type: 'auth-visible-symbol-copy',
-        location: 'src/app/features/auth/AuthPage.ts:7',
-      },
-    ],
+    contains: findingsAt('auth-visible-symbol-copy', 'src/app/features/auth/AuthPage.ts', [2, 7]),
   })
 
   acceptsCopy('accepts authentication sign-in copy without visible symbol icons', {
@@ -15311,20 +14178,11 @@ function listNextStep() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'task-list-review-action-copy',
-        location: 'src/app/features/list/ListView.tsx:4',
-      },
-      {
-        type: 'task-list-review-action-copy',
-        location: 'src/app/features/list/ListView.tsx:5',
-      },
-      {
-        type: 'task-list-review-action-copy',
-        location: 'src/app/features/list/ListView.tsx:6',
-      },
-    ],
+    contains: findingsAt(
+      'task-list-review-action-copy',
+      'src/app/features/list/ListView.tsx',
+      [4, 5, 6]
+    ),
   })
 
   acceptsCopy('accepts task list next-step summaries and row actions that use check wording', {
@@ -15692,28 +14550,11 @@ function refreshAgentStep() {
 }
 `,
       },
-      contains: [
-        {
-          type: 'agent-control-error-copy',
-          location: 'src/app/features/agents/AgentControlPanel.tsx:3',
-        },
-        {
-          type: 'agent-control-error-copy',
-          location: 'src/app/features/agents/AgentControlPanel.tsx:6',
-        },
-        {
-          type: 'agent-control-error-copy',
-          location: 'src/app/features/agents/AgentControlPanel.tsx:9',
-        },
-        {
-          type: 'agent-control-error-copy',
-          location: 'src/app/features/agents/AgentControlPanel.tsx:12',
-        },
-        {
-          type: 'agent-control-error-copy',
-          location: 'src/app/features/agents/AgentControlPanel.tsx:15',
-        },
-      ],
+      contains: findingsAt(
+        'agent-control-error-copy',
+        'src/app/features/agents/AgentControlPanel.tsx',
+        [3, 6, 9, 12, 15]
+      ),
     }
   )
 
@@ -15757,36 +14598,11 @@ function refreshFirst() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'feedback-error-copy',
-        location: 'src/app/entities/context/model/feedbackErrorMessage.ts:3',
-      },
-      {
-        type: 'feedback-error-copy',
-        location: 'src/app/entities/context/model/feedbackErrorMessage.ts:6',
-      },
-      {
-        type: 'feedback-error-copy',
-        location: 'src/app/entities/context/model/feedbackErrorMessage.ts:9',
-      },
-      {
-        type: 'feedback-error-copy',
-        location: 'src/app/entities/context/model/feedbackErrorMessage.ts:12',
-      },
-      {
-        type: 'feedback-error-copy',
-        location: 'src/app/entities/context/model/feedbackErrorMessage.ts:15',
-      },
-      {
-        type: 'feedback-error-copy',
-        location: 'src/app/entities/context/model/feedbackErrorMessage.ts:18',
-      },
-      {
-        type: 'feedback-error-copy',
-        location: 'src/app/entities/context/model/feedbackErrorMessage.ts:21',
-      },
-    ],
+    contains: findingsAt(
+      'feedback-error-copy',
+      'src/app/entities/context/model/feedbackErrorMessage.ts',
+      [3, 6, 9, 12, 15, 18, 21]
+    ),
   })
 
   acceptsCopy('accepts saved item feedback errors that start with the next step', {
@@ -15838,36 +14654,11 @@ function rateLimit(base) {
 }
 `,
     },
-    contains: [
-      {
-        type: 'chat-error-copy',
-        location: 'src/app/features/chat/model/chat.errors.ts:4',
-      },
-      {
-        type: 'chat-error-copy',
-        location: 'src/app/features/chat/model/chat.errors.ts:5',
-      },
-      {
-        type: 'chat-error-copy',
-        location: 'src/app/features/chat/model/chat.errors.ts:9',
-      },
-      {
-        type: 'chat-error-copy',
-        location: 'src/app/features/chat/model/chat.errors.ts:12',
-      },
-      {
-        type: 'chat-error-copy',
-        location: 'src/app/features/chat/model/chat.errors.ts:15',
-      },
-      {
-        type: 'chat-error-copy',
-        location: 'src/app/features/chat/model/chat.errors.ts:18',
-      },
-      {
-        type: 'chat-error-copy',
-        location: 'src/app/features/chat/model/chat.errors.ts:21',
-      },
-    ],
+    contains: findingsAt(
+      'chat-error-copy',
+      'src/app/features/chat/model/chat.errors.ts',
+      [4, 5, 9, 12, 15, 18, 21]
+    ),
   })
 
   acceptsCopy('accepts chat errors that start with the next step', {
@@ -15911,28 +14702,11 @@ function oldSettingsBusyMessage(actionPhrase) {
 }
 `,
     },
-    contains: [
-      {
-        type: 'settings-store-error-copy',
-        location: 'src/app/entities/settings/model/settings.store.ts:3',
-      },
-      {
-        type: 'settings-store-error-copy',
-        location: 'src/app/entities/settings/model/settings.store.ts:7',
-      },
-      {
-        type: 'settings-store-error-copy',
-        location: 'src/app/entities/settings/model/settings.store.ts:11',
-      },
-      {
-        type: 'settings-store-error-copy',
-        location: 'src/app/entities/settings/model/settings.store.ts:15',
-      },
-      {
-        type: 'settings-store-error-copy',
-        location: 'src/app/entities/settings/model/settings.store.ts:19',
-      },
-    ],
+    contains: findingsAt(
+      'settings-store-error-copy',
+      'src/app/entities/settings/model/settings.store.ts',
+      [3, 7, 11, 15, 19]
+    ),
   })
 
   acceptsCopy('accepts Settings store errors that start with the recovery step', {
@@ -16169,32 +14943,11 @@ function sidebarTeamProjectMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'workspace-resource-jargon-copy',
-        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:3',
-      },
-      {
-        type: 'workspace-resource-jargon-copy',
-        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:6',
-      },
-      {
-        type: 'workspace-resource-jargon-copy',
-        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:9',
-      },
-      {
-        type: 'workspace-resource-jargon-copy',
-        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:12',
-      },
-      {
-        type: 'workspace-resource-jargon-copy',
-        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:15',
-      },
-      {
-        type: 'workspace-resource-jargon-copy',
-        location: 'src/app/shared/lib/workspaceResourceErrorMessage.ts:18',
-      },
-    ],
+    contains: findingsAt(
+      'workspace-resource-jargon-copy',
+      'src/app/shared/lib/workspaceResourceErrorMessage.ts',
+      [3, 6, 9, 12, 15, 18]
+    ),
   })
 
   flagsCopy('flags AuthManager fallbacks that stop at a failure label', {
@@ -16209,36 +14962,11 @@ const RESET_FALLBACK = 'Failed to reset password'
 const NETWORK_FALLBACK = 'Check your connection, then try again. Forge could not connect.'
 `,
     },
-    contains: [
-      {
-        type: 'auth-manager-copy',
-        location: 'src/app/shared/auth/AuthManager.ts:2',
-      },
-      {
-        type: 'auth-manager-copy',
-        location: 'src/app/shared/auth/AuthManager.ts:3',
-      },
-      {
-        type: 'auth-manager-copy',
-        location: 'src/app/shared/auth/AuthManager.ts:4',
-      },
-      {
-        type: 'auth-manager-copy',
-        location: 'src/app/shared/auth/AuthManager.ts:5',
-      },
-      {
-        type: 'auth-manager-copy',
-        location: 'src/app/shared/auth/AuthManager.ts:6',
-      },
-      {
-        type: 'auth-manager-copy',
-        location: 'src/app/shared/auth/AuthManager.ts:7',
-      },
-      {
-        type: 'auth-manager-copy',
-        location: 'src/app/shared/auth/AuthManager.ts:8',
-      },
-    ],
+    contains: findingsAt(
+      'auth-manager-copy',
+      'src/app/shared/auth/AuthManager.ts',
+      [2, 3, 4, 5, 6, 7, 8]
+    ),
   })
 
   acceptsCopy('accepts AuthManager fallbacks that start with recovery steps', {
@@ -16269,24 +14997,11 @@ function missingTeamProjectErrorMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'project-create-error-copy',
-        location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:3',
-      },
-      {
-        type: 'project-create-error-copy',
-        location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:6',
-      },
-      {
-        type: 'project-create-error-copy',
-        location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:9',
-      },
-      {
-        type: 'project-create-error-copy',
-        location: 'src/app/features/manage-project/ui/CreateProjectForm.tsx:12',
-      },
-    ],
+    contains: findingsAt(
+      'project-create-error-copy',
+      'src/app/features/manage-project/ui/CreateProjectForm.tsx',
+      [3, 6, 9, 12]
+    ),
   })
 
   acceptsCopy('accepts project creation errors that start with the next step', {
@@ -16673,28 +15388,11 @@ function projectRowMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'clone-retry-error-copy',
-        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:3',
-      },
-      {
-        type: 'clone-retry-error-copy',
-        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:6',
-      },
-      {
-        type: 'clone-retry-error-copy',
-        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:9',
-      },
-      {
-        type: 'clone-retry-error-copy',
-        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:12',
-      },
-      {
-        type: 'clone-retry-error-copy',
-        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:15',
-      },
-    ],
+    contains: findingsAt(
+      'clone-retry-error-copy',
+      'src/app/features/manage-project/ui/CloneStatusBadge.tsx',
+      [3, 6, 9, 12, 15]
+    ),
   })
 
   acceptsCopy('accepts code import retry errors that start with the next step', {
@@ -16748,24 +15446,11 @@ function cloneFailureMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'clone-status-label-copy',
-        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:3',
-      },
-      {
-        type: 'clone-status-label-copy',
-        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:4',
-      },
-      {
-        type: 'clone-status-label-copy',
-        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:5',
-      },
-      {
-        type: 'clone-status-label-copy',
-        location: 'src/app/features/manage-project/ui/CloneStatusBadge.tsx:8',
-      },
-    ],
+    contains: findingsAt(
+      'clone-status-label-copy',
+      'src/app/features/manage-project/ui/CloneStatusBadge.tsx',
+      [3, 4, 5, 8]
+    ),
   })
 
   acceptsCopy('accepts code copy status labels that describe the user-visible action', {
@@ -16887,40 +15572,11 @@ function network() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'approval-queue-error-copy',
-        location: 'src/app/features/context/approvalQueueErrorMessages.ts:3',
-      },
-      {
-        type: 'approval-queue-error-copy',
-        location: 'src/app/features/context/approvalQueueErrorMessages.ts:4',
-      },
-      {
-        type: 'approval-queue-error-copy',
-        location: 'src/app/features/context/approvalQueueErrorMessages.ts:5',
-      },
-      {
-        type: 'approval-queue-error-copy',
-        location: 'src/app/features/context/approvalQueueErrorMessages.ts:8',
-      },
-      {
-        type: 'approval-queue-error-copy',
-        location: 'src/app/features/context/approvalQueueErrorMessages.ts:11',
-      },
-      {
-        type: 'approval-queue-error-copy',
-        location: 'src/app/features/context/approvalQueueErrorMessages.ts:14',
-      },
-      {
-        type: 'approval-queue-error-copy',
-        location: 'src/app/features/context/approvalQueueErrorMessages.ts:17',
-      },
-      {
-        type: 'approval-queue-error-copy',
-        location: 'src/app/features/context/approvalQueueErrorMessages.ts:20',
-      },
-    ],
+    contains: findingsAt(
+      'approval-queue-error-copy',
+      'src/app/features/context/approvalQueueErrorMessages.ts',
+      [3, 4, 5, 8, 11, 14, 17, 20]
+    ),
   })
 
   acceptsCopy('accepts saved item review errors that start with the next step', {
@@ -17099,20 +15755,11 @@ function evidenceTitle(item) {
 }
 `,
     },
-    contains: [
-      {
-        type: 'context-evidence-source-title-copy',
-        location: 'src/app/features/detail/ContextEvidenceList.tsx:3',
-      },
-      {
-        type: 'context-evidence-source-title-copy',
-        location: 'src/app/features/detail/ContextEvidenceList.tsx:4',
-      },
-      {
-        type: 'context-evidence-source-title-copy',
-        location: 'src/app/features/detail/ContextEvidenceList.tsx:5',
-      },
-    ],
+    contains: findingsAt(
+      'context-evidence-source-title-copy',
+      'src/app/features/detail/ContextEvidenceList.tsx',
+      [3, 4, 5]
+    ),
   })
 
   acceptsCopy('accepts task result record titles that explain what users are checking', {
@@ -17167,24 +15814,11 @@ function toolUpdateTitle() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'inbox-review-guidance-copy',
-        location: 'src/app/features/inbox/InboxView.tsx:3',
-      },
-      {
-        type: 'inbox-review-guidance-copy',
-        location: 'src/app/features/inbox/InboxView.tsx:6',
-      },
-      {
-        type: 'inbox-review-guidance-copy',
-        location: 'src/app/features/inbox/InboxView.tsx:9',
-      },
-      {
-        type: 'inbox-review-guidance-copy',
-        location: 'src/app/features/inbox/InboxView.tsx:12',
-      },
-    ],
+    contains: findingsAt(
+      'inbox-review-guidance-copy',
+      'src/app/features/inbox/InboxView.tsx',
+      [3, 6, 9, 12]
+    ),
   })
 
   acceptsCopy('accepts inbox guidance that uses check or open wording', {
@@ -17231,16 +15865,7 @@ function InboxEmptyState() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'inbox-reload-copy',
-        location: 'src/app/features/inbox/InboxView.tsx:3',
-      },
-      {
-        type: 'inbox-reload-copy',
-        location: 'src/app/features/inbox/InboxView.tsx:6',
-      },
-    ],
+    contains: findingsAt('inbox-reload-copy', 'src/app/features/inbox/InboxView.tsx', [3, 6]),
   })
 
   acceptsCopy('accepts inbox load errors that name the visible load-again action', {
@@ -17370,16 +15995,11 @@ export function taskBlockedPreview() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'task-failure-details-copy',
-        location: 'src/app/shared/lib/taskFailureCopy.ts:3',
-      },
-      {
-        type: 'task-failure-details-copy',
-        location: 'src/app/shared/lib/taskFailureCopy.ts:6',
-      },
-    ],
+    contains: findingsAt(
+      'task-failure-details-copy',
+      'src/app/shared/lib/taskFailureCopy.ts',
+      [3, 6]
+    ),
   })
 
   acceptsCopy('accepts task failure previews that name task details and latest updates', {
@@ -17404,16 +16024,11 @@ export function beginnerBlockedHint() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'task-blocked-approval-copy',
-        location: 'src/app/shared/lib/taskFailureCopy.ts:3',
-      },
-      {
-        type: 'task-blocked-approval-copy',
-        location: 'src/app/shared/lib/taskFailureCopy.ts:6',
-      },
-    ],
+    contains: findingsAt(
+      'task-blocked-approval-copy',
+      'src/app/shared/lib/taskFailureCopy.ts',
+      [3, 6]
+    ),
   })
 
   acceptsCopy('accepts blocked task copy that points to task details and visible choices', {
@@ -17523,16 +16138,11 @@ function Work() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'task-detail-empty-copy',
-        location: 'src/app/features/detail/document/TaskDocumentBody.tsx:5',
-      },
-      {
-        type: 'task-detail-empty-copy',
-        location: 'src/app/features/detail/document/TaskDocumentBody.tsx:6',
-      },
-    ],
+    contains: findingsAt(
+      'task-detail-empty-copy',
+      'src/app/features/detail/document/TaskDocumentBody.tsx',
+      [5, 6]
+    ),
   })
 
   flagsCopy('flags canceled task detail titles that describe a dead end', {
