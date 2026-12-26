@@ -394,7 +394,7 @@
     },
     "6d9db7d00851f0589bf471fbb8e2fad0410fbba2": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_anthropic_temperature_matches_chat_and_stream"
     },
     "84d9473e9eb5374666eb5c4f66c7cbaa86dc0a93": {
       "class": "concurrency-timing",

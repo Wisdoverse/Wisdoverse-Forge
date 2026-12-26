@@ -353,6 +353,77 @@ data: {\"type\":\"message_stop\"}\n\n";
     }
 
     #[tokio::test]
+    async fn prop_contract_drift_anthropic_temperature_matches_chat_and_stream() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(|request: &wiremock::Request| {
+                let body: serde_json::Value = request.body_json().unwrap();
+                if body["stream"] == true {
+                    ResponseTemplate::new(200)
+                        .set_body_string(SSE_BODY)
+                        .insert_header("content-type", "text/event-stream")
+                } else {
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "content": [{ "type": "text", "text": "Hello" }] }))
+                }
+            })
+            .mount(&server)
+            .await;
+        let provider = AnthropicProvider::with_base_url("fixture".into(), server.uri());
+        let cases = [
+            (None, None, None),
+            (Some(0.0), None, Some("be terse")),
+            (Some(1.0), Some(100), None),
+            (Some(0.125), Some(42), Some("answer plainly")),
+            (Some(0.75), None, None),
+        ];
+        for (temperature, max_tokens, system) in cases {
+            let mut messages = vec![ChatMessage { role: "user".into(), content: "hi".into() }];
+            if let Some(system) = system {
+                messages.insert(0, ChatMessage { role: "system".into(), content: system.into() });
+            }
+            let request = ChatRequest { model: "fixture-model".into(), messages, max_tokens, temperature };
+            assert_eq!(provider.chat(request.clone()).await.unwrap().content, "Hello");
+            let mut streamed = provider.stream(request).await.unwrap();
+            let mut text = String::new();
+            let mut finished = false;
+            while let Some(delta) = streamed.next().await {
+                match delta.unwrap() {
+                    StreamDelta::Text(chunk) => text.push_str(&chunk),
+                    StreamDelta::Done { finish_reason } => finished = finish_reason == "end_turn",
+                    _ => {}
+                }
+            }
+            assert_eq!(text, "Hello");
+            assert!(finished);
+        }
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2 * cases.len());
+        for (pair, (temperature, max_tokens, system)) in requests.chunks_exact(2).zip(cases) {
+            let chat: serde_json::Value = pair[0].body_json().unwrap();
+            let mut streaming: serde_json::Value = pair[1].body_json().unwrap();
+            assert!(chat.get("stream").is_none());
+            assert_eq!(streaming.as_object_mut().unwrap().remove("stream"), Some(serde_json::Value::Bool(true)));
+
+            let mut expected = serde_json::json!({
+                "model": "fixture-model",
+                "max_tokens": max_tokens.unwrap_or(4096),
+                "messages": [{ "role": "user", "content": "hi" }],
+            });
+            if let Some(system) = system {
+                expected["system"] = serde_json::json!(system);
+            }
+            if let Some(temperature) = temperature {
+                expected["temperature"] = serde_json::json!(temperature);
+            }
+            assert_eq!(chat, expected, "chat request with temperature {temperature:?}");
+            assert_eq!(streaming, expected, "stream request with temperature {temperature:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn stream_concatenates_deltas_and_emits_done() {
         let srv = MockServer::start().await;
         Mock::given(method("POST"))
