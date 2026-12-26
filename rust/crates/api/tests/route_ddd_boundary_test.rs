@@ -7,6 +7,10 @@ use syn::visit::{self, Visit};
 
 #[path = "support/plugin_write_inventory.rs"]
 mod plugin_write_inventory;
+#[path = "support/repository_query_sites.rs"]
+mod repository_query_sites;
+#[path = "support/repository_scope_inventory.rs"]
+mod repository_scope_inventory;
 #[path = "support/repository_write_fingerprint.rs"]
 mod repository_write_fingerprint;
 #[path = "support/retention_write_inventory.rs"]

@@ -1,91 +1,28 @@
 use std::collections::BTreeMap;
 
-use quote::ToTokens;
-use syn::visit::{self, Visit};
-use syn::{Expr, ExprCall, File, ImplItem, Item, Lit};
+use syn::File;
 
+use super::repository_query_sites::{QuerySite, query_sites};
 use super::repository_write_fingerprint::{fingerprint, production_module};
 
 const SOURCE: &str = include_str!("../../src/repositories/plugin.rs");
 const INVENTORY: &str = include_str!("../fixtures/plugin-write-inventory.tsv");
 
-#[derive(Default)]
-struct QueryCalls(Vec<Option<String>>);
-
-impl<'ast> Visit<'ast> for QueryCalls {
-    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        if let Expr::Path(function) = &*call.func {
-            let path = &function.path.segments;
-            if path.len() == 2
-                && path[0].ident == "sqlx"
-                && matches!(path[1].ident.to_string().as_str(), "query" | "query_as" | "query_scalar")
-            {
-                let sql = call.args.first().and_then(|argument| match argument {
-                    Expr::Lit(literal) => match &literal.lit {
-                        Lit::Str(sql) => Some(sql.value()),
-                        _ => None,
-                    },
-                    _ => None,
-                });
-                self.0.push(sql);
-            }
-        }
-        visit::visit_expr_call(self, call);
-    }
-}
-
-struct WriteSite {
-    operation: &'static str,
-    table: String,
-    class: &'static str,
-    digest: String,
-}
-
-fn write_target(sql: &str) -> Result<Option<(&'static str, &str, &'static str)>, String> {
-    let words: Vec<_> = sql.split_whitespace().collect();
-    if sql.contains(';') {
-        return Err("unsupported multiple-statement SQL".into());
-    }
-    let (operation, table, class) = match words.as_slice() {
-        ["SELECT", ..] => return Ok(None),
-        ["UPDATE", table, ..] => ("UPDATE", *table, "tenant-scoped"),
-        ["DELETE", "FROM", table, ..] => ("DELETE", *table, "tenant-scoped"),
-        ["INSERT", "INTO", table, ..] if words.windows(2).any(|words| words == ["ON", "CONFLICT"]) => {
-            if !words.windows(2).any(|words| words == ["DO", "UPDATE"]) {
-                return Err("unsupported conflict clause".into());
-            }
-            ("INSERT ON CONFLICT DO UPDATE", *table, "tenant-scoped")
-        }
-        ["INSERT", "INTO", table, ..] => ("INSERT", *table, "plain-insert"),
-        _ => return Err("unsupported SQL statement".into()),
-    };
-    Ok(Some((operation, table, class)))
-}
-
-fn write_sites(module: &File) -> Result<BTreeMap<String, WriteSite>, String> {
-    let mut sites = BTreeMap::new();
-    for item in &module.items {
-        let Item::Impl(implementation) = item else { continue };
-        let owner = implementation.self_ty.to_token_stream();
-        for item in &implementation.items {
-            let ImplItem::Fn(method) = item else { continue };
-            let site = format!("{owner}::{}", method.sig.ident);
-            let mut queries = QueryCalls::default();
-            queries.visit_block(&method.block);
-            for query in queries.0 {
-                let sql = query.ok_or_else(|| format!("{site}: expected a SQL string literal"))?;
-                let Some((operation, table, class)) = write_target(&sql).map_err(|error| format!("{site}: {error}"))?
-                else {
-                    continue;
-                };
-                let write = WriteSite { operation, table: table.to_owned(), class, digest: fingerprint(method) };
-                if sites.insert(site.clone(), write).is_some() {
-                    return Err(format!("multiple plugin writes in {site}"));
-                }
-            }
+fn write_sites(module: &File) -> Result<BTreeMap<String, (QuerySite, &'static str)>, String> {
+    let mut writes = BTreeMap::new();
+    for (_, query) in query_sites(module)? {
+        let class = match query.operation {
+            "SELECT" => continue,
+            "INSERT" => "plain-insert",
+            "UPDATE" | "DELETE" | "INSERT ON CONFLICT DO UPDATE" => "tenant-scoped",
+            operation => return Err(format!("unsupported plugin query operation: {operation}")),
+        };
+        let owner = query.owner.clone();
+        if writes.insert(owner.clone(), (query, class)).is_some() {
+            return Err(format!("multiple plugin writes in {owner}"));
         }
     }
-    Ok(sites)
+    Ok(writes)
 }
 
 fn verify(source: &str, inventory: &str) -> Result<(), String> {
@@ -104,8 +41,9 @@ fn verify(source: &str, inventory: &str) -> Result<(), String> {
         let [site, operation, table, class, reviewed_digest, reason] = fields.as_slice() else {
             return Err(format!("invalid plugin inventory row: {row}"));
         };
-        let write = sites.remove(*site).ok_or_else(|| format!("unknown or repeated plugin inventory site: {site}"))?;
-        if (*operation, *table, *class) != (write.operation, write.table.as_str(), write.class)
+        let (write, expected_class) =
+            sites.remove(*site).ok_or_else(|| format!("unknown or repeated plugin inventory site: {site}"))?;
+        if (*operation, *table, *class) != (write.operation, write.table.as_str(), expected_class)
             || reason.trim().is_empty()
         {
             return Err(format!("plugin inventory classification changed: {site}"));
@@ -114,7 +52,7 @@ fn verify(source: &str, inventory: &str) -> Result<(), String> {
             return Err(format!("plugin write method changed: {site}\t{}", write.digest));
         }
     }
-    if let Some((site, write)) = sites.first_key_value() {
+    if let Some((site, (write, _))) = sites.first_key_value() {
         return Err(format!("plugin write missing from inventory: {site}\t{}", write.digest));
     }
     Ok(())
