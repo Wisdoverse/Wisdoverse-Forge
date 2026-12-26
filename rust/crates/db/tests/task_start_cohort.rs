@@ -53,7 +53,8 @@ async fn first_start_survives_retry_run_retention_and_source_deletion(pool: PgPo
         .unwrap();
     sqlx::query("INSERT INTO task_runs (organization_id,workspace_id,orchestration_task_id,agent_id,idempotency_key,status,started_at) VALUES ($1,$1,$2,$3,'attempt-one','failed',$4)")
         .bind(org).bind(task).bind(agent).bind(first).execute(&pool).await.unwrap();
-    sqlx::query("UPDATE orchestration_tasks SET status='queued',started_at=NULL,attempt=1 WHERE id=$1")
+    sqlx::query("UPDATE orchestration_tasks SET status='failed' WHERE id=$1").bind(task).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE orchestration_tasks SET status='blocked',started_at=NULL,attempt=1 WHERE id=$1")
         .bind(task)
         .execute(&pool)
         .await

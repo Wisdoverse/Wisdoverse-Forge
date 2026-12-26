@@ -249,12 +249,15 @@ async fn fail_task_commits_terminal_state_before_releasing_participant(pool: PgP
 #[sqlx::test(migrations = "../db/migrations")]
 async fn cancel_task_cancels_queued_work_without_touching_an_unrelated_participant(pool: PgPool) {
     let (org_id, user_id, agent_id) = seed_org_with_busy_participant(&pool).await;
-    let task_id = seed_working_task(&pool, org_id, user_id, agent_id).await;
-    sqlx::query("UPDATE orchestration_tasks SET status = 'queued', assigned_agent_id = NULL WHERE id = $1")
-        .bind(task_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let task_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO orchestration_tasks (organization_id, title, status, created_by)
+         VALUES ($1, 'terminal task', 'queued', $2) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed unassigned queued task");
     let scope = scope_for(org_id, user_id);
 
     let updated = service(pool.clone()).cancel_task(&scope, task_id).await.expect("cancel task");

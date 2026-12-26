@@ -1,4 +1,4 @@
-//! Migrations 110-113 make the database hold only known status words (#1409).
+//! Migrations 110-114 enforce known status words (#1409) and task status transitions (#1322).
 //!
 //! - 110: `orchestration_tasks.status` is one of `TaskStatus::ALL`; legacy `pending`
 //!   rows become `backlog`, which is also the SQL default.
@@ -6,6 +6,7 @@
 //! - 112: `job_queue.status` is `pending`, `running` or `dead`, the words the job
 //!   queue writes. No Rust type names that list, so the test spells it out.
 //! - 113: validates the three CHECKs.
+//! - 114: checks changed task statuses against `TaskStatus::can_move_to`.
 //!
 //! Each of 110-112 refuses to run, changing nothing, while its table stores an
 //! unknown status, and its error never prints the stored text.
@@ -156,15 +157,18 @@ async fn task_status(pool: &PgPool, title: &str) -> String {
         .unwrap()
 }
 
-async fn insert_titled_task(pool: &PgPool, seed: &Seed, title: &str, status: &str) {
-    sqlx::query("INSERT INTO orchestration_tasks (organization_id, title, created_by, status) VALUES ($1, $2, $3, $4)")
-        .bind(seed.org)
-        .bind(title)
-        .bind(seed.user)
-        .bind(status)
-        .execute(pool)
-        .await
-        .unwrap();
+async fn insert_titled_task(pool: &PgPool, seed: &Seed, title: &str, status: &str) -> (Uuid, i64) {
+    sqlx::query_as(
+        "INSERT INTO orchestration_tasks (organization_id, title, created_by, status)
+         VALUES ($1, $2, $3, $4) RETURNING id, row_version",
+    )
+    .bind(seed.org)
+    .bind(title)
+    .bind(seed.user)
+    .bind(status)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 async fn applied_version(pool: &PgPool) -> i64 {
@@ -206,6 +210,42 @@ async fn task_status_check_is_the_task_status_vocabulary(pool: PgPool) {
         &["pending", "Backlog", "shipped"],
     )
     .await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn task_status_updates_match_the_core_move_table(pool: PgPool) {
+    let seed = seed(&pool).await;
+    for old in TaskStatus::ALL {
+        for new in TaskStatus::ALL {
+            let pair = format!("{old} -> {new}");
+            let (id, version) = insert_titled_task(&pool, &seed, &pair, old.as_str()).await;
+            let update: Result<String, _> =
+                sqlx::query_scalar("UPDATE orchestration_tasks SET status = $2 WHERE id = $1 RETURNING status")
+                    .bind(id)
+                    .bind(new.as_str())
+                    .fetch_one(&pool)
+                    .await;
+            let (expected_status, expected_version) = if old == new || old.can_move_to(new) {
+                let status = update.unwrap_or_else(|err| panic!("{pair} must be accepted: {err}"));
+                assert_eq!(status, new.as_str(), "{pair}");
+                (new, version + 1)
+            } else {
+                let err = update.expect_err(&format!("{pair} must be rejected"));
+                let db = err.as_database_error().unwrap_or_else(|| panic!("{pair}: expected a database error: {err}"));
+                assert_eq!(db.code().as_deref(), Some(SQLSTATE_CHECK_VIOLATION), "{pair}");
+                assert_eq!(db.constraint(), Some("orchestration_tasks_status_transition_check"), "{pair}");
+                (old, version)
+            };
+            let (status, row_version): (String, i64) =
+                sqlx::query_as("SELECT status, row_version FROM orchestration_tasks WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(status, expected_status.as_str(), "{pair}");
+            assert_eq!(row_version, expected_version, "{pair}");
+        }
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -355,8 +395,9 @@ async fn upgrade_refuses_unknown_job_status(pool: PgPool) {
     assert_upgrade_refuses(&pool, "job_queue", 112, "completed").await;
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrations = false)]
 async fn rerun_of_110_repairs_pending_and_restores_the_task_check(pool: PgPool) {
+    migrate_to(&pool, 113).await;
     let seed = seed(&pool).await;
     sqlx::query("ALTER TABLE orchestration_tasks DROP CONSTRAINT orchestration_tasks_status_check")
         .execute(&pool)
@@ -379,8 +420,9 @@ async fn rerun_of_110_repairs_pending_and_restores_the_task_check(pool: PgPool) 
     assert_all_constraints(&pool, true).await;
 }
 
-#[sqlx::test(migrations = "./migrations")]
+#[sqlx::test(migrations = false)]
 async fn rerun_of_110_with_an_unknown_status_fails_and_changes_nothing(pool: PgPool) {
+    migrate_to(&pool, 113).await;
     let seed = seed(&pool).await;
     sqlx::query("ALTER TABLE orchestration_tasks DROP CONSTRAINT orchestration_tasks_status_check")
         .execute(&pool)
