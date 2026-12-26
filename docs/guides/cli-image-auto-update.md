@@ -220,6 +220,9 @@ auto-updater this DOES touch running agents, so it is operator-initiated and
 never `claude`. A roll of one agent = `stop` (removes its container, clears the
 container id) then `start` (recreates it from the resolved, now-updated image).
 
+After a restart, check **Restarted N of M agents** in the selected tool's row.
+The report below the tool list shows the individual outcomes.
+
 Safety:
 
 - **Idle-only**: working Agents are reported as `skippedBusy`. Before replacing

@@ -323,7 +323,7 @@
     },
     "ee8eb44f3b92e3e7c261bafd457bc6b628706a90": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_cli_restart_outcome_follows_confirmed_tool"
     },
     "50ed9461847a07e20556df75ec176ec9ecdd8593": {
       "class": "other-behavioural",
