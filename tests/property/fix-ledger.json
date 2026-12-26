@@ -71,11 +71,11 @@
     },
     "19979ef6e569385f41c8a18ee2984efd2a9e9a86": {
       "class": "concurrency-timing",
-      "property": null
+      "property": "prop_concurrency_timing_relay_monitor_uses_last_bounded_sample"
     },
     "5d8077afd0bd147c1f1b605240767d44d1c9ac3c": {
       "class": "concurrency-timing",
-      "property": null
+      "property": "prop_concurrency_timing_configured_relay_recovers_after_startup_outage"
     },
     "8d21a1d57e8640dbff3db4ffe7b6d2c1c2ac6754": {
       "class": "error-classification",

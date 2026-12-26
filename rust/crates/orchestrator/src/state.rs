@@ -538,17 +538,58 @@ impl OutboundMcp for FixedOutboundMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::realtime::Event;
+    use crate::realtime::tests::{Logs, fake_nats::FakeNats};
+    use serde_json::json;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn build_broadcaster_without_nats_url_degrades_gracefully_to_in_process() {
         // Graceful-degradation arm: with no NATS_URL the orchestrator must still
-        // boot and return a working in-process-only Broadcaster — no panic, no
-        // error, no NATS dependency. (The connect-failure arm needs a network
-        // and is intentionally not exercised here.)
+        // boot and return a working in-process-only Broadcaster.
         let config = Config { nats_url: None, ..Config::default() };
         let broadcaster = build_broadcaster(&config).await;
         // In-process fan-out still works with zero subscribers / no NATS.
         assert_eq!(broadcaster.client_count(), 0);
         assert_eq!(broadcaster.relay_status(), "disabled");
+    }
+
+    #[tokio::test]
+    async fn prop_concurrency_timing_configured_relay_recovers_after_startup_outage() {
+        let (logs, _guard) = Logs::capture();
+        let addr = FakeNats::unused_addr();
+        let config = Config { nats_url: Some(FakeNats::url_for(addr)), ..Config::default() };
+        let broadcaster = build_broadcaster(&config).await;
+        let org = "11111111-2222-3333-4444-555555555555";
+        let subject = "broadcast.11111111-2222-3333-4444-555555555555";
+        let event = |n| Event { kind: "workflow:status".into(), org_id: org.into(), payload: json!({ "n": n }) };
+        let (_id, mut local) = broadcaster.subscribe(org);
+
+        for n in 1..=3 {
+            broadcaster.broadcast(event(n));
+        }
+        for n in 1..=3 {
+            assert_eq!(local.try_recv().expect("local delivery during outage").payload, json!({ "n": n }));
+        }
+
+        let mut fake = FakeNats::start_at(addr).await;
+        let connected = logs.wait_for_startup_recovery().await;
+        broadcaster.broadcast(event(4));
+        assert_eq!(local.try_recv().expect("local delivery after server startup").payload, json!({ "n": 4 }));
+        if connected.is_ok() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                while !fake.published(subject).iter().any(|event| event["payload"]["n"] == 4) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+        }
+        fake.stop().await;
+        assert!(
+            connected.is_ok(),
+            "configured relay never completed a handshake with the delayed server ({} TCP connections accepted)",
+            fake.accepted_connections(),
+        );
+        assert_eq!(fake.published(subject), [json!({"type": "workflow:status", "orgId": org, "payload": {"n": 4}})]);
     }
 }

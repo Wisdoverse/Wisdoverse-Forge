@@ -176,6 +176,20 @@ the same Docker recipe. Export its URL as `NATS_BOOT_TEST_URL` and run
 The property requires a fresh broker and verifies provisioning against its real
 stored messages. CI starts both brokers and runs the property in the workspace tests.
 
+### Orchestrator realtime relay recovery
+
+From `rust/`, run the two recovery properties with the Rust toolchain installed.
+The startup case opens and closes its own loopback NATS stand-in.
+
+```sh
+cargo test --locked -p agentforge-orchestrator --lib prop_concurrency_timing_configured_relay_recovers_after_startup_outage
+cargo test --locked -p agentforge-orchestrator --lib prop_concurrency_timing_relay_monitor_uses_last_bounded_sample
+```
+
+The startup case checks ordered local delivery throughout an outage and one
+new NATS publication after recovery. The monitor case checks both connection
+directions and records one transition after at most four live-state samples.
+
 ### Clone image integration tests
 
 With Docker running and access to the public Git fixture, run `make build-clone` at the repository root.
