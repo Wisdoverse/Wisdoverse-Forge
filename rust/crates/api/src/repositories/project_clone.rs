@@ -220,7 +220,7 @@ impl ProjectCloneRepository {
         .await?;
 
         if let Some(ref attempt_row) = row {
-            Self::set_project_clone_status_tx(&mut tx, attempt_row.project_id.as_uuid(), CloneStatus::Cloning).await?;
+            Self::set_project_clone_status_tx(&mut tx, attempt_row, CloneStatus::Cloning).await?;
         }
         tx.commit().await?;
         Ok(row)
@@ -369,7 +369,7 @@ impl ProjectCloneRepository {
 
         if let Some(ref attempt_row) = row {
             // A cancelled latest attempt collapses the project summary to `none`.
-            Self::set_project_clone_status_tx(&mut tx, attempt_row.project_id.as_uuid(), CloneStatus::None).await?;
+            Self::set_project_clone_status_tx(&mut tx, attempt_row, CloneStatus::None).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -442,7 +442,7 @@ impl ProjectCloneRepository {
         .await?;
 
         if let Some(ref attempt_row) = row {
-            Self::set_project_clone_status_tx(&mut tx, attempt_row.project_id.as_uuid(), CloneStatus::Ready).await?;
+            Self::set_project_clone_status_tx(&mut tx, attempt_row, CloneStatus::Ready).await?;
         }
         tx.commit().await?;
         Ok(row.is_some())
@@ -492,7 +492,7 @@ impl ProjectCloneRepository {
             .await?;
 
         if let Some(ref attempt_row) = row {
-            Self::set_project_clone_status_tx(tx, attempt_row.project_id.as_uuid(), CloneStatus::Ready).await?;
+            Self::set_project_clone_status_tx(tx, attempt_row, CloneStatus::Ready).await?;
         }
         Ok(row.is_some())
     }
@@ -527,7 +527,7 @@ impl ProjectCloneRepository {
         .await?;
 
         if let Some(ref attempt_row) = row {
-            Self::set_project_clone_status_tx(&mut tx, attempt_row.project_id.as_uuid(), CloneStatus::Failed).await?;
+            Self::set_project_clone_status_tx(&mut tx, attempt_row, CloneStatus::Failed).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -638,7 +638,7 @@ impl ProjectCloneRepository {
         .await?;
 
         // Mirror the project summary back to `queued` so the UI shows a retry.
-        Self::set_project_clone_status_tx(&mut tx, project_id, CloneStatus::Queued).await?;
+        Self::set_project_clone_status_tx(&mut tx, previous, CloneStatus::Queued).await?;
         tx.commit().await?;
         Ok(Some(attempt_num))
     }
@@ -938,15 +938,16 @@ impl ProjectCloneRepository {
     /// Set the denormalized `projects.clone_status` within a caller transaction.
     async fn set_project_clone_status_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        project_id: Uuid,
+        attempt: &ProjectCloneAttempt,
         status: CloneStatus,
     ) -> AppResult<()> {
         sqlx::query(
             r#"UPDATE projects SET clone_status = $2, updated_at = now()
-                WHERE id = $1 AND deleted_at IS NULL"#,
+                WHERE id = $1 AND organization_id = $3 AND deleted_at IS NULL"#,
         )
-        .bind(project_id)
+        .bind(attempt.project_id.as_uuid())
         .bind(status.as_str())
+        .bind(attempt.organization_id.as_uuid())
         .execute(&mut **tx)
         .await?;
         Ok(())
@@ -968,5 +969,80 @@ fn reconcile_candidate(row: ProjectCloneAttempt) -> ReconcileCandidate {
         provider: row.provider,
         container_id: row.container_id,
         materialized_at: row.materialized_at,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn seed_attempt(pool: &PgPool) -> ProjectCloneAttempt {
+        sqlx::query_as(
+            "WITH org AS (
+                 INSERT INTO organizations (name, slug) VALUES ('Clone fixture', $1) RETURNING id
+             ), workspace AS (
+                 INSERT INTO workspaces (organization_id, name) SELECT id, 'Workspace' FROM org RETURNING id
+             ), team AS (
+                 INSERT INTO public.teams (organization_id, name, slug)
+                 SELECT id, 'Team', 'team' FROM org RETURNING id
+             ), project AS (
+                 INSERT INTO projects (organization_id, workspace_id, team_id, name, slug, clone_status)
+                 SELECT org.id, workspace.id, team.id, 'Project', 'project', 'queued' FROM org, workspace, team
+                 RETURNING id, organization_id, workspace_id
+             )
+             INSERT INTO project_clone_attempts (organization_id, workspace_id, project_id, attempt, repository_url, status)
+             SELECT organization_id, workspace_id, id, 1, 'https://example.com/repo.git', 'queued' FROM project
+             RETURNING *",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn project_snapshot(pool: &PgPool, project: ProjectId) -> (String, DateTime<Utc>) {
+        sqlx::query_as("SELECT clone_status, updated_at FROM projects WHERE id = $1")
+            .bind(project.as_uuid())
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn clone_status_mirror_requires_attempt_organization_and_live_project(pool: PgPool) {
+        let own = seed_attempt(&pool).await;
+        let other = seed_attempt(&pool).await;
+        let before_own = project_snapshot(&pool, own.project_id).await;
+        let before_other = project_snapshot(&pool, other.project_id).await;
+        let mismatched = ProjectCloneAttempt { project_id: other.project_id, ..own.clone() };
+        let mut tx = pool.begin().await.unwrap();
+        ProjectCloneRepository::set_project_clone_status_tx(&mut tx, &mismatched, CloneStatus::Failed).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(project_snapshot(&pool, own.project_id).await, before_own);
+        assert_eq!(project_snapshot(&pool, other.project_id).await, before_other);
+
+        let repo = ProjectCloneRepository::new(pool.clone());
+        let claimed = repo
+            .claim_for_cloning(own.project_id.as_uuid(), own.attempt, "fixture", None, Utc::now())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(project_snapshot(&pool, own.project_id).await.0, "cloning");
+
+        sqlx::query("UPDATE projects SET deleted_at = now() WHERE id = $1")
+            .bind(own.project_id.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let before_deleted = project_snapshot(&pool, own.project_id).await;
+        repo.cancel_attempt(claimed.id, "Project was removed").await.unwrap();
+        let cancelled = repo
+            .find_attempt(own.organization_id.as_uuid(), own.project_id.as_uuid(), own.attempt)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cancelled.status, "cancelled");
+        assert_eq!(project_snapshot(&pool, own.project_id).await, before_deleted);
+        assert_eq!(project_snapshot(&pool, other.project_id).await, before_other);
     }
 }
