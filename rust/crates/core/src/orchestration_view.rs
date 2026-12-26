@@ -11,7 +11,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{AppResult, ErrorKind, TaskStatus};
+use crate::{AppResult, ErrorKind, ParticipantStatus, TaskStatus};
 
 const VALID_BLOCKED_REASONS: &[&str] = &[
     "waiting_agent",
@@ -102,9 +102,9 @@ impl BlockedTaskPolicy {
 
     pub fn waiting_agent_metadata(available: i64, busy: i64, offline: i64) -> Value {
         json!({
-            "available": available,
-            "busy": busy,
-            "offline": offline,
+            (ParticipantStatus::Available.as_str()): available,
+            (ParticipantStatus::Busy.as_str()): busy,
+            (ParticipantStatus::Offline.as_str()): offline,
         })
     }
 
@@ -165,8 +165,14 @@ impl BlockedTaskPolicy {
 
         match reason {
             "waiting_agent" => {
-                let busy = metadata.and_then(|m| m.get("busy")).and_then(|v| v.as_i64()).unwrap_or(0);
-                let offline = metadata.and_then(|m| m.get("offline")).and_then(|v| v.as_i64()).unwrap_or(0);
+                let busy = metadata
+                    .and_then(|m| m.get(ParticipantStatus::Busy.as_str()))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let offline = metadata
+                    .and_then(|m| m.get(ParticipantStatus::Offline.as_str()))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
                 if busy + offline == 0 {
                     "等待 agent：当前组织内没有注册的 participant".into()
                 } else {

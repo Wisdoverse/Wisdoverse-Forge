@@ -1371,12 +1371,6 @@ impl OrchestrationService {
             .collect())
     }
 
-    /// Org-scoped queued-wait predictions for the given task ids.
-    ///
-    /// One queue snapshot + one median-duration query per read. Position is
-    /// measured inside the task's own dispatch lane — the same agent for
-    /// assigned tasks, the shared pool for unassigned ones — matching the
-    /// order the auto-dispatcher actually drains (`urgent` first, then age).
     async fn queued_wait_estimates(
         &self,
         scope: &TenantScope,
@@ -1385,23 +1379,18 @@ impl OrchestrationService {
         if task_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let queue = self.task_repo.queued_tasks_ordered(scope).await?;
-        if queue.is_empty() {
+        let positions = self.task_repo.queued_task_positions(scope, task_ids).await?;
+        if positions.is_empty() {
             return Ok(HashMap::new());
         }
         let typical = self.task_repo.typical_wait_seconds(scope).await?;
-        let wanted: std::collections::HashSet<Uuid> = task_ids.iter().copied().collect();
-        let mut positions: HashMap<Option<Uuid>, u32> = HashMap::new();
-        let mut estimates = HashMap::new();
-        for key in &queue {
-            let lane = key.assigned_agent_id.map(|a| a.as_uuid());
-            let position = positions.entry(lane).or_insert(0);
-            *position += 1;
-            if wanted.contains(&key.id) {
-                estimates.insert(key.id, TaskWaitEstimatePolicy::estimate(*position, typical));
-            }
-        }
-        Ok(estimates)
+        positions
+            .into_iter()
+            .map(|(id, position)| {
+                let position = u32::try_from(position).map_err(anyhow::Error::new)?;
+                Ok((id, TaskWaitEstimatePolicy::estimate(position, typical)))
+            })
+            .collect()
     }
 
     /// Single-task summary helper that resolves the assigned agent name lazily.

@@ -662,3 +662,6 @@ async fn task_patch_route_keeps_lane_priority_and_unassign_payloads(pool: PgPool
     .expect("check for dispatch side effects");
     assert_eq!(effects, (false, false));
 }
+
+#[path = "orchestration_blocked_reasons_test/retry.rs"]
+mod retry;

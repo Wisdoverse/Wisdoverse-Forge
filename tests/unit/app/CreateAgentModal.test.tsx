@@ -1125,6 +1125,70 @@ describe('CreateAgentModal', () => {
     expect(screen.queryByText(new RegExp(['Local', 'agent'].join(' '), 'i'))).toBeNull()
   })
 
+  test('prop_ui_state_agent_modal_loads_providers_once_per_open', () => {
+    const { loadProviders: previousLoadProviders } = useSettingsStore.getState()
+    const { setCreateModalOpen } = useAgentsStore.getState()
+    const providers = [
+      {
+        id: 'provider-1',
+        provider: 'openai' as const,
+        displayName: 'OpenAI',
+        model: 'gpt-5.5',
+        priority: 1,
+        isEnabled: true,
+        isDefault: true,
+        lastTestStatus: 'passed' as const,
+      },
+    ]
+    const loadProviders = vi.fn(async () => {
+      useSettingsStore.setState({ providersLoading: true })
+    })
+    setCreateModalOpen(false)
+    useSettingsStore.setState({ loadProviders })
+    try {
+      render(<CreateAgentModal />)
+      expect(loadProviders, 'closed and empty').not.toHaveBeenCalled()
+
+      act(() => {
+        useSettingsStore.setState({ providers })
+        setCreateModalOpen(true)
+      })
+      expect(loadProviders, 'already populated').not.toHaveBeenCalled()
+
+      act(() => {
+        setCreateModalOpen(false)
+        useSettingsStore.setState({ providers: [], providersLoading: true })
+      })
+      act(() => setCreateModalOpen(true))
+      expect(loadProviders, 'already loading').not.toHaveBeenCalled()
+
+      act(() => setCreateModalOpen(false))
+      act(() => useSettingsStore.setState({ providersLoading: false }))
+      expect(loadProviders, 'finished loading while closed').not.toHaveBeenCalled()
+
+      act(() => setCreateModalOpen(true))
+      expect(loadProviders, 'opened with an empty idle store').toHaveBeenCalledTimes(1)
+      expect(useSettingsStore.getState().providersLoading).toBe(true)
+      act(() => useSettingsStore.setState({ providers: [], providersLoading: false }))
+      expect(loadProviders, 'empty completion during the same open').toHaveBeenCalledTimes(1)
+
+      act(() => setCreateModalOpen(false))
+      act(() => setCreateModalOpen(true))
+      expect(loadProviders, 'reopened with an empty idle store').toHaveBeenCalledTimes(2)
+      act(() => useSettingsStore.setState({ providers, providersLoading: false }))
+
+      fireEvent.click(screen.getByRole('radio', { name: /simple chat agent/i }))
+      const provider = screen.getByLabelText(/^ai service$/i)
+      const option = within(provider).getByRole('option', { name: /openai/i })
+      expect(option).toHaveValue('provider-1')
+      expect(option).toBeVisible()
+      expect(loadProviders, 'successful completion').toHaveBeenCalledTimes(2)
+    } finally {
+      cleanup()
+      useSettingsStore.setState({ loadProviders: previousLoadProviders })
+    }
+  }, 30_000)
+
   test('defaults to simple chat agent when a verified provider exists', async () => {
     const createAgent = vi.fn().mockResolvedValue(true)
     useAgentsStore.setState({ createAgent } as never)

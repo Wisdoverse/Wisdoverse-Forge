@@ -1,12 +1,12 @@
 use std::time::{Duration, Instant};
 
-use agentforge_core::RuntimeKind;
 use agentforge_core::clone_protocol::{
     CLONE_JOB_MAX_ATTEMPTS, CLONE_JOB_QUEUE, CLONE_OUTBOX_AGGREGATE_TYPE, CloneOutboxPayload,
 };
 use agentforge_core::orchestration_protocol::{
     SignedEnvelope, TaskAssignment, assign_subject, assign_subject_kind, container_generation_fingerprint,
 };
+use agentforge_core::{RuntimeKind, TaskStatus};
 use agentforge_db::entities::OrchestrationOutbox;
 use anyhow::{Context, Result, anyhow};
 use async_nats::{Client, jetstream};
@@ -190,7 +190,7 @@ fn assignment_state_retirement_reason(
     let Some(task) = task else {
         return Some(AssignmentRetirementReason::TaskMissing);
     };
-    if task.status != "working" {
+    if task.status != TaskStatus::Working.as_str() {
         return Some(AssignmentRetirementReason::TaskNotWorking);
     }
     if !task.lease_current {

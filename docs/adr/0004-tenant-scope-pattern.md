@@ -158,6 +158,23 @@ Reviewers verify the operation, table, and reason from the source. If a change
 introduces a write outside that shape or multiple targets at one binding,
 extend the inventory and guard before accepting the new module fingerprint.
 
+### Plugin write inventory
+
+The [plugin write inventory](../../rust/crates/api/tests/fixtures/plugin-write-inventory.tsv)
+covers the plugin table update and delete and the Agent override delete and
+conflict update in `rust/crates/api/src/repositories/plugin.rs`. It records the
+plain plugin creation INSERT separately because it creates a row without an
+update or conflict branch.
+
+From `rust/`, run
+`cargo test -p agentforge-api --test route_ddd_boundary_test plugin_inventory_`.
+Both tests should pass. The guard checks the operation and table in the
+module's direct SQLx literals and pins the write methods, including their
+binds, as well as the complete production module. When changing a query or
+its callers, review its organization authority and recorded reason before
+refreshing either fingerprint. The guard detects source drift. PostgreSQL
+behavior and the authority behind the bindings require separate verification.
+
 ## Consequences
 
 - Cross-tenant data leaks require active circumvention, not omission. A new
