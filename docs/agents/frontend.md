@@ -52,6 +52,7 @@ Review expectations, which the checker does not enforce:
 - Use Tone.js synthesis for sounds.
 - Unless the product requirement explicitly changes, do not add audio files.
 - Apply the [writing guide](writing.md) to UI copy and errors.
+  Git credentials, platform keys, provider settings, and SSH keys share error parsing in `settingsError.ts`. Choose action-specific copy in each formatter.
 - Run the applicable checks from the [validation table](workflow.md#validation).
 
 Cold route chunks can exceed Playwright's default 15-second action timeout.

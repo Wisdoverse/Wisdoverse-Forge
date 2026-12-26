@@ -160,4 +160,21 @@ describe('sshKeysErrorMessage', () => {
     expect(message).not.toContain('Try to')
     expect(message).not.toContain('parser')
   })
+
+  test.each([
+    {
+      scenario: 'the session expires during a save',
+      error: 'HTTP 401: Unauthorized while saving code access for SSH links',
+      expected:
+        'Sign in again, then save this code access for SSH links again. Your sign-in expired.',
+    },
+    {
+      scenario: 'the SSH access service is unavailable during removal',
+      error: 'HTTP 503: Could not remove access for SSH links',
+      expected:
+        'Open Settings and code access for SSH links again, then remove this code access for SSH links again. If it still fails, ask an owner or admin to check code access for SSH links.',
+    },
+  ])('offers a recovery step when $scenario', ({ error, expected }) => {
+    expectBeginnerMessage(sshKeysErrorMessage(error), expected)
+  })
 })
