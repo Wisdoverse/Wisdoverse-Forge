@@ -22,7 +22,7 @@
 use agentforge_api::repositories::orchestration::{CreateTaskRow, OrchestrationTaskRepository};
 use agentforge_api::test_support::{app_state_with_mock_provider, tenant_scope_for_ids};
 use agentforge_api::testing::self_fix_review::{approve, repository_setup, review_fields};
-use agentforge_core::{ErrorKind, TenantScope};
+use agentforge_core::{ErrorKind, TaskStatus, TenantScope};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -65,7 +65,7 @@ fn base_row(title: &str, self_fix: bool) -> CreateTaskRow<'_> {
         params: None,
         assigned_agent_id: None,
         parent_task_id: None,
-        initial_status: "backlog",
+        initial_status: TaskStatus::Backlog,
         initial_blocked_reason: None,
         initial_blocked_metadata: None,
         requires_approval: false,

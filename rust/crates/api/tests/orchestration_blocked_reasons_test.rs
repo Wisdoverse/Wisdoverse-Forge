@@ -4,12 +4,18 @@
 //! that put tasks into each blocked reason. These tests cover the non-agent
 //! reasons so future changes cannot regress them into display-only states.
 
-use agentforge_api::repositories::orchestration::{OrchestrationTaskRepository, ParticipantRepository, UpdateTaskRow};
+use agentforge_api::create_router;
+use agentforge_api::repositories::orchestration::{
+    OrchestrationTaskRepository, ParticipantRepository, TaskPatchGuard, UpdateTaskRow,
+};
 use agentforge_api::services::orchestration::{OrchestrationService, task_summary};
-use agentforge_api::test_support::tenant_scope_for_ids;
-use agentforge_core::{AgentId, TenantScope, UserId};
-use serde_json::json;
+use agentforge_api::test_support::{app_state_with_mock_provider, mint_test_jwt, tenant_scope_for_ids};
+use agentforge_core::{AgentId, ErrorKind, TaskStatus, TenantScope, UserId};
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use serde_json::{Value, json};
 use sqlx::PgPool;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 async fn seed_org_user(pool: &PgPool) -> (Uuid, Uuid) {
@@ -441,10 +447,19 @@ async fn stale_patch_block_and_retry_writes_preserve_newer_lifecycle_state(pool:
     let scope = scope_for(org_id, user_id);
     let repo = OrchestrationTaskRepository::new(pool.clone());
 
-    let patch_id = seed_working_task(&pool, org_id, user_id, None).await;
+    let patch_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO orchestration_tasks (id, organization_id, title, status, created_by) VALUES ($1, $2, 'patch race', 'queued', $3)",
+    )
+    .bind(patch_id)
+    .bind(org_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     let stale_patch = repo.find_by_id(&scope, patch_id).await.unwrap();
     sqlx::query(
-        "UPDATE orchestration_tasks SET status = 'completed', completed_at = NOW(), updated_at = NOW() + INTERVAL '1 second' WHERE id = $1",
+        "UPDATE orchestration_tasks SET status = 'canceled', canceled_at = NOW(), updated_at = NOW() + INTERVAL '1 second' WHERE id = $1",
     )
     .bind(patch_id)
     .execute(&pool)
@@ -455,15 +470,20 @@ async fn stale_patch_block_and_retry_writes_preserve_newer_lifecycle_state(pool:
             &scope,
             patch_id,
             UpdateTaskRow {
-                status: Some("backlog".into()),
-                expected_status: Some(stale_patch.status),
-                expected_row_version: Some(stale_patch.row_version),
+                guard: Some(TaskPatchGuard {
+                    expected_status: TaskStatus::Queued,
+                    expected_row_version: stale_patch.row_version,
+                    next_status: Some(TaskStatus::Backlog),
+                }),
                 ..Default::default()
             },
         )
         .await;
-    assert!(patch.is_err(), "stale lane patch must conflict");
-    assert_eq!(task_status(&pool, patch_id).await, "completed");
+    assert!(
+        matches!(patch.map_err(|err| err.kind), Err(ErrorKind::Conflict(_))),
+        "stale lane patch must be a patch conflict"
+    );
+    assert_eq!(task_status(&pool, patch_id).await, "canceled");
 
     let block_id = Uuid::new_v4();
     sqlx::query(
@@ -504,7 +524,141 @@ async fn stale_patch_block_and_retry_writes_preserve_newer_lifecycle_state(pool:
     .execute(&pool)
     .await
     .unwrap();
-    let retry = repo.retry(&scope, retry_id, "canceled", stale_retry.row_version, "backlog", None, None).await;
+    let retry = repo
+        .retry(&scope, retry_id, TaskStatus::Canceled, stale_retry.row_version, TaskStatus::Backlog, None, None)
+        .await;
     assert!(retry.is_err(), "stale retry must not match a later canceled generation");
     assert_eq!(task_status(&pool, retry_id).await, "canceled");
+}
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn patch_checks_status_and_row_version_independently(pool: PgPool) {
+    let (org_id, user_id) = seed_org_user(&pool).await;
+    let scope = scope_for(org_id, user_id);
+    let repo = OrchestrationTaskRepository::new(pool.clone());
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO orchestration_tasks (organization_id, title, status, created_by)
+         VALUES ($1, 'Guarded PATCH', 'queued', $2) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed queued task");
+    let patch = |expected_status, expected_row_version, next_status| {
+        repo.patch(
+            &scope,
+            id,
+            UpdateTaskRow {
+                guard: Some(TaskPatchGuard { expected_status, expected_row_version, next_status: Some(next_status) }),
+                ..Default::default()
+            },
+        )
+    };
+    let original = repo.find_by_id(&scope, id).await.expect("read queued task");
+    let wrong_status = patch(TaskStatus::Blocked, original.row_version, TaskStatus::Backlog)
+        .await
+        .expect_err("wrong expected status with current version must conflict");
+    assert!(matches!(wrong_status.kind, ErrorKind::Conflict(_)));
+    let unchanged = repo.find_by_id(&scope, id).await.expect("reread after wrong status");
+    assert_eq!((unchanged.status, unchanged.row_version), (original.status, original.row_version));
+
+    let edited = repo
+        .patch(&scope, id, UpdateTaskRow { priority: Some("high".into()), ..Default::default() })
+        .await
+        .expect("patch priority without a status guard");
+    assert_eq!((edited.status.as_str(), edited.row_version), ("queued", original.row_version + 1));
+    let old_version = patch(TaskStatus::Queued, original.row_version, TaskStatus::Backlog)
+        .await
+        .expect_err("same status with an old version must conflict");
+    assert!(matches!(old_version.kind, ErrorKind::Conflict(_)));
+    let unchanged = repo.find_by_id(&scope, id).await.expect("reread after stale version");
+    assert_eq!(
+        (unchanged.status.as_str(), unchanged.priority.as_str(), unchanged.row_version),
+        ("queued", "high", edited.row_version)
+    );
+
+    let left = patch(TaskStatus::Queued, edited.row_version, TaskStatus::Backlog).await.expect("move to backlog");
+    let returned = patch(TaskStatus::Backlog, left.row_version, TaskStatus::Queued).await.expect("move back to queued");
+    assert_eq!(returned.row_version, edited.row_version + 2);
+    let returned_status = patch(TaskStatus::Queued, edited.row_version, TaskStatus::Backlog)
+        .await
+        .expect_err("returning to the expected status does not restore an old version");
+    assert!(matches!(returned_status.kind, ErrorKind::Conflict(_)));
+    let unchanged = repo.find_by_id(&scope, id).await.expect("reread after returning to queued");
+    assert_eq!(
+        (unchanged.status.as_str(), unchanged.priority.as_str(), unchanged.row_version),
+        ("queued", "high", returned.row_version)
+    );
+}
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn task_patch_route_keeps_lane_priority_and_unassign_payloads(pool: PgPool) {
+    let (org_id, user_id) = seed_org_user(&pool).await;
+    let group_id = seed_group(&pool, org_id, user_id).await;
+    let agent_id = seed_participant(&pool, org_id, user_id, "available").await;
+    let task: Uuid = sqlx::query_scalar(
+        "INSERT INTO orchestration_tasks (organization_id, group_id, title, status, created_by, assigned_agent_id)
+         VALUES ($1, $2, 'Patch route', 'queued', $3, $4) RETURNING id",
+    )
+    .bind(org_id)
+    .bind(group_id)
+    .bind(user_id)
+    .bind(agent_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed queued task with assignee");
+    let app = create_router(app_state_with_mock_provider(pool.clone(), "mock", "ok").await);
+    let jwt = mint_test_jwt(org_id, user_id, "owner");
+    let patch = async |id, body: Value| {
+        let request = Request::patch(format!("/api/v1/orchestration/tasks/{id}"))
+            .header("authorization", format!("Bearer {jwt}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("build task PATCH");
+        let response = app.clone().oneshot(request).await.expect("call task PATCH");
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 64 * 1024).await.expect("read task PATCH response");
+        let json: Value = serde_json::from_slice(&bytes).expect("decode task PATCH response");
+        (status, json)
+    };
+    for (body, expected_state, expected_priority, expected_assignee) in [
+        (json!({"state": "backlog"}), "backlog", "normal", Some(agent_id)),
+        (json!({"priority": "high"}), "backlog", "high", Some(agent_id)),
+        (json!({"assignedTo": ""}), "backlog", "high", None),
+    ] {
+        let (status, payload) = patch(task, body).await;
+        assert_eq!(status, StatusCode::OK, "{payload}");
+        let response = &payload["task"];
+        assert_eq!(response["state"], expected_state);
+        assert_eq!(response["priority"], expected_priority);
+        assert_eq!(response["assignedTo"], json!(expected_assignee));
+    }
+    let scope = scope_for(org_id, user_id);
+    let stored = OrchestrationTaskRepository::new(pool.clone()).find_by_id(&scope, task).await.expect("read task");
+    assert_eq!(
+        (stored.status.as_str(), stored.priority.as_str(), stored.assigned_agent_id, stored.row_version),
+        ("backlog", "high", None, 3)
+    );
+
+    let working = seed_working_task(&pool, org_id, user_id, Some(agent_id)).await;
+    let (status, payload) = patch(working, json!({"assignedTo": ""})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+    let assignment: Option<Uuid> =
+        sqlx::query_scalar("SELECT assigned_agent_id FROM orchestration_tasks WHERE id = $1")
+            .bind(working)
+            .fetch_one(&pool)
+            .await
+            .expect("read working assignee");
+    assert_eq!(assignment, Some(agent_id));
+    assert_eq!(participant_status(&pool, agent_id).await, "available");
+    let effects: (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM task_runs WHERE organization_id = $1),
+                EXISTS (SELECT 1 FROM orchestration_outbox WHERE organization_id = $1)",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("check for dispatch side effects");
+    assert_eq!(effects, (false, false));
 }
