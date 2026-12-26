@@ -892,18 +892,6 @@ fn from_impl_input_type(line: &str) -> Option<&str> {
     Some(&after[..end])
 }
 
-// ── #1322: task and participant statuses use the shared types ────────────────
-// `agentforge_core::{TaskStatus, ParticipantStatus}` own the status vocabularies.
-// Each Rust file in the documented API, jobs and core scopes is checked on
-// its own. Every string, byte-string
-// and C-string literal token is checked, whatever syntax position it sits in. A
-// literal whose value is exactly a task or participant status word is a hit.
-// The only code left out is code that itself carries `cfg(test)` or
-// `cfg(all(.., test, ..))`: an item, statement or inline module with that
-// attribute, or a whole file with the inner attribute `#![cfg(test)]`. How a
-// file is declared, pathed or included does not matter. SQL text and messages
-// are longer strings, so they never match.
-
 const TASK_STATUS_LITERALS: [&str; 7] = ["backlog", "queued", "working", "blocked", "completed", "failed", "canceled"];
 const PARTICIPANT_STATUS_LITERALS: [&str; 3] = ["available", "busy", "offline"];
 
@@ -1041,8 +1029,6 @@ const OTHER_STATUS_VOCABULARIES: &[(&str, &str, usize, &str)] = &[
     ("domain/self_fix.rs", r#"_ => "failed","#, 1, "self-fix merge metric outcome"),
 ];
 
-/// The jobs crate owns these other vocabularies. Paths here are relative
-/// to jobs/src and cannot exempt an equal line in a different crate.
 const JOBS_OTHER_STATUS_VOCABULARIES: &[(&str, &str, usize, &str)] = &[
     (
         "cli_image_updater.rs",
