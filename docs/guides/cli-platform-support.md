@@ -264,6 +264,19 @@ The command shows your user ID, organization ID, and role in the current organiz
 For scripts, use `agentforge whoami --output json`.
 The JSON result also includes the platform administrator flag and the WebSocket protocol version.
 
+## Filter Agent output
+
+Install the Platform CLI and sign in to a Forge server that has Agents you can
+view. This command works in Bash, zsh, and PowerShell.
+
+```sh
+agentforge agents list --jq '.[].name'
+```
+
+Expect one Agent name per line. The filter prints strings as text and other
+results as compact JSON. A filter that matches no values prints nothing. Run
+`agentforge agents list` to see which Agents the server returned.
+
 ## Exit Codes
 
 The Platform CLI (`agentforge`) exits with one of these codes. `agentforge --help`
@@ -307,12 +320,22 @@ The PR description should include:
 ### CLI command contract tests
 
 From `rust/`, run `cargo test --locked -p agentforge-cli --test parity`.
-The suite builds the Rust CLI once and runs twelve cases against local HTTP fixtures.
+The suite builds the Rust CLI once and runs thirteen cases against local HTTP fixtures.
+The identity regression checks the registered endpoint and both output formats
+for member and owner responses.
 Set `AGENTFORGE_RUST_BIN` to an absolute path to reuse an existing Rust CLI build.
 Set `AGENTFORGE_GO_BIN` to an absolute path to add stdout and exit-code comparisons with a Go CLI.
 
 The `events stats` fixture covers the documented compatibility path.
 The Rust API currently has no handler for `GET /api/v1/events/stats`.
+
+From `rust/`, check the Agent-list output contract against a local API fixture.
+The focused regression covers raw names, compact JSON, empty results and
+filter output with either the JSON or table format selected.
+
+```sh
+cargo test --locked -p agentforge-cli --lib prop_contract_drift_jaq_preserves_stream_output
+```
 
 ### Native platform checks
 

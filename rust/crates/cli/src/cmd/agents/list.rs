@@ -96,4 +96,60 @@ mod tests {
         assert!(s.contains("\"id\": \"b\""), "stdout missing agent b: {s}");
         assert!(s.contains("\"total\": 2"), "stdout missing pagination: {s}");
     }
+
+    #[tokio::test]
+    async fn prop_contract_drift_jaq_preserves_stream_output() {
+        let agents = json!([
+            {"id":"a","name":"München \"Agent\"","status":"idle"},
+            {"id":"bb","name":"東京","status":"working"}
+        ]);
+        let populated: &[(&str, &str)] = &[
+            (".[].name", "München \"Agent\"\n東京\n"),
+            (
+                r#".[] | [.id, .status], (.status == "idle"), (.id | length), null"#,
+                "[\"a\",\"idle\"]\ntrue\n1\nnull\n[\"bb\",\"working\"]\nfalse\n2\nnull\n",
+            ),
+            ("map({id: .id})", "[{\"id\":\"a\"},{\"id\":\"bb\"}]\n"),
+            ("map(.id | length + 1)", "[2,3]\n"),
+            ("map(.id) | tojson", "[\"a\",\"bb\"]\n"),
+            (r#".[] | select(.status == "offline")"#, ""),
+        ];
+        let empty: &[(&str, &str)] = &[(".[]", ""), ("map(.id)", "[]\n")];
+
+        for (agents, cases) in [(agents, populated), (json!([]), empty)] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/agents"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok":true,"agents":agents})))
+                .expect(2 * cases.len() as u64)
+                .mount(&server)
+                .await;
+            let client = crate::client::Client::new(crate::client::ClientOptions {
+                server: server.uri(),
+                token: None,
+                timeout: std::time::Duration::from_secs(5),
+                insecure: false,
+                verbose: false,
+                debug: false,
+                trace: false,
+            })
+            .unwrap();
+            let mut ctx = CliContext {
+                client: Arc::new(client),
+                format: String::new(),
+                jq: String::new(),
+                cancel: tokio_util::sync::CancellationToken::new(),
+            };
+            for format in ["json", "table"] {
+                ctx.format = format.into();
+                for &(filter, expected) in cases {
+                    ctx.jq = filter.into();
+                    let mut out = Vec::new();
+                    let args = ListArgs { project: None, status: None, limit: 50, offset: 0 };
+                    run(args, &ctx, &mut out).await.unwrap_or_else(|err| panic!("{format}, {filter}: {err}"));
+                    assert_eq!(out.as_slice(), expected.as_bytes(), "{format}, {filter}");
+                }
+            }
+        }
+    }
 }
