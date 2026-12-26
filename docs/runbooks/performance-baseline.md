@@ -220,3 +220,19 @@ LIMIT 20;
 ```
 
 Record the PostgreSQL major version, statistics window, fixture, and request count with the ranking. Compare only equivalent workloads. Select the slowest measured path for the next change.
+
+## Known-Agent CI fixture build, December 26, 2026
+
+Keep the package-scoped Cargo invocation for the known-Agent NATS fixture.
+On the frozen #1536 source (`65409e96`), Cargo's unit graphs showed
+`test-support` on the fixture target in both builds. The workspace build also
+enabled `alloc`, `default`, `fast`, `pem`, and `pkcs8` on
+`ed25519-dalek`, and `alloc` and `precomputed-tables` on
+`curve25519-dalek`. Reusing the workspace binary would drop coverage of the
+package-scoped dependency configuration.
+
+The pinned nextest selector and summary pipeline passed a local probe with
+exactly one ordinary test and returned failure for empty and failing
+selections. The earlier #1536 hosted measurements cover clone and Redis.
+The known-Agent proposal stopped at the feature comparison, before any
+cold or warm timing runs.
