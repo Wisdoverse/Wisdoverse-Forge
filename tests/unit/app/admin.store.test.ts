@@ -725,6 +725,34 @@ describe('useAdminStore loading errors', () => {
     expect(health?.checks.redis?.status).toBe('up')
   })
 
+  test('prop_contract_drift_health_checks', async () => {
+    for (let bits = 0; bits < 16; bits++) {
+      resetAdminState()
+      authFetchMock.mockReset()
+      const checks = {
+        database: Boolean(bits & 1),
+        redis: Boolean(bits & 2),
+        nats: Boolean(bits & 4),
+        docker: Boolean(bits & 8),
+      }
+      const ok = checks.database && checks.nats
+      authFetchMock.mockResolvedValueOnce(
+        response(ok ? 200 : 503, { ok, status: ok ? 'ready' : 'degraded', checks })
+      )
+      await useAdminStore.getState().loadHealth()
+      const { health, healthError, healthLoading } = useAdminStore.getState()
+      expect(healthError).toBeNull()
+      expect(healthLoading).toBe(false)
+      expect(health?.status).toBe(ok ? 'healthy' : 'unhealthy')
+      expect(health?.checks).toEqual(
+        Object.fromEntries(
+          Object.entries(checks).map(([name, up]) => [name, { status: up ? 'up' : 'down' }])
+        )
+      )
+      expect(authFetchMock).toHaveBeenCalledExactlyOnceWith('/api/health', expect.anything())
+    }
+  })
+
   test('coerces malformed agent work check numbers to zeros', async () => {
     authFetchMock.mockResolvedValue(
       response(200, {

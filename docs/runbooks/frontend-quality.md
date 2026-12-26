@@ -294,3 +294,22 @@ the candidate branch at `a87957e5`.
 
 To repeat the comparison, use the same runner, authentication setup, browser
 version, and network profile for both revisions.
+
+## Readiness and Agent restart regression checks
+
+The readiness store presents the overall status and every dependency when
+`/api/health` returns a structured 200 or 503. The test covers all 16
+combinations of database, Redis, NATS, and Docker checks with database and NATS
+required.
+
+A failed Agent restart refreshes the container ID before publishing its error.
+The store test holds that refresh open and checks both a cleared and a
+replacement ID. The panel test checks each pair of restart outcomes and the
+reported counts for stopped, still running, and unconfirmed Agents.
+
+With repository dependencies installed, run the three suites from the root.
+Each suite should pass with its `prop_` test included.
+
+```sh
+npm run test:unit -- tests/unit/app/admin.store.test.ts tests/unit/app/agents.store.test.ts tests/unit/app/CliImagesPanel.test.tsx
+```
