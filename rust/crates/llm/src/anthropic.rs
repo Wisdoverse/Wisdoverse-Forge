@@ -388,9 +388,10 @@ data: {\"type\":\"message_stop\"}\n\n";
 
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 2 * cases.len());
-        for (pair, (temperature, max_tokens, system)) in requests.chunks_exact(2).zip(cases) {
-            let chat: serde_json::Value = pair[0].body_json().unwrap();
-            let mut streaming: serde_json::Value = pair[1].body_json().unwrap();
+        let (request_pairs, _) = requests.as_chunks::<2>();
+        for ([chat_request, stream_request], (temperature, max_tokens, system)) in request_pairs.iter().zip(cases) {
+            let chat: serde_json::Value = chat_request.body_json().unwrap();
+            let mut streaming: serde_json::Value = stream_request.body_json().unwrap();
             assert!(chat.get("stream").is_none());
             assert_eq!(streaming.as_object_mut().unwrap().remove("stream"), Some(serde_json::Value::Bool(true)));
 
