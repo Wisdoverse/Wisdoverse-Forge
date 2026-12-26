@@ -135,6 +135,29 @@ and never submit. The provider check covers opening with a populated, loading,
 or empty store, including empty completion and reopening. When loading
 succeeds, the configured service is available for a simple chat agent.
 
+## Theme, invoices, and Inbox regression checks
+
+Use Node.js 24 or later and install the locked dependencies with `npm ci`.
+From the repository root, run the three focused properties.
+
+```sh
+npm run test:unit -- tests/unit/app/ThemeProvider.test.tsx -t prop_ui_state_theme_preference_and_document_stay_in_sync
+npm run test:unit -- tests/unit/app/BillingBeginnerGuidance.test.tsx -t prop_ui_state_invoice_guidance_follows_each_row_status
+npm run test:unit -- tests/unit/app/InboxView.test.tsx -t prop_ui_state_empty_inbox_keeps_retry_available_until_updates_load
+```
+
+Each command should report one passing test.
+
+- #2 checks the theme provider when there is no prepaint attribute. The
+  displayed theme, document attribute, dark class, color scheme, and stored
+  preference agree through mount, system changes, and manual selection.
+- #448 checks that each of the five invoice statuses gives the appropriate
+  payment guidance in its own row, including when a displayed invoice changes
+  status.
+- #449 checks an initially empty Inbox after one or two saved-update failures.
+  The alert offers a retry after every failure. A successful retry shows the
+  saved update and clears the alert.
+
 ## Navigation request order
 
 For `selectOrg`, only the latest call starts project requests or publishes

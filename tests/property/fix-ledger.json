@@ -924,11 +924,11 @@
     },
     "80b7715f9ac7be5b82989e5da271569f8f9ea2bd": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_empty_inbox_keeps_retry_available_until_updates_load"
     },
     "08c4fa135f20cddc2b0019e74663acb0092aa404": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_invoice_guidance_follows_each_row_status"
     },
     "4c79a770f0737d316890e1256085cf834fdbb0f5": {
       "class": null,
@@ -1033,7 +1033,7 @@
     },
     "36710d4f6dc68a6fadf29458ee6d1ad6bf7973fa": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_theme_preference_and_document_stay_in_sync"
     },
     "d1f8f24b0791654034e40101cd4b3bedda41036f": {
       "class": "parsing-bounds",

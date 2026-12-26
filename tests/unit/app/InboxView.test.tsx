@@ -690,6 +690,50 @@ describe('InboxView', () => {
     warnSpy.mockRestore()
   })
 
+  test('prop_ui_state_empty_inbox_keeps_retry_available_until_updates_load', async () => {
+    const fetchUpdates = orchestrationApiMock.fetchInboxNotifications
+    const update = {
+      id: 'task-owner:t-cleanup:completed',
+      type: 'completed',
+      taskId: 't-cleanup',
+      taskTitle: 'Completed cleanup',
+      message: 'Ready for review',
+      read: false,
+      timestamp: Date.now(),
+    }
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const user = userEvent.setup()
+
+    try {
+      for (const failures of [1, 2]) {
+        useFeedStore.getState().reset()
+        fetchUpdates.mockReset()
+        for (let attempt = 0; attempt < failures; attempt++) {
+          fetchUpdates.mockRejectedValueOnce(new Error('offline'))
+        }
+        fetchUpdates.mockResolvedValueOnce([update])
+        const view = render(<InboxView />)
+
+        for (let attempt = 1; attempt <= failures; attempt++) {
+          const alert = await screen.findByRole('alert')
+          const retry = await within(alert).findByRole('button', { name: 'Check updates again' })
+          expect(retry).toBeEnabled()
+          expect(fetchUpdates).toHaveBeenCalledTimes(attempt)
+          await user.click(retry)
+          expect(fetchUpdates).toHaveBeenCalledTimes(attempt + 1)
+        }
+
+        const row = await screen.findByTestId(`inbox-notification-${update.id}`)
+        expect(row).toHaveTextContent(update.taskTitle)
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(fetchUpdates).toHaveBeenCalledTimes(failures + 1)
+        view.unmount()
+      }
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
   test('opens linked task notifications and marks them read', async () => {
     useFeedStore.getState().addNotification({
       id: 'task-owner:t1:blocked',

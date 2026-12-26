@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest'
-import { act, render, screen, cleanup } from '@testing-library/react'
+import { act, render, screen, cleanup, fireEvent } from '@testing-library/react'
 import { userEvent } from '@testing-library/user-event'
 import { ThemeProvider } from '@app/providers/ThemeProvider'
 import { useTheme } from '@app/shared/model/theme.context'
@@ -107,6 +107,64 @@ describe('ThemeProvider', () => {
     expect(screen.getByTestId('theme').textContent).toBe('dark')
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
     expect(document.documentElement.classList.contains('dark')).toBe(true)
+  })
+
+  test('prop_ui_state_theme_preference_and_document_stay_in_sync', () => {
+    const root = document.documentElement
+    const themes = ['light', 'dark'] as const
+    const manualActions = ['Toggle', 'SetLight', 'SetDark'] as const
+
+    for (const stored of [null, ...themes]) {
+      for (const system of themes) {
+        for (const action of manualActions) {
+          window.localStorage.clear()
+          root.removeAttribute('data-theme')
+          root.classList.remove('dark')
+          root.style.colorScheme = ''
+          if (stored) window.localStorage.setItem(STORAGE_KEY, stored)
+          const { matchMedia, list } = createMatchMedia(system === 'dark')
+          window.matchMedia = matchMedia
+          const view = render(
+            <ThemeProvider>
+              <ThemeDisplay />
+            </ThemeProvider>
+          )
+
+          function expectTheme(
+            step: string,
+            theme: (typeof themes)[number],
+            preference: (typeof themes)[number] | null
+          ) {
+            const trace = `stored=${stored} system=${system} action=${action} step=${step}`
+            expect(screen.getByTestId('theme').textContent, trace).toBe(theme)
+            expect(root.getAttribute('data-theme'), trace).toBe(theme)
+            expect(root.classList.contains('dark'), trace).toBe(theme === 'dark')
+            expect(root.style.colorScheme, trace).toBe(theme)
+            expect(window.localStorage.getItem(STORAGE_KEY), trace).toBe(preference)
+          }
+
+          expectTheme('mount', stored ?? system, stored)
+
+          const flipped = system === 'light' ? 'dark' : 'light'
+          act(() => list.trigger(flipped === 'dark'))
+          const beforeManual = stored ?? flipped
+          expectTheme('system flip', beforeManual, stored)
+
+          const manualThemes = {
+            Toggle: beforeManual === 'light' ? 'dark' : 'light',
+            SetLight: 'light',
+            SetDark: 'dark',
+          } as const
+          const manual = manualThemes[action]
+          fireEvent.click(screen.getByText(action))
+          expectTheme('manual selection', manual, manual)
+
+          act(() => list.trigger(system === 'dark'))
+          expectTheme('system flip after manual selection', manual, manual)
+          view.unmount()
+        }
+      }
+    }
   })
 
   test('reads pre-paint data-theme attribute when present', () => {
