@@ -1581,6 +1581,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prop_idempotency_dedup_completed_delivery_stays_out_of_replay() {
+        for (pending_left, result_left) in [(true, false), (false, true), (true, true), (false, false)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let wal_path = tmp.path().to_str().unwrap();
+            let inbox = AssignmentInbox::new(Some(wal_path));
+            let finished = sample_assignment();
+            let cached = sample_assignment();
+            let queued = sample_assignment();
+            let finished_id = finished.delivery_id.unwrap();
+            let cached_result = completed_result_for(&cached, "unfinished cached result");
+
+            for assignment in [&finished, &cached, &queued] {
+                assert_eq!(inbox.accept(assignment).await.unwrap(), AssignmentInboxState::Accepted);
+            }
+            inbox.store_result(&cached_result).await.unwrap();
+            if result_left {
+                inbox.store_result(&completed_result_for(&finished, "already delivered")).await.unwrap();
+            }
+            let pending = inbox.pending_path(finished_id);
+            let marker = inbox.completed_path(finished_id);
+            let result = inbox.result_path(finished_id);
+            std::fs::copy(&pending, &marker).unwrap();
+            if !pending_left {
+                std::fs::remove_file(&pending).unwrap();
+            }
+            drop(inbox);
+
+            let mut expected = [cached.delivery_id, queued.delivery_id];
+            expected.sort();
+            for restart in 1..=2 {
+                let inbox = AssignmentInbox::new(Some(wal_path));
+                assert_eq!(inbox.accept(&finished).await.unwrap(), AssignmentInboxState::Completed);
+                for assignment in [&cached, &queued] {
+                    assert_eq!(inbox.accept(assignment).await.unwrap(), AssignmentInboxState::Pending);
+                }
+                let case = format!("pending={pending_left}, result={result_left}, restart={restart}");
+                assert_eq!(
+                    inbox.pending_results().await.unwrap().as_slice(),
+                    std::slice::from_ref(&cached_result),
+                    "{case}"
+                );
+                let mut actual: Vec<_> = inbox
+                    .pending_assignments()
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|assignment| assignment.delivery_id)
+                    .collect();
+                actual.sort();
+                assert_eq!(actual, expected, "{case}");
+                assert!(marker.is_file() && !pending.exists() && !result.exists(), "{case}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn completed_marker_survives_restart_before_outbox_cleanup() {
         let tmp = tempfile::tempdir().unwrap();
         let wal_path = tmp.path().to_str().unwrap();
