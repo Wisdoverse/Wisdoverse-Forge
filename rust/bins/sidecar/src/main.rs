@@ -506,14 +506,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn health_snapshot_degraded_on_any_creds_sync_error() {
-        // #891/F063: a credential-sync loss (NATS unreachable) must surface as a
-        // degraded heartbeat with a reason the platform can warn on.
-        let tmp = tempfile::tempdir().unwrap();
-        let wal = wal::Wal::with_max_pending(Some(tmp.path().to_str().unwrap()), 10_000);
-        let snap = build_health_snapshot(&wal, 2);
-        assert!(snap.degraded, "any credential-sync error must mark degraded");
-        assert_eq!(snap.creds_sync_errors, 2);
-        assert!(snap.reason.unwrap().contains("creds_sync_errors=2"));
+    async fn prop_state_machine_heartbeat_exposes_sync_loss_independently_of_wal() {
+        let check_sync_recovery = |wal: &wal::Wal, pending, dropped, wal_degraded| {
+            for sync_errors in [0, 1, 2, 0] {
+                let degraded = wal_degraded || sync_errors != 0;
+                let reason = degraded
+                    .then(|| format!("wal_pending={pending} wal_dropped={dropped} creds_sync_errors={sync_errors}"));
+                let snapshot = serde_json::to_value(build_health_snapshot(wal, sync_errors)).unwrap();
+                assert_eq!(
+                    snapshot,
+                    serde_json::json!({
+                        "degraded": degraded,
+                        "reason": reason,
+                        "wal_pending": pending,
+                        "wal_dropped": dropped,
+                        "creds_sync_errors": sync_errors,
+                    }),
+                    "heartbeat health with {pending} pending, {dropped} dropped and {sync_errors} sync errors"
+                );
+            }
+        };
+
+        let small = tempfile::tempdir().unwrap();
+        let capped = wal::Wal::with_max_pending(Some(small.path().to_str().unwrap()), 1);
+        check_sync_recovery(&capped, 0, 0, false);
+        assert!(capped.append(b"{}").await.unwrap().is_some());
+        check_sync_recovery(&capped, 1, 0, false);
+        assert!(capped.append(b"{}").await.unwrap().is_none());
+        check_sync_recovery(&capped, 1, 1, true);
+
+        let threshold = DEGRADED_WAL_PENDING_THRESHOLD;
+        let large = tempfile::tempdir().unwrap();
+        let backlog = wal::Wal::with_max_pending(Some(large.path().to_str().unwrap()), threshold);
+        for _ in 0..threshold - 1 {
+            assert!(backlog.append(b"{}").await.unwrap().is_some());
+        }
+        check_sync_recovery(&backlog, threshold - 1, 0, false);
+        let last = backlog.append(b"{}").await.unwrap().expect("append at the threshold");
+        check_sync_recovery(&backlog, threshold, 0, true);
+        backlog.acknowledge(&last).await.expect("remove the last buffered record");
+        check_sync_recovery(&backlog, threshold - 1, 0, false);
     }
 }

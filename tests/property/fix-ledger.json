@@ -241,7 +241,7 @@
     },
     "ca4fb99f1130ffe9c7f902bbe771f68a33dc472d": {
       "class": "concurrency-timing",
-      "property": null
+      "property": "prop_concurrency_timing_prerequisites_release_on_last_visible_completion"
     },
     "faed94d221fcfa139c860f678a47074250610bdf": {
       "class": null,
@@ -454,7 +454,7 @@
     },
     "8da460b628734105888546d92c9819066f05ac01": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_heartbeat_exposes_sync_loss_independently_of_wal"
     },
     "01837cc5675132718ea07d58fbe737b8cc6b5050": {
       "class": null,

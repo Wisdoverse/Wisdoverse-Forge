@@ -86,6 +86,11 @@ running the CLI, which covers the cold-start case; the residual gap is a
 mid-session sidecar crash/restart. Operators should not assume the WAL closes
 this pre-socket window. (See issue #893 / F067.)
 
+The heartbeat reports pending and dropped WAL entries alongside consecutive
+credential sync failures. A sync failure can mark the heartbeat as degraded
+with an empty WAL. A successful sync clears that count. Pending entries at
+the backlog threshold or any recorded drops can still keep health degraded.
+
 ### 3. Workflow Execution Flow
 
 1. Clients call the Rust orchestrator on `:4010` for `/api/v1/workflows/**`.
