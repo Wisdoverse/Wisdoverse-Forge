@@ -103,6 +103,11 @@ pub fn backoff_ticks(consecutive_error_ticks: u32) -> u32 {
     }
 }
 
+fn next_error_backoff(error_ticks: u32) -> (u32, u32) {
+    let count = error_ticks.saturating_add(1);
+    (count, backoff_ticks(count))
+}
+
 pub struct WorkflowReconcilerWorker {
     store: Arc<dyn Store>,
     connect: RuntimeConnector,
@@ -181,8 +186,7 @@ impl WorkflowReconcilerWorker {
             match result {
                 Ok(outcome) if outcome.errors == 0 => error_ticks = 0,
                 Ok(outcome) => {
-                    error_ticks += 1;
-                    skip = backoff_ticks(error_ticks);
+                    (error_ticks, skip) = next_error_backoff(error_ticks);
                     tracing::warn!(
                         examined = outcome.examined,
                         error_ticks,
@@ -192,8 +196,7 @@ impl WorkflowReconcilerWorker {
                     );
                 }
                 Err(err) => {
-                    error_ticks += 1;
-                    skip = backoff_ticks(error_ticks);
+                    (error_ticks, skip) = next_error_backoff(error_ticks);
                     if error_ticks >= 3 {
                         tracing::error!(error = %err, error_ticks, "workflow reconciler tick failed repeatedly");
                     } else {
@@ -396,9 +399,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn backoff_doubles_and_is_capped() {
-        let ticks: Vec<u32> = (0..7).map(backoff_ticks).collect();
-        assert_eq!(ticks, vec![0, 1, 2, 4, 8, 8, 8]);
-        assert_eq!(backoff_ticks(u32::MAX), MAX_BACKOFF_TICKS);
+    fn prop_workflow_reconciler_error_backoff_saturates() {
+        assert_eq!(backoff_ticks(0), 0);
+        for (previous, expected) in [
+            (0, (1, 1)),
+            (1, (2, 2)),
+            (2, (3, 4)),
+            (3, (4, 8)),
+            (4, (5, 8)),
+            (31, (32, 8)),
+            (32, (33, 8)),
+            (u32::MAX - 1, (u32::MAX, 8)),
+            (u32::MAX, (u32::MAX, 8)),
+        ] {
+            assert_eq!(next_error_backoff(previous), expected, "previous failed ticks: {previous}");
+        }
     }
 }
