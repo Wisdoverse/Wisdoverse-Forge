@@ -217,8 +217,56 @@ cargo test --manifest-path rust/Cargo.toml --locked -p agentforge-jobs \
 The disposable-broker test checks backlog during a stalled attempt, backlog
 after draining, and a stale observation after the durable is removed. The
 regular Rust test suite verifies that a completed delivery is counted and that
-the API's Prometheus configuration exports duration buckets. This is one F1 slice. A workload baseline and the remaining F1 signals are still
-needed before proceeding with F6 backpressure changes.
+the API's Prometheus configuration exports duration buckets.
+
+[#1506](https://github.com/Wisdoverse/Wisdoverse-Forge/pull/1506) completed F1
+instrumentation. Fresh backlog samples show messages waiting for delivery or
+acknowledgement, while `agentforge_event_ingest_attempt_duration_seconds` measures
+completed attempts through the worker's local ACK/NAK call. On the same timeline,
+record the change in rejected WebSocket frames (`agentforge_ws_outbound_shed_total`)
+and the API pool's open, idle and maximum connection counts. See
+[API WebSocket and database pool metrics](observability-slo.md#api-websocket-and-database-pool).
+F6 remains conditional on measured lag under a representative workload. Compare
+fresh backlog, completed-attempt counts and duration together to see whether
+delivery is falling behind.
+
+## Measure live use before retiring legacy routes (D6)
+
+Use complete live request records for every deployment that served the API,
+such as retained, unsampled request logs. Cover every ingress and direct API
+entry point for the full window, including ones added or retired mid-window.
+From the repository root, list the
+four namespaces in the [route golden](../../rust/crates/api/tests/fixtures/http-route-inventory.txt):
+
+```sh
+awk '$1 ~ "^/api/v1/(licenses|tiles|favorites|pools)(/|$)"' \
+  rust/crates/api/tests/fixtures/http-route-inventory.txt
+```
+
+The golden lists 10 route templates and 20 method/path pairs including HEAD.
+For one continuous 30-day UTC window, count requests under those exact
+namespaces on every entry point. Apply the ingress path mapping and strip the
+query string, then match the namespace at the end of the path or a slash
+boundary. Count every method and status, including failed requests and
+requests rejected at ingress. Record the UTC start and end, deployment and
+entry-point coverage, any gaps, and counts by method, route and status.
+Retire only after verified zero live use across the full window. Any request
+or coverage gap keeps the decision open.
+
+Use `http_requests_total` by matched route template as a cross-check.
+The first request can create a series at one, so a zero increase can
+miss it. For a missing series, new series or counter reset, corroborate
+the count with complete live evidence for the affected interval, such as
+unsampled request logs. Route tests establish what is served. Only complete
+live evidence establishes zero use.
+
+The D6 retirement follows the separate [#1333](https://github.com/Wisdoverse/Wisdoverse-Forge/pull/1333)
+voice and Git deprecation window. Those routes stay callable through February 20,
+2027, with removal allowed in the first release on or after February 21, 2027.
+Each published API operation also follows its own
+[90-day deprecation window](../versioning.md#deprecation-window), starting when
+its replacement lands or when the deprecation is published in the CHANGELOG
+if there is no replacement.
 
 ## Measure queue and database work
 
