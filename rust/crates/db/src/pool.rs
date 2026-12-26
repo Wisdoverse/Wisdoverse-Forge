@@ -199,6 +199,10 @@ const MIGRATION_SOURCES: &[(&str, &str)] = &[
     ("111_participant_status_check.sql", include_str!("../migrations/111_participant_status_check.sql")),
     ("112_job_queue_status_check.sql", include_str!("../migrations/112_job_queue_status_check.sql")),
     ("113_validate_status_checks.sql", include_str!("../migrations/113_validate_status_checks.sql")),
+    (
+        "114_orchestration_task_status_transitions.sql",
+        include_str!("../migrations/114_orchestration_task_status_transitions.sql"),
+    ),
 ];
 
 /// Run pending SQLx migrations against the database.
