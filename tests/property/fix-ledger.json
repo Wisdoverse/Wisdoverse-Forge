@@ -170,7 +170,7 @@
     },
     "a2635a41440ae2d687614f881d04fca1246a4e71": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_session_headers_follow_refresh"
     },
     "a181d87dbd319be1d862589992900f8e28d6ef5e": {
       "class": null,
@@ -365,7 +365,7 @@
     },
     "82796d055ccf48c3f4e4a768ffe4d4d8230160e5": {
       "class": "concurrency-timing",
-      "property": null
+      "property": "prop_concurrency_timing_task_list_recovers_once_after_refresh"
     },
     "5ea3631ed0a54ebeb1b6c1fd2db6096ff1548ba1": {
       "class": "migration-schema",
