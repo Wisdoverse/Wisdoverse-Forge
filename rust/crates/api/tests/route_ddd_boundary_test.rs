@@ -892,17 +892,6 @@ fn from_impl_input_type(line: &str) -> Option<&str> {
     Some(&after[..end])
 }
 
-// ── #1322: task and participant statuses use the shared types ────────────────
-// `agentforge_core::{TaskStatus, ParticipantStatus}` own the status vocabularies.
-// Every `.rs` file under `src/` is checked on its own. Every string, byte-string
-// and C-string literal token is checked, whatever syntax position it sits in. A
-// literal whose value is exactly a task or participant status word is a hit.
-// The only code left out is code that itself carries `cfg(test)` or
-// `cfg(all(.., test, ..))`: an item, statement or inline module with that
-// attribute, or a whole file with the inner attribute `#![cfg(test)]`. How a
-// file is declared, pathed or included does not matter. SQL text and messages
-// are longer strings, so they never match.
-
 const TASK_STATUS_LITERALS: [&str; 7] = ["backlog", "queued", "working", "blocked", "completed", "failed", "canceled"];
 const PARTICIPANT_STATUS_LITERALS: [&str; 3] = ["available", "busy", "offline"];
 
@@ -1038,6 +1027,63 @@ const OTHER_STATUS_VOCABULARIES: &[(&str, &str, usize, &str)] = &[
     ("domain/project_clone.rs", r#""failed" => Ok(Self::Failed),"#, 2, "project clone status"),
     ("domain/self_fix.rs", r#""failed","#, 1, "self-fix merge metric outcome"),
     ("domain/self_fix.rs", r#"_ => "failed","#, 1, "self-fix merge metric outcome"),
+];
+
+const JOBS_OTHER_STATUS_VOCABULARIES: &[(&str, &str, usize, &str)] = &[
+    (
+        "cli_image_updater.rs",
+        r#"metrics::counter!("agentforge_cli_image_pull_total", "tool" => tool.as_str(), "result" => "failed")"#,
+        1,
+        "CLI image update metric outcome",
+    ),
+    ("cli_image_updater.rs", r#"state: "failed".to_string(),"#, 1, "CLI image update state"),
+    (
+        "cli_image_updater.rs",
+        r#"metrics::counter!("agentforge_cli_image_pull_total", "tool" => tool, "result" => "failed").increment(1);"#,
+        1,
+        "CLI image update metric outcome",
+    ),
+    ("cli_image_updater.rs", r#"state: "failed".to_string(),"#, 2, "CLI image update state"),
+    (
+        "cli_image_updater.rs",
+        r#"metrics::counter!("agentforge_cli_image_pull_total", "tool" => tool, "result" => "failed").increment(1);"#,
+        2,
+        "CLI image update metric outcome",
+    ),
+    (
+        "cli_image_updater.rs",
+        r#"metrics::counter!("agentforge_cli_image_pull_total", "tool" => tool, "result" => "failed").increment(1);"#,
+        3,
+        "CLI image update metric outcome",
+    ),
+    ("cli_image_updater.rs", r#""failed" => {"#, 1, "CLI image update state"),
+    ("cli_image_updater.rs", r#"prev.map(|p| p.state.as_str()) != Some("failed")"#, 1, "CLI image update state"),
+    (
+        "cli_image_updater.rs",
+        r#""failed" => format!("cli-image:{tool}:failed:{}", error_discriminator(state.last_error.as_deref())),"#,
+        1,
+        "CLI image update state",
+    ),
+    (
+        "orchestration_result_consumer.rs",
+        r#"Self::Completed | Self::HeldForVerification => "completed","#,
+        1,
+        "task_runs.status",
+    ),
+    ("orchestration_result_consumer.rs", r#"Self::Failed => "failed","#, 1, "task_runs.status"),
+    (
+        "participant_liveness.rs",
+        r#"let status = if participant.status == ParticipantStatus::Busy.as_str() { "working" } else { "idle" };"#,
+        1,
+        "agents.status mirror",
+    ),
+    ("participant_liveness.rs", r#"Ok(ParticipantStatus::Busy) => "busy","#, 1, "participant WebSocket projection"),
+    (
+        "participant_liveness.rs",
+        r#"Ok(ParticipantStatus::Offline) => "offline","#,
+        1,
+        "participant WebSocket projection",
+    ),
 ];
 
 /// One finding of the status-literal guard. Every finding fails the test unless
@@ -1451,18 +1497,33 @@ fn status_guard_exceptions_cover_exactly_one_line() {
 
 #[test]
 fn production_code_has_no_status_word_literals() {
-    let findings = scan_status_tree(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
-    // An empty scan proves nothing: the exceptions must be found.
-    assert!(findings.len() >= OTHER_STATUS_VOCABULARIES.len(), "the scan found too few literals");
-    let failures = status_guard_failures(&findings, OTHER_STATUS_VOCABULARIES);
+    let api = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crates = api.parent().expect("API crate directory");
+    let core_view = crates.join("core/src/orchestration_view.rs");
+    let scopes = [
+        ("api", scan_status_tree(&api.join("src")), OTHER_STATUS_VOCABULARIES),
+        ("jobs", scan_status_tree(&crates.join("jobs/src")), JOBS_OTHER_STATUS_VOCABULARIES),
+        (
+            "core",
+            scan_status_file("orchestration_view.rs", &fs::read_to_string(core_view).expect("read core policy")),
+            &[][..],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (scope, findings, exceptions) in scopes {
+        // Check exceptions per crate so a matching line in another crate cannot use them.
+        failures.extend(
+            status_guard_failures(&findings, exceptions).into_iter().map(|message| format!("{scope}: {message}")),
+        );
+    }
     assert!(
         failures.is_empty(),
         "{} status-literal guard failure(s).\n\
          Rejected: a string, byte-string or C-string literal whose value is exactly one of {TASK_STATUS_LITERALS:?} \
-         or {PARTICIPANT_STATUS_LITERALS:?}, in any `.rs` file under src/ outside code that itself carries \
+         or {PARTICIPANT_STATUS_LITERALS:?}, in API or jobs src/ or in core/src/orchestration_view.rs outside code that itself carries \
          `cfg(test)` (an item, statement, inline module, or a whole file via `#![cfg(test)]`).\n\
          Use `TaskStatus::X` / `ParticipantStatus::X` (`.as_str()` for SQL binds and wire keys).\n\
-         A word from another vocabulary goes in OTHER_STATUS_VOCABULARIES with its exact line and occurrence.\n{}",
+         A word from another vocabulary needs an exception in that crate with its exact line and occurrence.\n{}",
         failures.len(),
         failures.join("\n")
     );

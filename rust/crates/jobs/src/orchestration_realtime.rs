@@ -8,11 +8,11 @@
 //! re-exports it) and publishes through the shared
 //! [`agentforge_core::ws_protocol::ServerMessage`] enum.
 
-use agentforge_core::OrgId;
 use agentforge_core::orchestration_view::{BlockedTaskPolicy, TaskInstruction};
 use agentforge_core::ws_protocol::{
     OrchestrationTaskUpdatePayload, ServerMessage, TaskContextCounts, TaskParams, TaskSummary,
 };
+use agentforge_core::{OrgId, TaskStatus};
 use agentforge_db::entities::OrchestrationTask;
 use anyhow::{Context, Result};
 use async_nats::Client;
@@ -56,11 +56,10 @@ pub(crate) async fn publish_broadcast(client: &Client, organization_id: OrgId, m
 /// `context_counts` with real counts — this projector keeps the zero default,
 /// as counting per broadcast would add a query to a hot path).
 pub fn task_summary(task: &OrchestrationTask, assigned_agent_name: Option<&str>) -> TaskSummary {
-    let blocked_hint = match task.status.as_str() {
-        "blocked" => {
-            task.blocked_reason.as_deref().map(|reason| BlockedTaskPolicy::hint(reason, task.blocked_metadata.as_ref()))
-        }
-        _ => None,
+    let blocked_hint = if task.status == TaskStatus::Blocked.as_str() {
+        task.blocked_reason.as_deref().map(|reason| BlockedTaskPolicy::hint(reason, task.blocked_metadata.as_ref()))
+    } else {
+        None
     };
 
     let (task_text, message) =
@@ -72,7 +71,7 @@ pub fn task_summary(task: &OrchestrationTask, assigned_agent_name: Option<&str>)
         .as_ref()
         .map(|e| e.get("message").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| e.to_string()));
 
-    let is_completed = task.status == "completed";
+    let is_completed = task.status == TaskStatus::Completed.as_str();
 
     TaskSummary {
         id: task.id,
