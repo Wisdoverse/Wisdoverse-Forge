@@ -1,8 +1,11 @@
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
+import { once } from 'node:events'
 import fs from 'node:fs'
+import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { parse } from 'yaml'
 import {
   listComposeFiles,
   selectComposeFiles,
@@ -16,6 +19,50 @@ const composePath = path.join(projectRoot, 'docker/compose.yml')
 const dockerfilePath = path.join(projectRoot, 'docker/Dockerfile')
 
 describe('docker baseline policy', () => {
+  it('uses the Compose API healthcheck to distinguish readiness from liveness', async () => {
+    const compose = parse(fs.readFileSync(composePath, 'utf8'))
+    const [mode, command, ...args]: string[] =
+      compose.services['agentforge-server'].healthcheck.test
+    const configuredUrl = new URL(args.pop()!)
+    expect([mode, command, configuredUrl.origin]).toEqual(['CMD', 'curl', 'http://localhost:4003'])
+
+    let readiness = 200
+    const server = createServer((request, response) => {
+      switch (request.url) {
+        case '/health':
+          response.writeHead(200).end()
+          break
+        case '/api/health':
+          response.writeHead(readiness).end()
+          break
+        default:
+          response.writeHead(404).end()
+      }
+    })
+    server.listen(0, '127.0.0.1')
+    try {
+      await once(server, 'listening')
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('Expected a loopback TCP port')
+      const url = `http://127.0.0.1:${address.port}${configuredUrl.pathname}`
+      const probe = () =>
+        new Promise((resolve) => {
+          execFile(
+            command,
+            ['--disable', ...args, url],
+            { env: { PATH: process.env.PATH }, timeout: 3000 },
+            (error) => resolve(error?.code ?? 0)
+          )
+        })
+
+      expect(await probe()).toBe(0)
+      readiness = 503
+      expect(await probe()).toBe(22)
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
   it('validates current docker assets against baseline controls', () => {
     const composeContent = fs.readFileSync(composePath, 'utf8')
     const dockerfileContent = fs.readFileSync(dockerfilePath, 'utf8')

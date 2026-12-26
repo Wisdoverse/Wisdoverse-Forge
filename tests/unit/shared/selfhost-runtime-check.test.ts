@@ -1,4 +1,6 @@
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
@@ -13,6 +15,100 @@ const beginnerAuditScript = fs.readFileSync(
 )
 
 describe('self-host runtime check', () => {
+  it('prop_contract_drift_selfhost_requires_work_runtime', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-selfhost-readiness-'))
+    try {
+      fs.writeFileSync(
+        path.join(root, 'curl'),
+        `#!/bin/bash
+case "${'${!#}'}" in
+  https://localhost) echo '<div id="root">';;
+  https://localhost/health) echo '{"ok":true}';;
+  https://localhost/api/health) echo '{"status":"'"$API_STATUS"'","checks":{"docker":'"$DOCKER_OK"'}}';;
+  http://127.0.0.1:4010/health/ready) echo '{"ok":'"$ORCHESTRATOR_OK"',"workflowRuntime":"'"$WORKFLOW_STATUS"'"}';;
+  http://127.0.0.1:8222/healthz) echo '{"status":"'"$NATS_STATUS"'"}';;
+  *) exit 44;;
+esac
+`,
+        { mode: 0o700 }
+      )
+      fs.writeFileSync(
+        path.join(root, 'docker'),
+        `#!/bin/bash
+case "$*" in
+  'inspect agentforge-temporal') exit 0;;
+  'exec agentforge-temporal temporal operator cluster health --address temporal-internal:7233')
+    [[ "$TEMPORAL_OK" == true ]];;
+  *) exit 44;;
+esac
+`,
+        { mode: 0o700 }
+      )
+
+      const healthy = {
+        API_STATUS: 'ready',
+        DOCKER_OK: 'true',
+        ORCHESTRATOR_OK: 'true',
+        WORKFLOW_STATUS: 'up',
+        NATS_STATUS: 'ok',
+        TEMPORAL_OK: 'true',
+      }
+      const api = 'Rust API /api/health through configured ingress'
+      const orchestrator = 'Rust orchestrator workflow runtime'
+      const nats = 'NATS messaging'
+      const run = (overrides: Partial<typeof healthy>, failures: string[]) => {
+        const result = spawnSync(
+          'bash',
+          [path.join(projectRoot, 'scripts/check-selfhost-runtime.sh'), '--domain', 'localhost'],
+          {
+            cwd: root,
+            encoding: 'utf8',
+            timeout: 5000,
+            env: { PATH: `${root}:/usr/bin:/bin`, ENV_FILE: '/dev/null', ...healthy, ...overrides },
+          }
+        )
+        if (result.error) throw result.error
+        const failureLabels = [...result.stderr.matchAll(/FAIL: (.*?) -- /g)].map(
+          ([, label]) => label
+        )
+        expect
+          .soft(
+            {
+              status: result.status,
+              success: result.stdout.includes('self-host runtime is reachable'),
+              failures: failureLabels,
+            },
+            JSON.stringify(overrides)
+          )
+          .toEqual({ status: failures.length > 0 ? 1 : 0, success: !failures.length, failures })
+      }
+
+      for (let mask = 0; mask < 16; mask++) {
+        const docker = Boolean(mask & 1)
+        const orchestratorOk = Boolean(mask & 2)
+        const workflowUp = Boolean(mask & 4)
+        const natsOk = Boolean(mask & 8)
+        const failures = []
+        if (!docker) failures.push(api)
+        if (!orchestratorOk || !workflowUp) failures.push(orchestrator)
+        if (!natsOk) failures.push(nats)
+        run(
+          {
+            DOCKER_OK: String(docker),
+            ORCHESTRATOR_OK: String(orchestratorOk),
+            WORKFLOW_STATUS: workflowUp ? 'up' : 'down',
+            NATS_STATUS: natsOk ? 'ok' : 'error',
+          },
+          failures
+        )
+      }
+      run({ API_STATUS: 'degraded' }, [api])
+      run({ TEMPORAL_OK: 'false' }, ['Temporal cluster health'])
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('requires the container and internal work runtimes before reporting ready', () => {
     expect(runtimeCheckScript).toContain('"docker":true')
     expect(runtimeCheckScript).toContain('ORCHESTRATOR_PORT="${ORCHESTRATOR_PORT:-4010}"')

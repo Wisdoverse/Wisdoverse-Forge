@@ -158,7 +158,7 @@
     },
     "5466e73bdeb76842122cb64f8d22177a01b62198": {
       "class": "concurrency-timing",
-      "property": null
+      "property": "prop_concurrency_timing_readiness_is_bounded_when_database_pool_stalls"
     },
     "fb7e81d77ebdadc8d94cbddeda26e3d085df5bf4": {
       "class": "error-classification",
@@ -301,7 +301,7 @@
     },
     "2b40c22a9c8ada6c26e56a9107a9092e769aefca": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_selfhost_requires_work_runtime"
     },
     "a729ccddbc7fd00b1277d648de6429e0d98c80a3": {
       "class": null,

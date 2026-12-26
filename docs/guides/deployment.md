@@ -392,6 +392,11 @@ liveness because an image cannot assume its dependencies. On platforms with
 separate probes, such as Kubernetes, use `/health` for liveness and
 `/api/health` for readiness.
 
+If Compose reports healthy but Agents cannot run work, run `make selfhost-health`
+from the repository root on the deployment host. Success includes Docker access,
+the orchestrator workflow runtime, NATS, and Temporal. A failed line names the
+component to inspect first.
+
 In environments that run Temporal, also confirm `http://localhost:8233` is reachable from the host itself (it listens on `BIND_ADDRESS`).
 
 For the external profile, also verify internal workflow and event wiring:
