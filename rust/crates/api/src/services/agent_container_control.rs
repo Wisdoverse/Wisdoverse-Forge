@@ -1411,6 +1411,8 @@ mod tests {
                 ContextFeatureFlags::default(),
             );
             let nats_base_url = settings.nats_base_url();
+            let nats_connect_password = Uuid::new_v4().to_string();
+            let hmac_secret = Uuid::new_v4().to_string();
             let env = AgentContainerEnvPolicy::build(AgentContainerEnvInput {
                 agent_id: Uuid::nil(),
                 org_id: Uuid::nil(),
@@ -1418,10 +1420,10 @@ mod tests {
                 cli_model: None,
                 codex_default_model: None,
                 nats_base_url: nats_base_url.as_deref(),
-                nats_connect_password: "fixture-password",
+                nats_connect_password: &nats_connect_password,
                 container_server_url: None,
                 workspace_host_path: None,
-                hmac_secret: "fixture-secret",
+                hmac_secret: &hmac_secret,
                 context_injection_enabled: false,
             });
             for name in ["AGENTFORGE_NATS_URL=", "NATS_URL="] {
