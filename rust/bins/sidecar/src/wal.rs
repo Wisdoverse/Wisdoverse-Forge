@@ -76,11 +76,6 @@ impl Wal {
     ///   return and must not treat it as a hard error.
     /// - `Err(_)` — an I/O error prevented the write.
     ///
-    /// Called by the relay-socket listener *before* a publish attempt (WAL-first
-    /// durability), buffering it in a replay-compatible record. The returned path
-    /// is passed to [`acknowledge`] once the publish is confirmed (flushed) so
-    /// the durable copy is removed only after the NATS server has the event.
-    /// Also used by tests and the periodic drain.
     pub async fn append(&self, data: &[u8]) -> std::io::Result<Option<PathBuf>> {
         if self.pending.load(Ordering::Relaxed) >= self.max_pending {
             self.dropped.fetch_add(1, Ordering::Relaxed);
