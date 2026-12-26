@@ -11,6 +11,32 @@ import {
 } from '@app/entities/agent'
 
 describe('runtime-kind specifications', () => {
+  it('prop_contract_drift_vision_gate_preserves_normalized_model_capability', () => {
+    const cases = [
+      ['openai', 'gpt-4o', true],
+      ['openai', 'gpt-4.1-mini', true],
+      ['openai', 'gpt-4-turbo', true],
+      ['openai', 'gpt-5', true],
+      ['openai', 'gpt-4', false],
+      ['openai', 'gpt-3.5-turbo', false],
+      ['google', 'gemini-2.5-pro', true],
+      ['custom', 'gpt-4o', false],
+    ] as const
+    const variants = (value: string) =>
+      [value, value.toUpperCase()].flatMap((name) => [name, ` \t${name}\t `])
+
+    for (const [providerName, modelName, expected] of cases) {
+      for (const provider of variants(providerName)) {
+        for (const model of variants(modelName)) {
+          const label = JSON.stringify({ provider, model })
+          expect.soft(modelSupportsImage(provider, model), label).toBe(expected)
+          expect.soft(isImageCapable({ provider, model }), label).toBe(expected)
+          expect.soft(isImageCapable({ cliTool: 'gemini', provider, model }), label).toBe(false)
+        }
+      }
+    }
+  })
+
   it('isHostCliAgent matches only runtimeKind="cli"', () => {
     expect(isHostCliAgent({ runtimeKind: 'cli' })).toBe(true)
     expect(isHostCliAgent({ runtimeKind: 'container' })).toBe(false)

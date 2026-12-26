@@ -339,7 +339,7 @@
     },
     "2e99ce0803532e949333053a47b3410e335bfe2e": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_vision_gate_preserves_normalized_model_capability"
     },
     "9b6fb609e910afc84c7ed0767d2f750b8d2380ec": {
       "class": null,
