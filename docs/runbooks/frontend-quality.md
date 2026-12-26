@@ -183,6 +183,16 @@ when a read cannot match optimistic prompts to persisted rows by ID.
 npm run test:unit -- tests/unit/app/chat.store-errors.test.ts
 ```
 
+## Project loading and creation
+
+The Projects page keeps available rows visible when one team's project list
+fails and explains that some projects may be missing. After a successful
+create, it refreshes the workspace navigation before selecting the new project.
+
+```sh
+npm run test:unit -- tests/unit/app/WorkspaceSettingsEmptyStates.test.tsx -t 'prop_ui_state_partial_project_load|prop_ui_state_created_project_becomes_active'
+```
+
 ## Local validation (2026-10-10)
 
 This result used source commit `238c172f217f4576c5a572c08603117aee53a5e0`.

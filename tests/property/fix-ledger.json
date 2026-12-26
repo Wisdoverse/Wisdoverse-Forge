@@ -260,7 +260,7 @@
     },
     "cd1934dda7f28a8de61e2a626d9851807f85901c": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_created_project_becomes_active"
     },
     "197ffe24e7d9ccc54f7278e54edb3e6bd4fd854c": {
       "class": null,
@@ -575,7 +575,7 @@
     },
     "d8d41f4d4a91da1e6b9474ce429e3383642a6e7e": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_partial_project_load"
     },
     "746a59637da0ec75611f6c86943b358bb1829a76": {
       "class": null,

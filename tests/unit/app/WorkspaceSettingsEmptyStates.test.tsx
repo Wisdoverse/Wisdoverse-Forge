@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useNavigationStore } from '@app/entities/navigation'
 import { ProjectsSection } from '@app/pages/settings/ui/ProjectsSection'
 import { TeamsSection } from '@app/pages/settings/ui/TeamsSection'
@@ -123,7 +123,9 @@ vi.mock('@app/features/manage-project', async () => {
         </div>
       )
     },
-    EditableProjectRow: () => <div>Existing project row</div>,
+    EditableProjectRow: ({ project }: { project: { id: string } }) => (
+      <div data-project-id={project.id}>Existing project row</div>
+    ),
   }
 })
 
@@ -400,6 +402,54 @@ describe('workspace settings empty states', () => {
     expect(screen.getByText('Existing project row')).toBeInTheDocument()
   })
 
+  it('prop_ui_state_created_project_becomes_active', async () => {
+    for (const createdId of ['new-project-alpha', 'new-project-beta', null]) {
+      mocks.getTeams.mockResolvedValue([{ ...teamAlpha, canCreateProject: true }])
+      mocks.getProjects.mockResolvedValue([])
+      mocks.createProject.mockReset()
+      mocks.selectProject.mockClear()
+      let finishLoading!: () => void
+      const loading = new Promise<void>((resolve) => {
+        finishLoading = resolve
+      })
+      mocks.loadOrgs.mockReset().mockReturnValue(loading)
+      if (createdId) {
+        mocks.createProject.mockResolvedValue({
+          id: createdId,
+          teamId: 'team-1',
+          name: 'Project One',
+          slug: 'project-one',
+          color: '#007AFF',
+        })
+      } else {
+        mocks.createProject.mockRejectedValue(new Error('API 503: database unavailable'))
+      }
+
+      const { unmount } = render(<ProjectsSection />)
+      try {
+        fireEvent.click(await screen.findByRole('button', { name: /new project/i }))
+        await act(async () =>
+          fireEvent.click(screen.getByRole('button', { name: /save project/i }))
+        )
+        expect(mocks.createProject).toHaveBeenCalledOnce()
+        expect(mocks.selectProject).not.toHaveBeenCalled()
+        if (createdId) {
+          expect(mocks.loadOrgs).toHaveBeenCalledOnce()
+          await act(async () => finishLoading())
+          expect(mocks.selectProject.mock.calls).toEqual([[createdId]])
+          expect(screen.getByRole('status')).toHaveTextContent('Project "Project One" is ready')
+        } else {
+          expect(mocks.loadOrgs).not.toHaveBeenCalled()
+          expect(screen.getByRole('alert')).toBeInTheDocument()
+          expect(screen.queryByRole('status')).not.toBeInTheDocument()
+        }
+      } finally {
+        await act(async () => finishLoading())
+        unmount()
+      }
+    }
+  })
+
   it('keeps project creation failures in the form without a duplicate page alert', async () => {
     mocks.getTeams.mockResolvedValue([{ ...teamAlpha, canCreateProject: true }])
     mocks.getProjects.mockResolvedValue([])
@@ -474,6 +524,41 @@ describe('workspace settings empty states', () => {
       'Ask an owner or admin to update your team space access, then open Settings, then Projects again. You do not have access to these project settings right now.'
     )
     expect(screen.queryByText('HTTP 403')).not.toBeInTheDocument()
+  })
+
+  it('prop_ui_state_partial_project_load', async () => {
+    const teams = [
+      { ...teamAlpha, canCreateProject: true },
+      { ...teamAlpha, id: 'team-2', name: 'Team Beta', slug: 'team-beta', canCreateProject: true },
+    ]
+    for (const failedTeam of [null, 'team-1', 'team-2']) {
+      mocks.getTeams.mockResolvedValue(teams)
+      mocks.getProjects.mockReset().mockImplementation(async (teamId: string) => {
+        if (teamId === failedTeam) throw new Error('HTTP 503')
+        return [
+          { id: `project-for-${teamId}`, teamId, name: teamId, slug: teamId, color: '#007AFF' },
+        ]
+      })
+
+      const { unmount } = render(<ProjectsSection />)
+      const visibleTeams = teams.filter(({ id }) => id !== failedTeam)
+      await waitFor(() => {
+        expect(
+          screen
+            .getAllByText('Existing project row')
+            .map((node) => node.getAttribute('data-project-id'))
+            .sort()
+        ).toEqual(visibleTeams.map(({ id }) => `project-for-${id}`).sort())
+      })
+      expect(mocks.getProjects.mock.calls.map(([id]) => id).sort()).toEqual(['team-1', 'team-2'])
+      if (failedTeam) {
+        expect(screen.getByRole('alert')).toHaveTextContent('Some projects may be missing below.')
+      } else {
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      }
+      expect(screen.queryByText(/HTTP 503|Create your first project/)).not.toBeInTheDocument()
+      unmount()
+    }
   })
 
   it('keeps loaded projects visible when one team project list fails', async () => {
