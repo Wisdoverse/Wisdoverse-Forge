@@ -121,10 +121,16 @@ Move tasks between the backlog and queue before execution starts. Once an Agent
 owns active execution, wait for its result or lease recovery; the board does not
 offer manual cancel, complete, fail, or pause actions for that execution.
 
-Use **Retry task** for failed or canceled work, or for a verification hold that
-needs another attempt. Retry checks approval, required inputs and prerequisites
-again before dispatch. Completed tasks stay terminal. If another action changed
-the task first, refresh the board and retry the intended action.
+Open a failed or canceled task, or a task waiting for result verification. Check
+its latest update, then choose **Retry task**. The retry API also accepts other
+blocks marked retryable. If the task is waiting for required approval, approve or
+cancel it first. Completed tasks stay closed.
+
+Retry keeps the task ID, clears the previous assignment and resets progress.
+When the retry finds no blockers, the task returns to **Backlog**. Queue it when
+you want it to run. If it stays **Blocked**, address missing inputs first, then
+required approval, then unfinished prerequisites. If the task changed while you
+were retrying it, refresh the board and check its new state before trying again.
 
 When an Agent finishes a run but its result misses the task’s verification
 criteria, the run is recorded as completed. The task stays blocked for
@@ -241,3 +247,14 @@ cargo test -p agentforge-api --lib domain::orchestration
 
 Workspace-wide Rust tests that touch SQLx test databases require `DATABASE_URL`
 to be set.
+
+To check the retry contract, use the repository Rust toolchain and set
+`DATABASE_URL` to a disposable PostgreSQL instance. The database user needs
+permission to create test databases. Run from the repository root.
+
+```bash
+cd rust
+cargo test --locked -p agentforge-api --test orchestration_blocked_reasons_test 'retry::'
+```
+
+All retry contract tests should pass. The workspace Rust CI runs the same tests.
