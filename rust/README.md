@@ -98,6 +98,17 @@ Expect one passing test. A separate PostgreSQL connection checks that the lock
 is held before the lifecycle transaction finishes and can be acquired after it
 finishes. PostgreSQL also reports that the holder transaction committed.
 
+### API migration source checks
+
+From the repository checkout, run these checks with the Rust toolchain installed. The checks run without PostgreSQL.
+
+```sh
+cd rust
+cargo test --locked -p agentforge-db --lib migration_sources_tests
+```
+
+All four tests should pass. They check the API's embedded migration names and SQL bytes against the files on disk and run the manifest verifier used at startup. This check covers the source registry. Use the database integration tests to exercise applying migrations to PostgreSQL.
+
 ### Redis presence integration tests
 
 Start a disposable Redis instance and set `REDIS_TEST_URL` to its URL. From `rust/`, run:
