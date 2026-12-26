@@ -509,7 +509,7 @@ async fn handle_ws(socket: WebSocket, broadcaster: Arc<Broadcaster>, org_id: Str
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -591,7 +591,7 @@ mod tests {
     /// An in-process stand-in for a NATS server: INFO, PONG for every PING, and a record of
     /// every PUB. It can be stopped and started again on the same address, and told to stop
     /// answering on the connections already open (a peer gone without closing the socket).
-    mod fake_nats {
+    pub(crate) mod fake_nats {
         use std::net::SocketAddr;
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::{Arc, Mutex};
@@ -674,6 +674,10 @@ mod tests {
 
             pub fn silence_open_connections(&self) {
                 self.shared.silenced_before.store(self.shared.accepted.load(Ordering::SeqCst), Ordering::SeqCst);
+            }
+
+            pub fn accepted_connections(&self) -> u64 {
+                self.shared.accepted.load(Ordering::SeqCst)
             }
 
             /// Payloads published on `subject`, in arrival order.
@@ -779,7 +783,7 @@ mod tests {
     const UNAVAILABLE_LINE: &str = "orchestrator realtime NATS relay unavailable";
 
     #[derive(Clone, Default)]
-    struct Logs(Arc<StdMutex<Vec<u8>>>);
+    pub(crate) struct Logs(Arc<StdMutex<Vec<u8>>>);
 
     impl std::io::Write for Logs {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -793,7 +797,7 @@ mod tests {
 
     impl Logs {
         /// Capture this thread's logs (current-thread runtime: the NATS client's tasks log here too).
-        fn capture() -> (Self, (tracing::subscriber::DefaultGuard, tracing::Dispatch)) {
+        pub(crate) fn capture() -> (Self, (tracing::subscriber::DefaultGuard, tracing::Dispatch)) {
             // With one registered dispatch, tracing-core can cache disabled interest
             // when a subscriberless thread reaches a cold callsite first.
             let inactive_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
@@ -813,6 +817,16 @@ mod tests {
 
         fn count(&self, needle: &str) -> usize {
             self.text().matches(needle).count()
+        }
+
+        pub(crate) async fn wait_for_startup_recovery(&self) -> Result<(), tokio::time::error::Elapsed> {
+            let timings = RelayTimings::DEFAULT;
+            tokio::time::timeout(timings.recovery_bound(1, false) + timings.reconcile_interval + SLACK, async {
+                while self.count(CONNECTED_LINE) == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
         }
     }
 
@@ -1100,23 +1114,45 @@ mod tests {
 
     #[tokio::test]
     async fn a_connected_event_ahead_of_the_client_state_is_recorded_once_and_promptly() {
+        assert_relay_sample_lag(true, 1).await;
+    }
+
+    #[tokio::test]
+    async fn prop_concurrency_timing_relay_monitor_uses_last_bounded_sample() {
+        for connected in [true, false] {
+            for lag in 0..=4 {
+                assert_relay_sample_lag(connected, lag).await;
+            }
+        }
+    }
+
+    async fn assert_relay_sample_lag(connected: bool, lag: u64) {
         let (logs, _guard) = Logs::capture();
         let state = Arc::new(RelayState::default());
         let samples = Arc::new(AtomicU64::new(0));
         let taken = samples.clone();
-        // The first sample after the event still sees "not connected", as when async-nats has
-        // sent `Connected` but not yet marked the client connected; later samples see it.
-        let sample = move || taken.fetch_add(1, Ordering::SeqCst) > 0;
-        // A reconcile far away: only the follow-up sample can record the change in time.
+        let sample = move || if taken.fetch_add(1, Ordering::SeqCst) < lag { !connected } else { connected };
+        let event = if connected { async_nats::Event::Connected } else { async_nats::Event::Disconnected };
         let monitor = tokio::spawn(relay_monitor(state.clone(), sample, Duration::from_secs(3600)));
 
-        let woken = Instant::now();
-        on_relay_event(state.clone(), async_nats::Event::Connected).await;
-        // Exact counts: a spurious "unavailable" from the first sample would fail this.
-        expect_lines(&logs, 1, 0).await;
-        let limit = FOLLOW_UP_DELAY * FOLLOW_UPS as u32 + Duration::from_millis(500);
-        assert!(woken.elapsed() < limit, "connected line took {:?}, limit {limit:?}", woken.elapsed());
-        assert_eq!(samples.load(Ordering::SeqCst), 2, "one follow-up sample");
+        on_relay_event(state, event).await;
+        let transition = tokio::time::timeout(SLACK, async {
+            while logs.count(CONNECTED_LINE) + logs.count(UNAVAILABLE_LINE) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
         monitor.abort();
+        assert!(monitor.await.expect_err("monitor was aborted").is_cancelled());
+
+        assert!(transition.is_ok(), "no transition for connected={connected} lag={lag}");
+        let expected = if lag == 4 { !connected } else { connected };
+        assert_eq!(
+            (logs.count(CONNECTED_LINE), logs.count(UNAVAILABLE_LINE)),
+            if expected { (1, 0) } else { (0, 1) },
+            "connected={connected} lag={lag}: {}",
+            logs.text(),
+        );
+        assert_eq!(samples.load(Ordering::SeqCst), (lag + 1).min(4), "connected={connected} lag={lag}");
     }
 }
