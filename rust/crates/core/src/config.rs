@@ -1291,32 +1291,49 @@ mod tests {
     }
 
     #[test]
-    fn empty_optional_environment_values_are_ignored() {
-        temp_env::with_vars(
-            [
-                ("DATABASE_URL", Some("postgres://localhost/agentforge_test")),
-                ("REQUIRE_EXTERNAL_STATE", None),
-                ("JWT_SECRET", Some("test-secret-key-min-32-chars-long!!")),
-                ("SMTP_HOST", Some("")),
-                ("SMTP_PORT", Some("")),
-                ("SMTP_USER", Some("")),
-                ("SMTP_PASSWORD", Some("")),
-                ("SMTP_FROM", Some("")),
-                ("SMTP_SECURE", Some("")),
-            ],
-            || {
-                let cfg = AppConfig::from_env();
-                assert!(cfg.is_ok(), "config load failed: {:?}", cfg.err());
-
-                let cfg = cfg.unwrap();
-                assert!(cfg.smtp_host.is_none());
-                assert!(cfg.smtp_port.is_none());
-                assert!(cfg.smtp_user.is_none());
-                assert!(cfg.smtp_password.is_none());
-                assert!(cfg.smtp_from.is_none());
-                assert!(!cfg.smtp_secure);
-            },
-        );
+    fn prop_parsing_bounds_selfhost_empty_optional_settings() {
+        let hosts = [
+            (None, None, None, None, None),
+            (Some(""), Some(""), Some(""), Some(""), None),
+            (
+                Some("smtp.example.com"),
+                Some("smtp-user"),
+                Some("fixture-password"),
+                Some("dev@example.com"),
+                Some("smtp.example.com"),
+            ),
+        ];
+        for (host, user, password, from, expected_host) in hosts {
+            for (port, expected_port) in [(None, None), (Some(""), None), (Some("587"), Some(587))] {
+                for (secure, expected_secure) in
+                    [(None, false), (Some(""), false), (Some("false"), false), (Some("true"), true)]
+                {
+                    temp_env::with_vars(
+                        [
+                            ("DATABASE_URL", Some("postgres://localhost/agentforge_test")),
+                            ("REQUIRE_EXTERNAL_STATE", None),
+                            ("JWT_SECRET", Some("test-secret-key-min-32-chars-long!!")),
+                            ("SMTP_HOST", host),
+                            ("SMTP_PORT", port),
+                            ("SMTP_USER", user),
+                            ("SMTP_PASSWORD", password),
+                            ("SMTP_FROM", from),
+                            ("SMTP_SECURE", secure),
+                        ],
+                        || {
+                            let label = format!("host {host:?}, port {port:?}, secure {secure:?}");
+                            let cfg = AppConfig::from_env().unwrap_or_else(|err| panic!("{label}: {err}"));
+                            assert_eq!(cfg.smtp_host.as_deref(), expected_host, "{label}");
+                            assert_eq!(cfg.smtp_port, expected_port, "{label}");
+                            assert_eq!(cfg.smtp_secure, expected_secure, "{label}");
+                            assert_eq!(cfg.smtp_user.as_deref(), user.filter(|v| !v.is_empty()), "{label}");
+                            assert_eq!(cfg.smtp_password.is_some(), expected_host.is_some(), "{label}");
+                            assert_eq!(cfg.smtp_from.as_deref(), from.filter(|v| !v.is_empty()), "{label}");
+                        },
+                    );
+                }
+            }
+        }
     }
 
     #[test]
