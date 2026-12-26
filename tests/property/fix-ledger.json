@@ -99,7 +99,7 @@
     },
     "7acb223ed39fb01901cc40a9d3e620be74521899": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_missing_execution_respects_grace_and_recovery"
     },
     "fa34b9736cde279e9fa08593bd1c03f966255fab": {
       "class": "ui-state",
@@ -426,7 +426,7 @@
     },
     "f5d3bc17f35d123eef80ff75219850639dc5319d": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_failed_rerun_clears_prior_node_state"
     },
     "26117c822aee79cd3459a4836732cd531cfe54e5": {
       "class": "idempotency-dedup",
@@ -446,11 +446,11 @@
     },
     "e2b8df4fed7be9d2075898e07ff1b34dace60309": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_dispatch_timeout_reconciles_only_assigned_tasks"
     },
     "34501494b9e8c8d06245bdc04f1beef06ec37c68": {
       "class": "concurrency-timing",
-      "property": null
+      "property": "prop_concurrency_timing_abandoned_claims_preserve_retry_budget"
     },
     "8da460b628734105888546d92c9819066f05ac01": {
       "class": "state-machine",
@@ -520,7 +520,7 @@
     },
     "e7f471306e701fcd6f1916ac7653427d26926634": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_timed_out_dispatch_rejects_late_start"
     },
     "fc9085f3f80b7ee9b5461470f75e8db54ef614ab": {
       "class": null,
