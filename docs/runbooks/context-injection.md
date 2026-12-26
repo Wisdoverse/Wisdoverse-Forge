@@ -163,7 +163,11 @@ explicit owner signoff.
 
 - Correlate `run_context_injections.created_at` with task creation and run start
   time.
-- Compare sidecar adapter reports with API envelope versions.
+- Compare sidecar adapter reports with API envelope versions. In the agent's
+  home directory, look for the marked AgentForge block in `.claude/CLAUDE.md`,
+  `.codex/AGENTS.md`, `.gemini/GEMINI.md`, or `.config/opencode/AGENTS.md`
+  for the active Container CLI. Gemini also seeds missing `.gemini/state.json`
+  and `.gemini/trustedFolders.json`.
 - Check governance audit rows for rejected scope expansion or secret-detected
   events.
 - Review Prometheus panels for resolver latency, envelope fetch latency, adapter
