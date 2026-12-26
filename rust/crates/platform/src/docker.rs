@@ -29,7 +29,7 @@ impl DockerClient {
     }
 
     /// Create a client from an existing bollard `Docker` instance (useful for testing).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn from_bollard(client: Docker) -> Self {
         Self { client }
     }
