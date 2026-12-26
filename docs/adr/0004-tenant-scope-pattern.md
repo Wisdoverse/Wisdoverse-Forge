@@ -194,6 +194,9 @@ target and disposition, including writes inside CTEs.
 
 Actor membership permits organization updates where the authenticated user
 currently has an owner or admin role in the target organization.
+Navigation project updates and soft deletes bind the project and its team
+to the same authenticated organization. The service requires project manager
+permission.
 Caller-authorized entries show where the write relies on another check, such
 as the validated invite and authenticated account for membership grants.
 These entries record existing behavior and leave repository-level hardening
