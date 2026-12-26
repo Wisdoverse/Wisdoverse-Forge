@@ -106,7 +106,8 @@ Start a disposable Redis instance and set `REDIS_TEST_URL` to its URL. From `rus
 cargo test -p agentforge-jobs --test presence_redis_test -- --ignored
 ```
 
-The Rust Tests CI job starts Redis and runs this command.
+The Rust Tests CI job starts Redis and uses filtered nextest to run the five
+ignored cases in `presence_redis_test`.
 
 ### JetStream integration tests
 
@@ -196,7 +197,10 @@ Use `node scripts/report-rust-unused-deps.mjs --snapshot` to print the current r
 
 The Rust Tests job runs the workspace with the pinned nextest CI profile.
 It publishes JUnit results and a test inventory, then runs the workspace doctests with Cargo.
-The separate service steps still count the sidecar JetStream, known-agent authentication, clone image, and Redis presence tests.
+The separate service steps enforce pass counts for sidecar JetStream, known-agent
+authentication, clone image, and Redis presence. The clone image and Redis presence
+steps use filtered nextest with the same workspace build settings and run only
+the selected ignored cases.
 
 For a runner change, compare the two inventories in one checkout with the same toolchain and features.
 From `rust/`, capture the baseline and candidate lists:
@@ -233,9 +237,9 @@ seven binaries into one. Both layouts listed 45 cases, including seven ignored
 cases, with no missing or duplicate cases after removing one module prefix from
 each aggregate case name.
 
-The Rust Tests job runs `cargo test -p agentforge-jobs --test presence_redis_test -- --ignored`.
-An aggregate-only layout removes the `presence_redis_test` target, so that command
-fails before it can select its five ignored cases. The new name
+The Rust Tests job selects the `presence_redis_test` binary with nextest.
+An aggregate-only layout removes that target, so the CI step fails with no
+matching tests. The new name
 `orchestration_durable_delivery_test::measure_assignment_outbox_latency` also
 changes the `--exact` filter for `measure_assignment_outbox_latency`. Keeping the
 aggregate and all seven old targets in Cargo's default discovery registers every

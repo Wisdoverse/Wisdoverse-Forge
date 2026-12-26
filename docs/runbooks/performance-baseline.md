@@ -47,6 +47,41 @@ branch under the same key. The candidate ranged from 340 seconds faster to 225
 seconds slower across the three cold pairs. Keep the current workflow based on
 these results.
 
+## Filtered Rust fixture execution (F2), December 26, 2026
+
+The #1406 trial compared standalone Cargo commands with filtered nextest for
+the clone image and Redis presence steps on `c278bcab`. Both pairs used
+`ubuntu-26.04`, runner image `20261214.36`, Rust 1.101.0, pinned nextest
+0.9.80, and matching PostgreSQL, Redis, and NATS image digests. Job times
+exclude runner queue time.
+
+| Cache        |          Control job (s) |          Filtered job (s) | Clone image, control → filtered (s) | Redis presence, control → filtered (s) |
+| ------------ | -----------------------: | ------------------------: | ----------------------------------: | -------------------------------------: |
+| Cold         | [1,529][f2-cold-control] | [1,066][f2-cold-filtered] |                           249 → 153 |                                 57 → 2 |
+| Matched warm | [1,000][f2-warm-control] |   [827][f2-warm-filtered] |                           207 → 162 |                                 14 → 2 |
+
+[f2-cold-control]: https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51876239797/job/160384734339
+[f2-cold-filtered]: https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51876240246/job/160384734715
+[f2-warm-control]: https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51876239797/job/160399517955
+[f2-warm-filtered]: https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51880828657/job/160399536669
+
+The cold control was attempt 1 and seeded cache entry `12765636628`. The warm
+control was attempt 2 of the same run. Both warm arms restored that exact
+immutable entry, whose metadata remained unchanged. Both filtered jobs were
+attempt 1 of their respective runs.
+
+Both pairs matched the workspace test inventory and outcomes (3,166
+discovered, 3,149 passed, 17 ignored), doctests (3 passed, 5 ignored), and
+the names and passing outcomes of both clone image cases and all five Redis
+presence cases. The clone image was built and both fixtures ran against real
+services.
+
+The two changed steps together took 151 seconds less in the cold pair and
+57 seconds less in the matched warm pair. Total job time fell by 463 and 173
+seconds, respectively. Timing also varied in other steps, including the
+workspace test step. One pair per cache condition gives no stable estimate
+of job savings. The 420-second main-branch median target remains open.
+
 ## Hosted shell and database sample, December 1, 2026
 
 [CI run 46704263624](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46704263624) exercised the production client, a debug Rust API, and disposable PostgreSQL 18. The measurement head was `0c7d232e`, based on `9b247816`. The runner used the fixed [browser profile](frontend-quality.md#run-the-measurement) with Chromium 156.0.8078.4 and a seeded account.
