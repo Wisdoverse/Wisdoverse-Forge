@@ -1467,6 +1467,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn prop_contract_drift_gemini_command_preserves_selected_model() {
+        let prompt = "Describe the images.\nUse one sentence.";
+        let images = ["/workspace/.task-images/t/b.png".to_owned(), "/workspace/.task-images/t/a.png".to_owned()];
+        let expected_prompts = [
+            prompt,
+            "Describe the images.\nUse one sentence.\n\nAttached images: @/workspace/.task-images/t/b.png",
+            "Describe the images.\nUse one sentence.\n\nAttached images: @/workspace/.task-images/t/b.png @/workspace/.task-images/t/a.png",
+        ];
+
+        for model in [None, Some("gemini-2.5-pro"), Some("gemini-2.5-flash")] {
+            for (image_count, expected_prompt) in expected_prompts.into_iter().enumerate() {
+                let cmd = cli_command("gemini", model, prompt, &images[..image_count]).expect("gemini command");
+                let cmd = cmd.as_std();
+                let mut expected_args = vec!["-p", expected_prompt];
+                if let Some(model) = model {
+                    expected_args.extend(["--model", model]);
+                }
+                assert_eq!(cmd.get_program(), "gemini");
+                let args: Vec<_> = cmd.get_args().collect();
+                assert_eq!(args, expected_args, "model {model:?}, image count {image_count}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn run_cli_reports_unsupported_tool_without_panic() {
         // Unsupported cli_tool value must turn into a Failed outcome with a
