@@ -89,6 +89,11 @@ statement itself.
 in the `UPDATE` predicate. The display name belongs to the account and is shared
 across its organizations.
 
+Setting an Agent plugin override checks the Agent's organization and the
+plugin's visibility in the upsert. Organization plugins and global plugins
+are eligible. A missing or out-of-scope Agent or plugin returns the same
+not-found response without changing an override.
+
 ### Legitimately unscoped writes
 
 These repository writes do not take a request scope. Each is listed with the
