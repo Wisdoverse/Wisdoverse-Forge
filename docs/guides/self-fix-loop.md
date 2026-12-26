@@ -348,6 +348,18 @@ branch-name encoding, permission/configuration failures, default-branch changes,
 clone cleanup and the existing merge guards. The HTTP test checks unauthenticated
 access and a revoked platform admin against the real router.
 
+From `rust/`, use the repository Rust toolchain and a disposable PostgreSQL 18
+server. Set `DATABASE_URL` to that server with a role that can create and drop
+SQLx test databases, then run:
+
+```sh
+cargo test --locked -p agentforge-api --test github_repository_setup_test --test maintenance_reconcile_head_test --test maintenance_merge_gate_test
+```
+
+Expect the suites to pass. The local provider fixtures exercise a changing
+default branch and revision, one audit record per adopted head, and a rejected
+review that leaves the attempt count unchanged.
+
 The UI tests cover malformed responses, safe error messages, bounded requests,
 partial verification permissions, role revocation and late responses from a
 previous account. Maintenance source intake and task-detail tests cover
