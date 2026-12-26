@@ -162,7 +162,7 @@
     },
     "fb7e81d77ebdadc8d94cbddeda26e3d085df5bf4": {
       "class": "error-classification",
-      "property": null
+      "property": "prop_error_classification_deprecated_stubs_return_501_with_guidance"
     },
     "d8fe2999da1d3ef8e98b3908a6ade26cbe116ba3": {
       "class": "contract-drift",
@@ -916,7 +916,7 @@
     },
     "17c01516f223c6c1255f19357a876f283c800a3c": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_orchestrator_embedded_sources_match_disk"
     },
     "51e261a984b25e9183e94b7dd60b568f480b9973": {
       "class": "contract-drift",

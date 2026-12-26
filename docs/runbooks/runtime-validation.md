@@ -1202,6 +1202,28 @@ they have implementation and validation evidence:
 | `GET /api/v1/agents/:id/git`    | Deprecated on 2026-11-22 (no replacement). Returns HTTP 501 with code `NOT_IMPLEMENTED`. | Stays callable through 2027-02-20 (90-day window in `docs/versioning.md`). Remove in the first release on or after 2027-02-21. |
 | `POST /api/v1/voice/transcribe` | Deprecated on 2026-11-22 (no replacement). Returns HTTP 501 with code `NOT_IMPLEMENTED`. | Stays callable through 2027-02-20 (90-day window in `docs/versioning.md`). Remove in the first release on or after 2027-02-21. |
 
+### Verify deprecated stub responses and embedded migrations
+
+Run from `rust/`. Set `DATABASE_URL` to a disposable PostgreSQL instance before
+running the API test. Its test role must be able to create temporary databases.
+
+```sh
+cargo test --locked -p agentforge-api --test not_implemented_routes_test
+cargo test --locked -p agentforge-orchestrator --lib migrations::tests
+```
+
+The #1333 test sends ordinary authenticated requests to both stub routes,
+including retries. Each response must be 501 with the standard
+`NOT_IMPLEMENTED` error, endpoint-specific guidance, and no success data.
+The routes stay callable through 2027-02-20. The earliest removal release date
+is 2027-02-21.
+
+The #465 check compares checked-in orchestrator SQL files with the embedded
+source list by filename and contents. It allows numbering gaps and detects a
+duplicate list entry. The original parent had no orchestrator embedded manifest
+list, so its provenance is static. This check covers source discovery and
+agreement.
+
 Do not broaden README claims until this runbook contains a command that proves
 the capability end to end.
 

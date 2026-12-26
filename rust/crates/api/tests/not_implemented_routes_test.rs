@@ -37,6 +37,36 @@ async fn stub_routes_return_not_implemented_behind_auth(pool: PgPool) {
     }
 }
 
+#[sqlx::test(migrations = "../db/migrations")]
+async fn prop_error_classification_deprecated_stubs_return_501_with_guidance(pool: PgPool) {
+    let seed = seed_provider_agent(&pool, "openai", "gpt-5.5").await;
+    let app = test_app_with_mock_provider(pool, "openai", "unused").await;
+    let agent_git = format!("/api/v1/agents/{}/git", seed.agent_id);
+    let voice = (
+        "POST",
+        "/api/v1/voice/transcribe",
+        "not implemented: voice transcription is not available in this release; no audio was processed",
+    );
+    let git = (
+        "GET",
+        agent_git.as_str(),
+        "not implemented: agent git status is not available in this release; open the agent terminal and run `git status`",
+    );
+
+    for (method, uri, guidance) in [voice, git, git, voice] {
+        let (status, body) = call(&app, method, uri, Some(&seed.jwt)).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{method} {uri}");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "ok": false,
+                "error": { "code": "NOT_IMPLEMENTED", "message": guidance },
+            }),
+            "{method} {uri}"
+        );
+    }
+}
+
 /// The tenant check must run before the 501: an unknown agent and another
 /// organization's agent are both indistinguishable 404s.
 #[sqlx::test(migrations = "../db/migrations")]
