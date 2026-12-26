@@ -91,6 +91,13 @@ Before a task is created, the board shows assignment readiness:
 - If no online agent is available, a task can still be created and queued for
   later dispatch.
 
+When the readiness response has no participant list, the Tasks board shows the
+same setup guidance as an empty list. Open **Agents** to check which agents are
+available before assigning work.
+
+If the 3D Map is unavailable on the device, use its agent list to select an
+agent. Switch to **Board** or **List** to continue reviewing tasks.
+
 Task creation should capture the title, prompt body, project task group,
 priority, and optional assigned agent. Tasks that require unavailable inputs or
 approval may start blocked instead of immediately dispatching.
@@ -118,6 +125,11 @@ Use **Retry task** for failed or canceled work, or for a verification hold that
 needs another attempt. Retry checks approval, required inputs and prerequisites
 again before dispatch. Completed tasks stay terminal. If another action changed
 the task first, refresh the board and retry the intended action.
+
+When an Agent finishes a run but its result misses the task’s verification
+criteria, the run is recorded as completed. The task stays blocked for
+verification and reports `task.blocked`. An operator can dispatch it again.
+Automatic pickup waits for the hold to be resolved.
 
 ## Attaching Images To A Task
 

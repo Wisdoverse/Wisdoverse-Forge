@@ -30,7 +30,7 @@
 //!    without duplicating database effects, while still retrying the broadcast.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use async_nats::jetstream::consumer::{self, PullConsumer, pull};
@@ -59,6 +59,11 @@ const FETCH_BATCH_SIZE: usize = 32;
 const FETCH_TIMEOUT_MS: u64 = 500;
 const ACK_WAIT_SECS: u64 = 30;
 const MAX_DELIVER: i64 = 5;
+const BACKLOG_SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
+const BACKLOG_SAMPLE_TIMEOUT: Duration = Duration::from_secs(1);
+
+pub const EVENT_INGEST_DURATION_BUCKETS: [f64; 14] =
+    [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0];
 
 /// The shared signed-envelope replay window, re-exported at this module path so
 /// the out-of-crate `tests/event_consumer_contract.rs` can keep importing
@@ -635,9 +640,24 @@ fn derive_runtime_patch(
     }
 }
 
-/// Describe + prime the event-ingest replay-defense metrics so a Prometheus
-/// scrape returns them before the first rejection fires.
+/// Describe event ingest metrics and prime the replay-defense counters.
 pub fn register_metrics() {
+    metrics::describe_histogram!(
+        "agentforge_event_ingest_attempt_duration_seconds",
+        "Time from start to completion of one event stream delivery attempt, including the local ACK/NAK call"
+    );
+    metrics::describe_gauge!(
+        "agentforge_event_ingest_pending",
+        "Messages pending delivery on the EVENTS/event-processor JetStream consumer at the last successful sample"
+    );
+    metrics::describe_gauge!(
+        "agentforge_event_ingest_ack_pending",
+        "Messages delivered but awaiting acknowledgement on the EVENTS/event-processor JetStream consumer"
+    );
+    metrics::describe_gauge!(
+        "agentforge_event_ingest_backlog_last_success_timestamp_seconds",
+        "Unix time in seconds of the last successful EVENTS/event-processor backlog sample"
+    );
     metrics::describe_counter!(
         "event_ingest_unauthorized_total",
         "Event ingest envelopes dropped by the backend consumer; label = reason"
@@ -1072,14 +1092,38 @@ impl EventStreamWorker {
         self
     }
 
-    pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
+    pub async fn run(self, shutdown: watch::Receiver<bool>) {
+        tokio::join!(self.consume(shutdown.clone()), self.observe_backlog(shutdown));
+    }
+
+    async fn observe_backlog(&self, mut shutdown: watch::Receiver<bool>) {
+        let sampler = async {
+            let mut tick = tokio::time::interval(BACKLOG_SAMPLE_INTERVAL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                if let Ok(Ok(info)) = tokio::time::timeout(BACKLOG_SAMPLE_TIMEOUT, self.consumer.get_info()).await {
+                    metrics::gauge!("agentforge_event_ingest_pending").set(info.num_pending as f64);
+                    metrics::gauge!("agentforge_event_ingest_ack_pending").set(info.num_ack_pending as f64);
+                    metrics::gauge!("agentforge_event_ingest_backlog_last_success_timestamp_seconds")
+                        .set(chrono::Utc::now().timestamp_millis() as f64 / 1000.0);
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = async { drop(shutdown.wait_for(|requested| *requested).await) } => {}
+            _ = sampler => {}
+        }
+    }
+
+    async fn consume(&self, mut shutdown: watch::Receiver<bool>) {
         loop {
             tokio::select! {
-                changed = shutdown.changed() => {
-                    if changed.is_ok() && *shutdown.borrow() {
-                        tracing::info!(durable = EVENTS_DURABLE, "event stream worker shutting down");
-                        break;
-                    }
+                biased;
+                _ = async { drop(shutdown.wait_for(|requested| *requested).await) } => {
+                    tracing::info!(durable = EVENTS_DURABLE, "event stream worker shutting down");
+                    break;
                 }
                 batch = self.consumer.fetch().max_messages(FETCH_BATCH_SIZE).expires(Duration::from_millis(FETCH_TIMEOUT_MS)).messages() => {
                     match batch {
@@ -1087,7 +1131,10 @@ impl EventStreamWorker {
                             while let Some(message) = messages.next().await {
                                 match message {
                                     Ok(message) => {
+                                        let start = Instant::now();
                                         self.process_message(message).await;
+                                        metrics::histogram!("agentforge_event_ingest_attempt_duration_seconds")
+                                            .record(start.elapsed().as_secs_f64());
                                     }
                                     Err(err) => {
                                         tracing::warn!(error = %err, "event stream worker fetch item failed");

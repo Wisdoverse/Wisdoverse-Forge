@@ -32,7 +32,8 @@ npm run metrics:contract
 ```
 
 Success prints `[metrics-contract] ... names + labels resolve.` A failure lists
-each metric that no code emits, with its file and line. CI runs the same check.
+each metric that no code emits, with its file and line. The ESLint job runs this
+check and the Rust Tests job runs the scrape and counter tests. See [CI](../../.github/workflows/ci.yml).
 
 ## SLIs
 
@@ -58,9 +59,10 @@ follow exactly this split. The relevant metric families are:
 | API availability  | `http_requests_total{status=~"5..",status!="501",service!="orchestrator"}`                                                        | `1 - (5xx requests / total requests)` over a rolling window, with status `501` excluded from both counts.                                                    | `API5xxRatioAtOrAboveSLO`, `APIHigh5xxRate`, `APIErrorBudgetBurn`  |
 | API latency (p95) | `histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{path=~"/api/v1/agents.*", method="POST"}[5m])))` | p95 over the agents-runtime write paths, computed from the histogram `_bucket` series (labels `method`/`path`); excludes WebSocket upgrades and SSE streams. | `APILatencyHighP95`, `APILatencyHighP99` (all API paths, per path) |
 
-Orchestrator success rate, workflow start latency, NATS event delivery, DB pool
-saturation and WebSocket fanout backlog have no metric yet. See
-[Not Implemented Indicators](#not-implemented-indicators).
+See [Not Implemented Indicators](#not-implemented-indicators) for SLI gaps,
+including end-to-end NATS delivery time. The API also exports
+[event processing and JetStream backlog](#event-processing-and-jetstream-backlog)
+metrics for the event worker.
 
 A deliberate `501 Not Implemented` reply marks an endpoint that has no implementation yet.
 It does not measure the availability of implemented service, so the availability SLI,
@@ -337,13 +339,13 @@ Earlier versions of this page described the indicators below. No Forge service
 emits their metrics, so they have no SLO target, no alert rule and no dashboard
 panel. Do not build alerts on these names: they would never fire.
 
-| Indicator                 | Metric named earlier                                             | What you can use today                                                                                                                       |
-| ------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Orchestrator success rate | `task_runs_completed_total`                                      | Nothing yet.                                                                                                                                 |
-| Workflow start latency    | `temporal_workflow_start_seconds`                                | Nothing yet. The assignment publish time in [Emitted Without Alert Rules](#emitted-without-alert-rules) covers only the publish step.        |
-| NATS event delivery       | `nats_messages_delivered_total`, `nats_messages_published_total` | `OrchestrationLagHigh` and `OrchestrationOutboxBacklogHigh` cover the orchestrator's publish to NATS. Delivery to consumers is not measured. |
-| DB pool saturation        | `sqlx_connection_pool_in_use`, `sqlx_connection_pool_size`       | Nothing yet.                                                                                                                                 |
-| WebSocket fanout backlog  | `ws_outbound_buffer_depth`                                       | Nothing yet.                                                                                                                                 |
+| Indicator                 | Metric named earlier                                             | What you can use today                                                                                                                                                                                                                                         |
+| ------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Orchestrator success rate | `task_runs_completed_total`                                      | Nothing yet.                                                                                                                                                                                                                                                   |
+| Workflow start latency    | `temporal_workflow_start_seconds`                                | Nothing yet. The assignment publish time in [Emitted Without Alert Rules](#emitted-without-alert-rules) covers only the publish step.                                                                                                                          |
+| NATS event delivery       | `nats_messages_delivered_total`, `nats_messages_published_total` | `OrchestrationLagHigh` and `OrchestrationOutboxBacklogHigh` cover the orchestrator's publish to NATS. End-to-end delivery time remains unmeasured. See [event processing and backlog](#event-processing-and-jetstream-backlog) for consumer-side measurements. |
+| DB pool saturation        | `sqlx_connection_pool_in_use`, `sqlx_connection_pool_size`       | Compare the API pool's open and idle connections with its limit. See [API WebSocket and database pool](#api-websocket-and-database-pool).                                                                                                                      |
+| WebSocket fanout backlog  | `ws_outbound_buffer_depth`                                       | The API counts frames rejected by full queues. See [API WebSocket and database pool](#api-websocket-and-database-pool).                                                                                                                                        |
 
 `npm run metrics:contract` allows a never-emitted metric name only in this
 section, and fails if a name listed here starts being emitted. When one of
@@ -366,6 +368,54 @@ and no `_bucket` series, so the release-gate latency panels and
 `OrchestrationResultApplyLag` returned nothing. A histogram recorded without
 configured buckets is exported as a summary; `npm run metrics:contract` fails
 when a rule or panel asks for `_bucket` series of such a metric.
+
+### Event processing and JetStream backlog
+
+Scrape the API server's authenticated `/metrics` endpoint.
+The event worker exports four metrics without application labels:
+
+| Metric                                                           | What it measures                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agentforge_event_ingest_attempt_duration_seconds`               | Elapsed time from when the worker starts an individual JetStream delivery attempt until its handler returns. Includes decoding, processing or rejection, dead-letter recording when applicable, and the local ACK/NAK call. Retries each contribute an observation. Queue wait, broker-confirmed acknowledgement, and unfinished attempts fall outside this interval. |
+| `agentforge_event_ingest_pending`                                | Messages pending delivery on the `EVENTS` stream's `event-processor` durable.                                                                                                                                                                                                                                                                                         |
+| `agentforge_event_ingest_ack_pending`                            | Delivered messages awaiting acknowledgement on the same durable. Prefetched deliveries can be included.                                                                                                                                                                                                                                                               |
+| `agentforge_event_ingest_backlog_last_success_timestamp_seconds` | Unix timestamp of the last successful consumer-info sample.                                                                                                                                                                                                                                                                                                           |
+
+The histogram exports buckets from 1 ms to 60 s and has no observations until
+an attempt completes. Pair its percentiles with the change in `_count` so an
+idle or stalled worker cannot appear fast.
+
+The worker probes the durable every five seconds, independently of message
+handling, with a one-second request timeout. The three gauges are absent before
+the first success. If a probe fails, the last counts and timestamp remain
+visible. Treat a sample older than 15 seconds as stale. For example, filter
+out stale pending counts on each scrape target:
+
+```promql
+agentforge_event_ingest_pending
+and (time() - agentforge_event_ingest_backlog_last_success_timestamp_seconds <= 15)
+```
+
+Use the same filter for acknowledgement-pending counts. A zero from a fresh
+sample indicates zero messages in that state. Use synchronized clocks on the
+API and Prometheus hosts for the freshness check.
+
+### API WebSocket and database pool
+
+The API exports these metrics without application labels on its platform-admin `/metrics` endpoint.
+
+| Metric                                | Type    | Unit        | What it measures                                                                 |
+| ------------------------------------- | ------- | ----------- | -------------------------------------------------------------------------------- |
+| `agentforge_ws_outbound_shed_total`   | Counter | Frames      | Outbound WebSocket frames rejected because a connection's send queue was full.   |
+| `agentforge_db_pool_connections`      | Gauge   | Connections | Open PostgreSQL connections in the API process pool, including idle connections. |
+| `agentforge_db_pool_connections_idle` | Gauge   | Connections | Idle PostgreSQL connections in the same API pool.                                |
+| `agentforge_db_pool_connections_max`  | Gauge   | Connections | Configured connection limit for the same API pool.                               |
+
+The WebSocket counter starts at zero when the API starts. Only a full send
+queue increments it, once for each rejected frame.
+The API reads the pool gauges during each authorized scrape. It samples open
+and idle connections separately, so activity can change the pool between reads.
+These gauges describe the API process pool. PostgreSQL may have other clients.
 
 ## Logs
 

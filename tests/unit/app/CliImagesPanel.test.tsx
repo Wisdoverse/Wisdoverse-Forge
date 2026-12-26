@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { CliImagesPanel } from '@app/features/admin/CliImagesPanel'
 import { useAdminStore, type CliImageStatus, type CliImageTool } from '@app/entities/admin'
+import * as legacyApi from '@app/shared/api/legacy'
 
 const originalAdminState = useAdminStore.getState()
 
@@ -544,9 +545,82 @@ describe('CliImagesPanel', () => {
     render(<CliImagesPanel />)
     const inline = screen.getByRole('status')
     expect(inline.textContent).toMatch(/Restarted 1 of 1 agent/)
-    // Only the rolled tool's row may claim the restart.
     expect(screen.getAllByRole('status')).toHaveLength(1)
   })
+
+  describe.each([{ order: ['Codex', 'Gemini'] }, { order: ['Gemini', 'Codex'] }] as const)(
+    'restart order $order',
+    ({ order }) => {
+      test('prop_ui_state_cli_restart_outcome_follows_confirmed_tool', async () => {
+        const fetchRoll = vi.fn<typeof fetch>()
+        vi.spyOn(legacyApi, 'getAuthFetch').mockReturnValue(fetchRoll)
+        const status = sampleStatus()
+        useAdminStore.setState({
+          ...originalAdminState,
+          cliImages: {
+            ...status,
+            tools: status.tools.map(({ tool }) => ({ ...status.tools[0], tool })),
+          },
+          cliImagesLoading: false,
+          cliImagesError: null,
+          loadCliImages: vi.fn(),
+        })
+        render(<CliImagesPanel />)
+
+        for (const [index, label] of order.entries()) {
+          const tool = label.toLowerCase()
+          const otherLabel = label === 'Codex' ? 'Gemini' : 'Codex'
+          const row = within(screen.getByText(label).closest<HTMLElement>('div.grid')!)
+          const other = within(screen.getByText(otherLabel).closest<HTMLElement>('div.grid')!)
+          const restart = () => row.getByRole('button', { name: 'Restart agents on latest tool' })
+          if (index === 0) {
+            fireEvent.click(restart())
+            fireEvent.click(row.getByRole('button', { name: 'Keep agents running' }))
+            expect(fetchRoll).not.toHaveBeenCalled()
+          }
+
+          const reply = Promise.withResolvers<Response>()
+          fetchRoll.mockReturnValueOnce(reply.promise)
+          fireEvent.click(restart())
+          fireEvent.click(row.getByRole('button', { name: 'Restart 2 agents now' }))
+          expect(fetchRoll).toHaveBeenNthCalledWith(
+            index + 1,
+            `/api/v1/admin/cli-images/${tool}/roll`,
+            expect.objectContaining({ method: 'POST' })
+          )
+          expect(row.getByRole('status')).toHaveTextContent('Restarting 2 agents')
+          expect(other.queryByRole('status')).toBeNull()
+
+          const succeeded = index === 1 ? 2 : 1
+          await act(async () => {
+            reply.resolve(
+              Response.json({
+                ok: true,
+                data: {
+                  tool,
+                  total: 2,
+                  succeeded,
+                  failed: 0,
+                  skippedBusy: 2 - succeeded,
+                  results: ['fixture-a', 'fixture-b'].slice(0, succeeded).map((agentId) => ({
+                    agentId,
+                    ok: true,
+                    stopped: false,
+                    outcome: 'respawned',
+                  })),
+                },
+              })
+            )
+          })
+          expect(screen.getByText(`Last restart: ${label}`)).toBeInTheDocument()
+          const announcement = row.getByRole('status')
+          expect(announcement).toHaveAttribute('aria-live', 'polite')
+          expect(announcement).toHaveTextContent(`Restarted ${succeeded} of 2 agents`)
+          expect(other.queryByRole('status')).toBeNull()
+        }
+      })
+    }
+  )
 
   test('surfaces a roll error', () => {
     useAdminStore.setState({

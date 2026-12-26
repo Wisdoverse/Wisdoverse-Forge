@@ -24,7 +24,7 @@ use async_nats::jetstream::consumer::{self, PullConsumer, pull};
 use async_nats::jetstream::{self, AckKind};
 use async_trait::async_trait;
 use futures::StreamExt;
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -35,7 +35,7 @@ use agentforge_core::orchestration_protocol::{
     RESULT_SUBJECT_PREFIX, SignedEnvelope, TaskOutcome, TaskResult, parse_result_subject_with_prefix,
     result_subject_wildcard,
 };
-use agentforge_core::{CompletionVerifier, ExpectedResult};
+use agentforge_core::{CompletionVerifier, ExpectedResult, TaskStatus};
 use agentforge_db::entities::OrchestrationTask;
 use agentforge_db::inbox_notifications::{TaskOwnerNotificationKind, upsert_task_owner_lifecycle_notification_in_tx};
 
@@ -583,10 +583,49 @@ impl HmacSecretLookup for SqlxHmacSecretLookup {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResultDisposition {
+    Completed,
+    Failed,
+    HeldForVerification,
+}
+
+impl ResultDisposition {
+    fn from_outcome(outcome: TaskOutcome) -> (Self, Value) {
+        match outcome {
+            TaskOutcome::Completed { stdout } => (Self::Completed, json!({ "stdout": stdout })),
+            TaskOutcome::Failed { stderr, exit_code } => {
+                (Self::Failed, json!({ "message": stderr, "exit_code": exit_code }))
+            }
+        }
+    }
+
+    fn task_status(self) -> TaskStatus {
+        match self {
+            Self::Completed => TaskStatus::Completed,
+            Self::Failed => TaskStatus::Failed,
+            Self::HeldForVerification => TaskStatus::Blocked,
+        }
+    }
+
+    fn run_status(self) -> &'static str {
+        match self {
+            Self::Completed | Self::HeldForVerification => "completed",
+            Self::Failed => "failed",
+        }
+    }
+
+    fn action(self) -> &'static str {
+        match self {
+            Self::Completed => "task.completed",
+            Self::Failed => "task.failed",
+            Self::HeldForVerification => "task.blocked",
+        }
+    }
+}
+
 /// Production `TaskWriter` that mirrors the HTTP `complete_task` / `fail_task`
-/// service logic directly against the DB. Reimplementing instead of calling
-/// back into the HTTP handlers keeps this worker dependency-free and avoids a
-/// loopback authenticated HTTP call from inside the same process.
+/// service logic directly against the DB.
 #[derive(Clone)]
 pub struct SqlxTaskWriter {
     pool: PgPool,
@@ -611,12 +650,7 @@ impl TaskWriter for SqlxTaskWriter {
         let attempt = result.attempt.context("orchestration result missing attempt")?;
         let task_id = result.task_id;
         let agent_id = result.agent_id;
-        let (status, body) = match result.outcome {
-            TaskOutcome::Completed { stdout } => ("completed", json!({ "stdout": stdout })),
-            TaskOutcome::Failed { stderr, exit_code } => {
-                ("failed", json!({ "message": stderr, "exit_code": exit_code }))
-            }
-        };
+        let (disposition, body) = ResultDisposition::from_outcome(result.outcome);
         let mut tx = self.pool.begin().await?;
         // Quarantine holds this guard while invalidating work and clearing the
         // Agent through a separate connection. Take it before any row locks.
@@ -658,16 +692,7 @@ impl TaskWriter for SqlxTaskWriter {
         .fetch_optional(&mut *tx)
         .await?;
 
-        // #793/#875 completion verifier (NATS path, opt-in): a `Completed` result
-        // for a task that carries a `params.expectedResult` contract is checked
-        // against that contract BEFORE the status write. On a miss we hold the task
-        // in `blocked / waiting_verification` instead of `completed` so an operator
-        // reviews the suspect result rather than trusting a silent false success.
-        // `Failed` outcomes are already failures and are never re-verified; tasks
-        // with no contract take the existing completed path byte-for-byte. The dedup
-        // INSERT above runs at most once per delivery, so this SELECT is off the
-        // duplicate hot path.
-        let verification_failure: Option<String> = if status == "completed" {
+        let verification_failure: Option<String> = if disposition == ResultDisposition::Completed {
             // The column is nullable JSONB, so the scalar is `Option<Value>`; one
             // `flatten` collapses "no row matched" and "row with NULL params".
             let params: Option<serde_json::Value> = sqlx::query_scalar::<_, Option<serde_json::Value>>(
@@ -755,7 +780,7 @@ impl TaskWriter for SqlxTaskWriter {
             )
             .bind(task_id)
             .bind(organization_id)
-            .bind(status)
+            .bind(disposition.task_status().as_str())
             .bind(&body)
             .bind(delivery_id)
             .bind(attempt)
@@ -763,18 +788,10 @@ impl TaskWriter for SqlxTaskWriter {
             .await?
         };
 
-        // Effective TASK status that the rest of the flow keys off: a held task is
-        // `blocked`, not `completed`. This gates the self-fix enqueue (skipped on a
-        // hold), the failure-notification branch, and the broadcast action mapping.
-        //
-        // The RUN status is tracked separately: a held task's execution attempt
-        // genuinely finished (the agent ran and returned a result), so the
-        // `task_runs` row is `completed`. The verification verdict is a task-level
-        // concern, and `task_runs.status` has a CHECK that only permits
-        // queued/working/completed/failed/canceled — `blocked` would violate it.
-        let held = verification_failure.is_some();
-        let status = if held { "blocked" } else { status };
-        let run_status = if held { "completed" } else { status };
+        let disposition =
+            if verification_failure.is_some() { ResultDisposition::HeldForVerification } else { disposition };
+        let status = disposition.task_status();
+        let held = disposition == ResultDisposition::HeldForVerification;
 
         let Some(updated_task) = updated else {
             tracing::warn!(
@@ -796,7 +813,7 @@ impl TaskWriter for SqlxTaskWriter {
             metrics::counter!("agentforge_orchestration_completion_verification_held_total").increment(1);
         }
 
-        let released_dependents = if status == "completed" {
+        let released_dependents = if status == TaskStatus::Completed {
             release_task_dependents_in_tx(&mut tx, organization_id, task_id).await?
         } else {
             Vec::new()
@@ -817,7 +834,7 @@ impl TaskWriter for SqlxTaskWriter {
         )
         .bind(organization_id)
         .bind(task_id)
-        .bind(run_status)
+        .bind(disposition.run_status())
         .bind(delivery_id.to_string())
         .execute(&mut *tx)
         .await?;
@@ -851,7 +868,7 @@ impl TaskWriter for SqlxTaskWriter {
         .execute(&mut *tx)
         .await?;
 
-        if status == "failed" {
+        if status == TaskStatus::Failed {
             upsert_task_owner_lifecycle_notification_in_tx(
                 &mut tx,
                 &updated_task,
@@ -878,12 +895,7 @@ impl TaskWriter for SqlxTaskWriter {
             .await?;
         }
 
-        // Loop-engineering Tier 1.1: a self-fix task that completes via the
-        // NATS result path (the path agent-executed tasks actually use) must
-        // enqueue its PR-bridge job in the SAME transaction as the completion,
-        // exactly as the HTTP complete_task path does. unique_key = task_id makes
-        // this idempotent and dedupes against the HTTP path if both ever fire.
-        if status == "completed" && updated_task.self_fix {
+        if status == TaskStatus::Completed && updated_task.self_fix {
             let payload = serde_json::to_value(agentforge_core::SelfFixPrJob { task_id, org_id: organization_id })?;
             crate::queue::enqueue_in_tx(
                 &mut tx,
@@ -898,9 +910,9 @@ impl TaskWriter for SqlxTaskWriter {
         }
 
         tx.commit().await?;
-        self.broadcast_task_result(&updated_task, assigned_agent_name.as_deref(), status).await;
+        self.broadcast_task_result(&updated_task, assigned_agent_name.as_deref(), disposition.action()).await;
         for dependent in &released_dependents {
-            self.broadcast_task_result(dependent, None, "updated").await;
+            self.broadcast_task_result(dependent, None, "task.updated").await;
         }
         Ok(())
     }
@@ -911,19 +923,10 @@ impl SqlxTaskWriter {
         &self,
         task: &OrchestrationTask,
         assigned_agent_name: Option<&str>,
-        status: &'static str,
+        action: &'static str,
     ) {
         let Some(client) = self.realtime_client.as_ref() else {
             return;
-        };
-        let action = match status {
-            "completed" => "task.completed",
-            "failed" => "task.failed",
-            // A verification hold transitions to `blocked`; surface it as a
-            // needs-action `task.blocked` (the frontend ActivityFeed treats
-            // `task.blocked` as needs-action), never as `task.completed`.
-            "blocked" => "task.blocked",
-            _ => "task.updated",
         };
         if let Err(err) = publish_task_update(client, task, assigned_agent_name, action).await {
             tracing::warn!(error = %err, task_id = %task.id, %action, "Failed to broadcast orchestration result task update");
@@ -941,6 +944,27 @@ mod tests {
     use tokio::sync::Mutex;
 
     const TEST_HMAC: &str = "hmac-unit-test-key";
+
+    #[test]
+    fn result_disposition_preserves_task_run_and_broadcast_values() {
+        let (completed, body) = ResultDisposition::from_outcome(TaskOutcome::Completed { stdout: "ok".into() });
+        assert_eq!(body, json!({ "stdout": "ok" }));
+        let (failed, body) =
+            ResultDisposition::from_outcome(TaskOutcome::Failed { stderr: "bad".into(), exit_code: Some(7) });
+        assert_eq!(body, json!({ "message": "bad", "exit_code": 7 }));
+        let (_, body) = ResultDisposition::from_outcome(TaskOutcome::Failed { stderr: String::new(), exit_code: None });
+        assert_eq!(body, json!({ "message": "", "exit_code": null }));
+
+        for (disposition, status, run_status, action) in [
+            (completed, "completed", "completed", "task.completed"),
+            (failed, "failed", "failed", "task.failed"),
+            (ResultDisposition::HeldForVerification, "blocked", "completed", "task.blocked"),
+        ] {
+            assert_eq!(disposition.task_status().as_str(), status);
+            assert_eq!(disposition.run_status(), run_status);
+            assert_eq!(disposition.action(), action);
+        }
+    }
 
     #[derive(Clone, Default)]
     struct FakeLookup {

@@ -323,7 +323,7 @@
     },
     "ee8eb44f3b92e3e7c261bafd457bc6b628706a90": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_cli_restart_outcome_follows_confirmed_tool"
     },
     "50ed9461847a07e20556df75ec176ec9ecdd8593": {
       "class": "other-behavioural",
@@ -699,11 +699,11 @@
     },
     "dd1dc08dfa39ebd42ecde715b50616d6f63dc66f": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_workshop_map_keeps_agent_selection_with_or_without_webgl"
     },
     "acf61907a3a63d708ffed4cb7de9289d8e90d5b3": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_participant_envelope_keeps_assignment_readiness_available"
     },
     "b08ba8f2ce51ad0464210ed823735430b6f36a67": {
       "class": "idempotency-dedup",
