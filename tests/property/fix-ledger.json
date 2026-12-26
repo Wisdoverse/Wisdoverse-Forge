@@ -430,7 +430,7 @@
     },
     "26117c822aee79cd3459a4836732cd531cfe54e5": {
       "class": "idempotency-dedup",
-      "property": null
+      "property": "prop_idempotency_dedup_duplicate_dispatch_keeps_one_active_row"
     },
     "0085589172076d833d7c8c92808c95df7b524095": {
       "class": "concurrency-timing",
@@ -650,7 +650,7 @@
     },
     "10df8e2c02b30f0854953524bc3b30b7d6d11b43": {
       "class": "idempotency-dedup",
-      "property": null
+      "property": "prop_idempotency_dedup_result_completion_enqueues_one_pr_job"
     },
     "7cdf1b3eb24d9a5a93de179d66d91ac47b6f9d65": {
       "class": null,
