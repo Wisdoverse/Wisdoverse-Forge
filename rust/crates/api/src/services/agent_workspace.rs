@@ -246,6 +246,40 @@ mod tests {
     }
 
     #[test]
+    fn prop_tenant_authz_agent_workspace_stays_group_writable_after_provisioning() {
+        for existing in [false, true] {
+            let root = TempRoot::new();
+            let owner = std::fs::metadata(root.path()).expect("stat workspace root");
+            let projects = root.path().join("orgs/org/workspaces/workspace/projects");
+            let working = projects.join("project/nested");
+            let marker = working.join("work.txt");
+            if existing {
+                std::fs::create_dir_all(&working).expect("create existing project");
+                std::fs::set_permissions(&working, std::fs::Permissions::from_mode(0o750))
+                    .expect("set legacy project mode");
+                std::fs::write(&marker, "work in progress").expect("seed existing work");
+            }
+
+            for attempt in 0..2 {
+                ensure_shared_workspace_directory(root.path(), &projects).expect("prepare projects root");
+                ensure_agent_working_directory(root.path(), &working).expect("prepare working directory");
+
+                for path in working.ancestors().take_while(|path| *path != root.path()) {
+                    let metadata = std::fs::metadata(path).expect("stat prepared directory");
+                    assert_eq!(metadata.uid(), owner.uid(), "{} changed owner", path.display());
+                    assert_eq!(metadata.gid(), owner.gid(), "{} changed group", path.display());
+                    assert_eq!(metadata.mode() & 0o7777, 0o2775, "{} mode", path.display());
+                }
+                if attempt == 0 && !existing {
+                    std::fs::write(&marker, "work in progress").expect("write workspace file");
+                }
+                assert_eq!(std::fs::read(&marker).expect("read workspace file"), b"work in progress");
+                assert_eq!(std::fs::metadata(&marker).expect("stat workspace file").gid(), owner.gid());
+            }
+        }
+    }
+
+    #[test]
     fn only_agent_writable_non_world_writable_targets_may_survive_eperm() {
         use rustix::fs::Gid;
 

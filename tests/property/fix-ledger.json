@@ -288,7 +288,7 @@
     },
     "aec18045ed04fcb9c1b145fa45298e874bb0f988": {
       "class": "tenant-authz",
-      "property": null
+      "property": "prop_tenant_authz_agent_workspace_stays_group_writable_after_provisioning"
     },
     "ef8dff3e21ada70b8912250fbe9215019add5bfe": {
       "class": "tenant-authz",

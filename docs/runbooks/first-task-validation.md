@@ -131,6 +131,19 @@ Do not treat a terminal state, an automated checklist, or GitHub checks as human
 judgement. A human must read the actual result or artifact and accept or reject
 it against the task criteria.
 
+### Check a workspace write
+
+In the isolated installation, use a scratch project and a Container CLI Agent
+with **Project files** selected. Assign a task that creates a new file in its
+working directory and reads it back. A second task in that project should be
+able to read the same contents.
+
+The Agent should own the file, and the file should inherit the workspace group.
+New API-managed directories use mode `2775`. The Agent's umask controls the
+file mode. If the first write fails with a permission error, check that the
+configured `CLAUDE_GID` matches the Container CLI image's `AGENT_GID` and inspect
+the API and Agent logs before retrying.
+
 ### Maintenance task path
 
 An ordinary task uses the task Result and Activity. It does not use the
