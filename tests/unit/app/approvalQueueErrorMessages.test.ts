@@ -8,6 +8,25 @@ describe('approvalQueueErrorMessage', () => {
     expect(actual).not.toContain('Detail:')
   }
 
+  test('retains the reject action when Context is temporarily unavailable', () => {
+    const message = approvalQueueErrorMessage(
+      'rejectCandidate',
+      new Error('API 503: Service unavailable')
+    )
+    expect(message).toContain('choose Do not save again')
+    expect(message).toContain('ask an owner or admin to check Context access')
+  })
+
+  test('asks for sensitivity when the server does not accept a save choice', () => {
+    expectBeginnerMessage(
+      approvalQueueErrorMessage(
+        'approveCandidate',
+        new Error('API 422: Choose a sensitivity level')
+      ),
+      'Choose the sensitivity level, then choose Save item again.'
+    )
+  })
+
   test('turns auth failures into a sign-in instruction', () => {
     expectBeginnerMessage(
       approvalQueueErrorMessage('loadQueue', new Error('401 Unauthorized')),

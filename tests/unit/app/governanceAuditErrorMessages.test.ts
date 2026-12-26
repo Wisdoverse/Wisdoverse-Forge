@@ -120,6 +120,13 @@ describe('governanceAuditErrorMessage', () => {
     )
   })
 
+  test('explains how to correct an invalid change filter returned by the server', () => {
+    expectBeginnerMessage(
+      governanceAuditErrorMessage('loadAudit', new Error('API 422: Unknown event type')),
+      'Choose a common change view or paste a specific change name, then show changes again.'
+    )
+  })
+
   test('turns validation details into a time range next step', () => {
     expectBeginnerMessage(
       governanceAuditErrorMessage('loadAudit', {

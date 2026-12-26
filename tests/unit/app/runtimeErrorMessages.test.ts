@@ -23,6 +23,20 @@ describe('runtimeErrorMessage', () => {
     )
   })
 
+  test('points back to Codex sign-in when its status cannot be found', () => {
+    expectBeginnerMessage(
+      runtimeErrorMessage('loadCliSignIn', new Error('API 404: Sign-in status was not found')),
+      'Open Settings, then Codex sign-in again. Codex sign-in is not available yet. If it still does not load, ask an owner or admin to check it.'
+    )
+  })
+
+  test('asks for an available code tool after an unsupported tool selection', () => {
+    expectBeginnerMessage(
+      runtimeErrorMessage('startCliSignIn', new Error('API 422: Code tool is unavailable')),
+      'Choose an available code tool, then reconnect the code tool sign-in.'
+    )
+  })
+
   test('explains network failures without exposing only a transport error', () => {
     const message = runtimeErrorMessage('loadCliSignIn', new TypeError('Failed to fetch'))
 
@@ -153,6 +167,13 @@ describe('runtimeErrorMessage', () => {
 })
 
 describe('runtimeSettingsErrorMessage', () => {
+  test('asks the operator to sign in again before loading work settings', () => {
+    expectBeginnerMessage(
+      runtimeSettingsErrorMessage(new Error('API 401: Unauthorized')),
+      'Sign in again, then open Where agents work. Your sign-in expired.'
+    )
+  })
+
   test('turns unavailable work choices into a clear save step', () => {
     expect(
       runtimeSettingsErrorMessage(

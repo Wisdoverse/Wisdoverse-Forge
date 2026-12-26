@@ -74,6 +74,13 @@ describe('boardActionErrorMessage', () => {
     )
   })
 
+  test('asks the operator to refresh when a task disappears during a move', () => {
+    expectBeginnerMessage(
+      boardActionErrorMessage('moveTask', new Error('API 404: Task not found')),
+      'Choose Check tasks again, then choose the current task again.'
+    )
+  })
+
   test('turns board conflicts into a current task check step', () => {
     expectBeginnerMessage(
       boardActionErrorMessage('moveTask', new Error('HTTP 409')),
