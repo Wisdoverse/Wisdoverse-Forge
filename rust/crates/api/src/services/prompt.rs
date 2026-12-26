@@ -117,8 +117,6 @@ mod build_history_tests {
     fn prop_parsing_bounds_prompt_history_keeps_maximal_suffix() {
         let actual = [("mystery-model", 2_252_usize), ("llama3.2", 4_505)].map(|(model, budget)| {
             let selected_roles = |extra_chars| {
-                // The empty system prompt and "ok" cost one token each.
-                // The preceding message costs (chars / 4) + 1 tokens.
                 let preceding = "x".repeat(4 * (budget - 3) + extra_chars);
                 let history = [msg("user", "old"), msg("assistant", &preceding), msg("user", "ok")];
                 build_history(&history, "", model)
