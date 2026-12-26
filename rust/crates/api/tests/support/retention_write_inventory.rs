@@ -2,24 +2,12 @@ use std::collections::BTreeMap;
 
 use quote::ToTokens;
 use regex::Regex;
-use sha2::{Digest, Sha256};
 use syn::{File, ImplItem, Item, Pat, Stmt};
+
+use super::repository_write_fingerprint::{fingerprint, production_module};
 
 const SOURCE: &str = include_str!("../../src/repositories/retention.rs");
 const INVENTORY: &str = include_str!("../fixtures/retention-write-inventory.tsv");
-
-fn fingerprint(node: &impl ToTokens) -> String {
-    hex::encode(Sha256::digest(node.to_token_stream().to_string()))
-}
-
-fn production_module(source: &str) -> Result<File, String> {
-    let mut module = syn::parse_file(source).map_err(|error| error.to_string())?;
-    if module.shebang.is_some() {
-        return Err("retention.rs has a shebang".into());
-    }
-    module.items.retain(|item| !super::item_attrs(item).iter().any(super::is_test_only_cfg));
-    Ok(module)
-}
 
 fn sites(module: &File) -> Result<BTreeMap<String, String>, String> {
     let mut sites = BTreeMap::new();
@@ -44,7 +32,7 @@ fn sites(module: &File) -> Result<BTreeMap<String, String>, String> {
 }
 
 fn verify(source: &str, inventory: &str) -> Result<(), String> {
-    let module = production_module(source)?;
+    let module = production_module(source, "retention.rs")?;
     let mut rows = inventory.lines();
     let Some(reviewed_module) = rows.next().and_then(|row| row.strip_prefix("production-module\t")) else {
         return Err("expected production-module record in retention inventory".into());
@@ -100,7 +88,7 @@ fn retention_inventory_detects_source_and_inventory_drift() {
         ("let events =", "let events = 1; let events =", "duplicate retention source site"),
     ] {
         let changed = SOURCE.replacen(before, after, 1);
-        let module = fingerprint(&production_module(&changed).unwrap());
+        let module = fingerprint(&production_module(&changed, "retention.rs").unwrap());
         assert!(failure(&changed, &format!("production-module\t{module}\n{rows}")).contains(diagnostic));
     }
 

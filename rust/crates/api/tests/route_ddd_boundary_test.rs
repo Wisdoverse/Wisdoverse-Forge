@@ -5,6 +5,10 @@ use std::sync::LazyLock;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
+#[path = "support/plugin_write_inventory.rs"]
+mod plugin_write_inventory;
+#[path = "support/repository_write_fingerprint.rs"]
+mod repository_write_fingerprint;
 #[path = "support/retention_write_inventory.rs"]
 mod retention_write_inventory;
 
