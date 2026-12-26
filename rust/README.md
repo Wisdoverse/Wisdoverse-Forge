@@ -111,7 +111,16 @@ cd rust
 cargo test --locked -p agentforge-db --lib migration_sources_tests
 ```
 
-All four tests should pass. They check the API's embedded migration names and SQL bytes against the files on disk and run the manifest verifier used at startup. This check covers the source registry. Use the database integration tests to exercise applying migrations to PostgreSQL.
+All four tests should pass. They compare the API's embedded migration names and
+SQL bytes with the files on disk and run the manifest verifier used before
+SQLx at startup.
+
+Commit `6510bfdd` restored the original bytes of
+`015_agent_fk_policy.sql` after a comment edit caused a manifest mismatch.
+If an already-applied migration changes, restore its original bytes and put
+any schema changes in a new migration. The source checks compare files with
+the embedded manifest. SQLx separately validates the checksums recorded in
+`_sqlx_migrations` on the target database.
 
 ### Redis presence integration tests
 

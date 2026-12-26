@@ -500,7 +500,7 @@
     },
     "6510bfdd13ab5d6c33339c029344530c1404e894": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_embedded_api_sources_match_disk"
     },
     "d98ad468e4d0bb7d6b1b7bf639fc2ead1407e94b": {
       "class": "tenant-authz",
@@ -873,7 +873,7 @@
     },
     "917ca2ee4524707a64f3369beca239ef9158d876": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_agent_writers_persist_runtime_kind"
     },
     "aef4736eced89db3914bfede871cd3472e978278": {
       "class": null,
