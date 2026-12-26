@@ -390,7 +390,6 @@ mod migration_sources_tests {
         assert!(missing.is_empty(), "migrations on disk missing from MIGRATION_SOURCES: {missing:?}");
     }
 
-    /// Check the startup manifest verifier and compare its embedded inputs with every SQL file on disk.
     #[test]
     fn prop_migration_schema_embedded_api_sources_match_disk() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
