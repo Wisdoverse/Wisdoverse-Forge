@@ -114,6 +114,23 @@ mod build_history_tests {
     }
 
     #[test]
+    fn prop_parsing_bounds_prompt_history_keeps_maximal_suffix() {
+        let actual = [("mystery-model", 2_252_usize), ("llama3.2", 4_505)].map(|(model, budget)| {
+            let selected_roles = |extra_chars| {
+                let preceding = "x".repeat(4 * (budget - 3) + extra_chars);
+                let history = [msg("user", "old"), msg("assistant", &preceding), msg("user", "ok")];
+                build_history(&history, "", model)
+                    .map(|messages| messages.into_iter().map(|message| message.role).collect::<Vec<_>>())
+                    .map_err(|error| error.kind.to_string())
+            };
+            (model, selected_roles(0), selected_roles(4))
+        });
+        let expected =
+            |model| (model, Ok(vec!["assistant".to_string(), "user".to_string()]), Ok(vec!["user".to_string()]));
+        assert_eq!(actual, [expected("mystery-model"), expected("llama3.2")]);
+    }
+
+    #[test]
     fn output_budget_scales_down_for_small_or_unknown_models() {
         assert_eq!(output_token_budget("mystery-model"), 1_024);
         assert_eq!(output_token_budget("llama3.2"), 2_048);

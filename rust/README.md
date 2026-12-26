@@ -88,6 +88,18 @@ The Anthropic request contract test compares chat and streaming JSON at a
 local HTTP endpoint. Both paths use the same token budget and system prompt
 rules. An omitted temperature leaves the provider default in effect.
 
+### Provider prompt history budget
+
+From `rust/`, run the history tests with the Rust toolchain installed.
+
+```sh
+cargo test --locked -p agentforge-api --lib services::prompt::build_history_tests
+```
+
+The history budgets for an unknown model and `llama3.2` are 2,252 and 4,505 estimated tokens.
+An exact fit keeps the last two messages in order. One token over keeps only the
+last message, even when an older message would fit.
+
 ### Agent lifecycle lock test
 
 Set `DATABASE_URL` to a disposable PostgreSQL 18 instance with a role that can

@@ -984,7 +984,7 @@
     },
     "e90fa7c331c2dc331a71968a4bb71fb56d9bf313": {
       "class": "parsing-bounds",
-      "property": null
+      "property": "prop_parsing_bounds_prompt_history_keeps_maximal_suffix"
     },
     "8a6821c96775da3671ee5a280e5243ee592806ec": {
       "class": "contract-drift",
