@@ -1237,6 +1237,72 @@ mod tests {
         assert_eq!(enriched.status, AgentStatus::Idle);
     }
 
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn prop_migration_schema_agent_writers_persist_runtime_kind(pool: sqlx::PgPool) {
+        use crate::services::agent::AgentService;
+
+        let (scope, user_id) = seed_user_with_org(&pool).await;
+        let organization_id = scope.org_id().as_uuid();
+        let service = AgentService::new(AgentRepository::new(pool.clone()));
+        let provider = service
+            .create(
+                &scope,
+                CreateAgentParams {
+                    name: Some("provider-agent"),
+                    model: Some("claude-sonnet-4-6"),
+                    provider: Some("anthropic"),
+                    workspace_id: Some(organization_id),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("create provider agent through the legacy service");
+        let legacy = service
+            .create(
+                &scope,
+                CreateAgentParams {
+                    name: Some("container-agent"),
+                    cli_tool: Some("claude"),
+                    cwd: Some("/workspace"),
+                    workspace_id: Some(organization_id),
+                    ..Default::default()
+                },
+            )
+            .await;
+        let mcp_id = Uuid::now_v7();
+        let mcp = McpAgentRepository::new(pool.clone())
+            .insert_agent(McpAgentInsertRecord {
+                agent_id: mcp_id,
+                organization_id,
+                workspace_id: organization_id,
+                project_id: None,
+                user_id,
+                name: "MCP container-agent".into(),
+                status: AgentStatus::Idle,
+                container_id: Some("ctr-mcp-1".into()),
+                container_image_identity: None,
+                cli_tool: Some("codex".into()),
+                model: Some("agentforge-agent:codex".into()),
+                provider: Some("openai".into()),
+            })
+            .await;
+
+        assert!(legacy.is_ok() && mcp.is_ok(), "legacy container INSERT: {legacy:?}, MCP container INSERT: {mcp:?}");
+        for (id, kind, tool, container) in [
+            (provider.id.as_uuid(), "api", None, None),
+            (legacy.unwrap().id.as_uuid(), "container", Some("claude"), None),
+            (mcp_id, "container", Some("codex"), Some("ctr-mcp-1")),
+        ] {
+            let row: (String, Option<String>, Option<String>) =
+                sqlx::query_as("SELECT runtime_kind, cli_tool, container_id FROM agents WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("read persisted agent runtime columns");
+            assert_eq!((row.0.as_str(), row.1.as_deref(), row.2.as_deref()), (kind, tool, container));
+        }
+    }
+
     /// The MCP bridge inserts container-backed rows; they must carry both
     /// `cli_tool` and `runtime_kind='container'` to satisfy the CHECK, and a
     /// container-backed record without a cli_tool is a typed rejection
