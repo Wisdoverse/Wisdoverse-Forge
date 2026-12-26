@@ -361,7 +361,7 @@
     },
     "4dbc82c777eb87b538acd8b2181a5929b8b87985": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_startup_provider_failure_offers_reload"
     },
     "82796d055ccf48c3f4e4a768ffe4d4d8230160e5": {
       "class": "concurrency-timing",
@@ -760,7 +760,7 @@
     },
     "af55f9de83c9c8da616dbc0e3efedd9c879a0bad": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_review_status_refreshes_the_snapshot_once"
     },
     "f4708406017511eee9ccd9bbf3d034ebfcf26347": {
       "class": "ui-state",
@@ -896,7 +896,7 @@
     },
     "559ab4770d62ab0aa4ca8822a96bc6c5b40b8ad6": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_admin_link_follows_platform_capability"
     },
     "0e6d24e60eccedc8b031330185f41debb3576ccd": {
       "class": "tenant-authz",
@@ -946,7 +946,7 @@
     },
     "e6d9d5f526353045aa818e3dd09c14d681a0ad1f": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_analytics_enablement_loads_context_usage"
     },
     "5732d84ff8b6b01f548c4c0f720e1ce1562e56d6": {
       "class": null,

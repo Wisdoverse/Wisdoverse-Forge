@@ -77,6 +77,30 @@ afterEach(() => {
 })
 
 describe('SidebarNav', () => {
+  test('prop_ui_state_admin_link_follows_platform_capability', () => {
+    for (const expanded of [false, true]) {
+      for (const role of ['owner', 'admin', 'member', 'viewer', 'user']) {
+        for (const isAdmin of [false, true]) {
+          authState.role = role
+          authState.isAdmin = isAdmin
+          const view = render(
+            <SidebarNav
+              expanded={expanded}
+              activePath="/tasks"
+              onNavigate={navigateMock}
+              section="secondary"
+            />
+          )
+          const adminLink = screen.queryByLabelText(/^admin(?::|$)/i)
+          expect(Boolean(adminLink), `${role} isAdmin=${isAdmin} expanded=${expanded}`).toBe(
+            isAdmin
+          )
+          view.unmount()
+        }
+      }
+    }
+  })
+
   const previousSavedItemNavCopy = new RegExp(
     ['context:', 'review', 'saved', 'memories', 'and', 'instructions'].join('\\s+'),
     'i'
