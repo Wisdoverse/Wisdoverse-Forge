@@ -81,13 +81,41 @@ fn pr(number: i32, state: &str, merged: bool, sha: char) -> Value {
         "base":{"ref":"develop","repo":{"full_name":"acme/widgets"}},"body":"Do not import this PR body", "html_url":"https://example.com"})
 }
 
-async fn run(pool: &PgPool, org: Uuid, user: Uuid, task: Uuid, cli: &str, number: i32) -> Uuid {
+async fn seed_finished_run_with_task_status(
+    pool: &PgPool,
+    org: Uuid,
+    user: Uuid,
+    task: Uuid,
+    cli: &str,
+    number: i32,
+    status: &str,
+) -> Uuid {
+    for active_status in ["queued", "working"] {
+        sqlx::query("UPDATE orchestration_tasks SET status = $2 WHERE id = $1")
+            .bind(task)
+            .bind(active_status)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
     let agent = Uuid::new_v4();
     let run = Uuid::new_v4();
     sqlx::query("INSERT INTO agents (id,organization_id,workspace_id,user_id,status,runtime_kind,cli_tool) VALUES ($1,$2,$2,$3,'idle','container',$4)").bind(agent).bind(org).bind(user).bind(cli).execute(pool).await.unwrap();
     let profile = json!({"runtime_kind":"container","cli_tool":cli,"image":{"source":"platform","imageId":format!("sha256:{}","1".repeat(64)),"manifestDigest":format!("sha256:{}","2".repeat(64)),"version":"fixture","versionSource":"label"}});
     sqlx::query("INSERT INTO task_runs (id,organization_id,workspace_id,orchestration_task_id,agent_id,idempotency_key,status,finished_at,capability_profile) VALUES ($1,$2,$2,$3,$4,$5,'completed',now(),$6)").bind(run).bind(org).bind(task).bind(agent).bind(run.to_string()).bind(profile).execute(pool).await.unwrap();
-    sqlx::query("UPDATE orchestration_tasks SET status='completed',base_commit_sha=$2,pr_head_sha=$3,pr_number=$4,review_status='in_review' WHERE id=$1").bind(task).bind("b".repeat(40)).bind("c".repeat(40)).bind(number).execute(pool).await.unwrap();
+    sqlx::query(
+        "UPDATE orchestration_tasks SET status = $5, base_commit_sha = $2, pr_head_sha = $3, pr_number = $4,
+             review_status = 'in_review', blocked_reason = CASE WHEN $5 = 'blocked' THEN 'waiting_verification' END
+         WHERE id = $1",
+    )
+    .bind(task)
+    .bind("b".repeat(40))
+    .bind("c".repeat(40))
+    .bind(number)
+    .bind(status)
+    .execute(pool)
+    .await
+    .unwrap();
     run
 }
 fn report_input(data: &Value, run: Option<Uuid>) -> Value {
@@ -290,8 +318,8 @@ async fn maintenance_reports_reviews_recovery_comparison_and_full_cohorts(pool: 
         StatusCode::BAD_REQUEST
     );
 
-    let first_run = run(&pool, org, user, task, "codex", 47).await;
-    let second_run = run(&pool, org, user, ids[1], "claude", 48).await;
+    let first_run = seed_finished_run_with_task_status(&pool, org, user, task, "codex", 47, "blocked").await;
+    let second_run = seed_finished_run_with_task_status(&pool, org, user, ids[1], "claude", 48, "completed").await;
     let mut data = call(&app, Some(&jwt), "GET", &delivery_path, json!({})).await.1["data"].clone();
     assert_eq!(data["currentChecks"]["checks"][0]["conclusion"], "failure");
     assert!(data.to_string().find("details_url").is_none());
@@ -403,13 +431,11 @@ async fn maintenance_reports_reviews_recovery_comparison_and_full_cohorts(pool: 
     sqlx::query("UPDATE users SET is_admin=true WHERE id=$1").bind(user).execute(&pool).await.unwrap();
     slow.delete_async().await;
 
-    sqlx::query(
-        "UPDATE orchestration_tasks SET status='blocked',blocked_reason='waiting_input',retryable=false WHERE id=$1",
-    )
-    .bind(task)
-    .execute(&pool)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE orchestration_tasks SET blocked_reason='waiting_input',retryable=false WHERE id=$1")
+        .bind(task)
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO job_queue (queue,payload,unique_key,attempts,max_attempts,run_at) VALUES ('self_fix_pr',$1,$2,4,5,now()+interval '1 minute')").bind(json!({"org_id":org,"task_id":task})).bind(task.to_string()).execute(&pool).await.unwrap();
     let current = call(&app, Some(&jwt), "GET", &delivery_path, json!({})).await.1["data"].clone();
     assert_eq!(current["recovery"]["bridge"]["attempts"], 4);

@@ -20,7 +20,7 @@ struct ContextSeed {
     scope: TenantScope,
 }
 
-async fn seed_context_task(pool: &PgPool) -> ContextSeed {
+async fn seed_context_task(pool: &PgPool, status: &str) -> ContextSeed {
     let org_id = Uuid::new_v4();
     let workspace_id = Uuid::new_v4();
     let user_id = Uuid::new_v4();
@@ -103,10 +103,11 @@ async fn seed_context_task(pool: &PgPool) -> ContextSeed {
     .expect("seed agent");
     sqlx::query(
         "INSERT INTO orchestration_tasks (id, organization_id, title, description, status, created_by)
-         VALUES ($1, $2, 'Show context tab', 'render applied context', 'completed', $3)",
+         VALUES ($1, $2, 'Show context tab', 'render applied context', $3, $4)",
     )
     .bind(task_id)
     .bind(org_id)
+    .bind(status)
     .bind(user_id)
     .execute(pool)
     .await
@@ -268,7 +269,7 @@ fn service(pool: PgPool) -> TaskContextService {
 
 #[sqlx::test(migrations = "../db/migrations")]
 async fn task_context_includes_applied_items_candidates_evidence_and_provenance(pool: PgPool) {
-    let seed = seed_context_task(&pool).await;
+    let seed = seed_context_task(&pool, "completed").await;
 
     let response = service(pool.clone()).for_task(&seed.scope, seed.task_id).await.expect("task context");
 
@@ -293,7 +294,7 @@ async fn task_context_includes_applied_items_candidates_evidence_and_provenance(
 
 #[sqlx::test(migrations = "../db/migrations")]
 async fn task_context_returns_empty_context_for_task_without_runs(pool: PgPool) {
-    let seed = seed_context_task(&pool).await;
+    let seed = seed_context_task(&pool, "completed").await;
     let empty_task_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO orchestration_tasks (id, organization_id, title, description, status, created_by)
@@ -318,7 +319,7 @@ async fn task_context_returns_empty_context_for_task_without_runs(pool: PgPool) 
 
 #[sqlx::test(migrations = "../db/migrations")]
 async fn task_summary_includes_context_counts_from_run_injections(pool: PgPool) {
-    let seed = seed_context_task(&pool).await;
+    let seed = seed_context_task(&pool, "completed").await;
     let task_repo = OrchestrationTaskRepository::new(pool.clone());
     let task = task_repo.find_by_id(&seed.scope, seed.task_id).await.expect("task");
     let service = OrchestrationService::new(task_repo, ParticipantRepository::new(pool.clone()));
@@ -332,25 +333,25 @@ async fn task_summary_includes_context_counts_from_run_injections(pool: PgPool) 
 
 #[sqlx::test(migrations = "../db/migrations")]
 async fn wait_estimate_requires_a_queued_response_snapshot(pool: PgPool) {
-    let seed = seed_context_task(&pool).await;
+    let seed = seed_context_task(&pool, "backlog").await;
     let task_repo = OrchestrationTaskRepository::new(pool.clone());
-    let completed = task_repo.find_by_id(&seed.scope, seed.task_id).await.expect("completed snapshot");
+    let backlog = task_repo.find_by_id(&seed.scope, seed.task_id).await.expect("backlog snapshot");
 
     sqlx::query("UPDATE orchestration_tasks SET status = 'queued' WHERE id = $1 AND organization_id = $2")
         .bind(seed.task_id)
         .bind(seed.org_id)
         .execute(&pool)
         .await
-        .expect("queue task after reading the completed snapshot");
+        .expect("queue task after reading the backlog snapshot");
 
     let queued = task_repo.find_by_id(&seed.scope, seed.task_id).await.expect("queued snapshot");
     let service = OrchestrationService::new(task_repo, ParticipantRepository::new(pool));
-    let detail = service.summarize_task(&seed.scope, completed.clone()).await.expect("completed detail");
-    assert_eq!(detail.state, "completed");
+    let detail = service.summarize_task(&seed.scope, backlog.clone()).await.expect("backlog detail");
+    assert_eq!(detail.state, "backlog");
     assert!(detail.wait_estimate.is_none());
 
-    let summaries = service.summarize_tasks(&seed.scope, vec![completed]).await.expect("completed list");
-    assert_eq!(summaries[0].state, "completed");
+    let summaries = service.summarize_tasks(&seed.scope, vec![backlog]).await.expect("backlog list");
+    assert_eq!(summaries[0].state, "backlog");
     assert!(summaries[0].wait_estimate.is_none());
 
     let detail = service.summarize_task(&seed.scope, queued.clone()).await.expect("queued detail");
