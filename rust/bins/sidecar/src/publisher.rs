@@ -23,6 +23,7 @@ pub struct SignedMessage {
 /// Publishes events to NATS with HMAC-SHA256 signatures.
 pub struct EventPublisher {
     client: Client,
+    jetstream: async_nats::jetstream::Context,
     agent_id: String,
     hmac_key: Vec<u8>,
     generation_fingerprint: String,
@@ -63,6 +64,7 @@ impl EventPublisher {
         let generation_fingerprint =
             agentforge_core::orchestration_protocol::container_generation_fingerprint(hmac_secret.as_bytes());
         Self {
+            jetstream: async_nats::jetstream::new(client.clone()),
             client,
             agent_id,
             hmac_key: hmac_secret.as_bytes().to_vec(),
@@ -98,6 +100,22 @@ impl EventPublisher {
         event_type: &str,
         payload: serde_json::Value,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let (subject, bytes) = self.event_publication(event_type, payload)?;
+        self.client.publish(subject, bytes.into()).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn publish_and_wait_for_ack(
+        &self,
+        event_type: &str,
+        payload: serde_json::Value,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let (subject, bytes) = self.event_publication(event_type, payload)?;
+        self.jetstream.publish(subject, bytes.into()).await?.await?;
+        Ok(())
+    }
+
+    fn event_publication(&self, event_type: &str, payload: serde_json::Value) -> serde_json::Result<(String, Vec<u8>)> {
         let timestamp = Utc::now().timestamp();
         let subject = format!("{}.{}", self.ingest_subject_prefix, self.agent_id);
 
@@ -110,25 +128,7 @@ impl EventPublisher {
 
         let msg = SignedMessage { payload: inner_payload, timestamp, agent_id: self.agent_id.clone(), signature };
 
-        let bytes = serde_json::to_vec(&msg)?;
-        self.client
-            .publish(subject, bytes.into())
-            .await
-            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
-        Ok(())
-    }
-
-    /// Flush the underlying NATS client, blocking until the server has
-    /// acknowledged every message published so far on this connection.
-    ///
-    /// `Client::publish()` returns `Ok` once a message is enqueued in the
-    /// client's in-memory buffer — *before* the server accepts it. The relay's
-    /// WAL-first durability path calls this after publishing so it only removes
-    /// the buffered copy once delivery to the server is confirmed, closing the
-    /// reconnect-window loss where a buffered-but-unsent event would vanish on a
-    /// sidecar restart.
-    pub async fn flush(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        self.client.flush().await.map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
+        Ok((subject, serde_json::to_vec(&msg)?))
     }
 
     /// Prepare a freshly accepted hook event before it enters the WAL.
