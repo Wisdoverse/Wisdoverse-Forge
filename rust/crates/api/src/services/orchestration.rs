@@ -11,7 +11,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use agentforge_core::context_envelope::ContextEnvelope;
 use agentforge_core::orchestration_protocol::DEFAULT_ASSIGNMENT_LEASE_SECS;
-use agentforge_core::{AgentId, AppResult, ErrorKind, ParticipantStatus, TaskStatus, TenantScope};
+use agentforge_core::{AgentId, AppResult, ParticipantStatus, TaskStatus, TenantScope};
 use agentforge_db::entities::{OrchestrationTask, Participant, TaskRun};
 use agentforge_db::inbox_notifications::{TaskOwnerNotificationKind, upsert_task_owner_lifecycle_notification_in_tx};
 use agentforge_infra::NatsClient;
@@ -1387,8 +1387,7 @@ impl OrchestrationService {
         positions
             .into_iter()
             .map(|(id, position)| {
-                let position =
-                    u32::try_from(position).map_err(|error| ErrorKind::Internal(anyhow::Error::new(error)))?;
+                let position = u32::try_from(position).map_err(anyhow::Error::new)?;
                 Ok((id, TaskWaitEstimatePolicy::estimate(position, typical)))
             })
             .collect()
