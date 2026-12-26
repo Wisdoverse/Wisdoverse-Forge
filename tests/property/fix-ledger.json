@@ -67,7 +67,7 @@
     },
     "56ce456545767e4ec7c5274a4f70058351da1c50": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_candidate_badge_tracks_latest_pending_read"
     },
     "19979ef6e569385f41c8a18ee2984efd2a9e9a86": {
       "class": "concurrency-timing",
@@ -87,7 +87,7 @@
     },
     "0eb270762cc6f5a4b11abfd0b029b13ed38f3b0f": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_pr_opened_refreshes_visible_and_cached_tasks"
     },
     "fcafedc3e0b291e09b5082195a8278b3c8924598": {
       "class": "state-machine",
@@ -129,7 +129,7 @@
     },
     "d85495509132a7f19b83b15c62838d5a7e7c616b": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_wire_task_projects_all_states_and_json_values"
     },
     "34cc785117c35787c8e6ca051105054c5ae95340": {
       "class": "contract-drift",
