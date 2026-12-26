@@ -117,6 +117,45 @@ describe('FeedbackControls', () => {
     expect(button).toHaveAttribute('aria-pressed', 'true')
   })
 
+  test('prop_ui_state_feedback_choice_pending', async () => {
+    for (const [label, name] of [
+      ['too_sensitive', 'Too sensitive'],
+      ['stale', 'Outdated'],
+    ] as const) {
+      for (const succeeds of [true, false]) {
+        let settle!: () => void
+        const request = new Promise<ContextFeedbackOutcome>((resolve, reject) => {
+          settle = () => (succeeds ? resolve(outcome(label)) : reject(new Error('API 403')))
+        })
+        const onRecord = vi.fn(() => request)
+        const { unmount } = render(
+          <FeedbackControls
+            item={contextItem({ feedback: { label: 'useful', updatedAt: now } })}
+            onRecord={onRecord}
+          />
+        )
+        const button = screen.getByRole('button', { name })
+        try {
+          await userEvent.setup().click(button)
+          expect(onRecord.mock.calls).toEqual([[label]])
+          expect(screen.getByRole('button', { name })).toBe(button)
+          expect(screen.getAllByRole('button', { pressed: true })).toEqual([button])
+          expect(screen.getAllByRole('button', { busy: true })).toEqual([button])
+          for (const option of screen.getAllByRole('button')) expect(option).toBeDisabled()
+        } finally {
+          await act(async () => settle())
+        }
+
+        for (const option of screen.getAllByRole('button')) expect(option).toBeEnabled()
+        expect(screen.queryByRole('button', { busy: true })).not.toBeInTheDocument()
+        expect(screen.getAllByRole('button', { pressed: true })).toEqual([
+          succeeds ? button : screen.getByRole('button', { name: 'Useful' }),
+        ])
+        unmount()
+      }
+    }
+  })
+
   test('confirms outdated feedback without vague review wording', async () => {
     const onRecord = vi.fn(async (label: ContextFeedbackLabel) => outcome(label))
 

@@ -177,6 +177,36 @@ With four teams in each of two stale results, the fixture reduces project
 requests from nine to one. The current selection supplies the one remaining request.
 The guard discards late results from requests that already started.
 
+## Project loading and creation
+
+The Projects page keeps available rows visible when one team's project list
+fails and explains that some projects may be missing. After a successful
+create, it refreshes the workspace navigation before selecting the new project.
+
+```sh
+npm run test:unit -- tests/unit/app/WorkspaceSettingsEmptyStates.test.tsx -t 'prop_ui_state_partial_project_load|prop_ui_state_created_project_becomes_active'
+```
+
+## Context feedback while saving
+
+The selected feedback choice keeps its accessible name while saving. If the
+save fails, the controls re-enable and show the previously saved choice.
+
+```sh
+npm run test:unit -- tests/unit/components/FeedbackControls.test.tsx -t prop_ui_state_feedback_choice_pending
+```
+
+## Reopening the command palette
+
+A close event queued before reopening leaves the open palette and its focused
+search field in place. A close event delivered while the dialog is closed still
+reaches the parent. The unit test delivers both event types with the jsdom
+dialog shim.
+
+```sh
+npm run test:unit -- tests/unit/app/CommandPalette.test.tsx -t prop_ui_state_palette_ignores_stale_close
+```
+
 ## Agent chat history request order
 
 Switching Agents hides the previous history and error on the first rendered

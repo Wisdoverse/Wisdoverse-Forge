@@ -112,6 +112,31 @@ describe('CommandPalette', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  test('prop_ui_state_palette_ignores_stale_close', () => {
+    for (const staleEvents of [0, 1, 2]) {
+      const onClose = vi.fn()
+      const { rerender, unmount } = render(<CommandPalette isOpen={true} onClose={onClose} />)
+      const dialog = screen.getByRole('dialog')
+
+      rerender(<CommandPalette isOpen={false} onClose={onClose} />)
+      onClose.mockClear()
+      rerender(<CommandPalette isOpen={true} onClose={onClose} />)
+      for (let count = 0; count < staleEvents; count++) {
+        fireEvent(dialog, new Event('close'))
+      }
+
+      expect(onClose, `${staleEvents} stale events`).not.toHaveBeenCalled()
+      expect(screen.getByRole('dialog')).toBe(dialog)
+      expect(dialog).toHaveAttribute('open')
+      expect(screen.getByLabelText('Search pages and things to do')).toHaveFocus()
+
+      dialog.removeAttribute('open')
+      fireEvent(dialog, new Event('close'))
+      expect(onClose).toHaveBeenCalledTimes(1)
+      unmount()
+    }
+  })
+
   test('closes on Ctrl+K in search but keeps composing input open', () => {
     const onClose = vi.fn()
     render(<CommandPalette isOpen={true} onClose={onClose} />)
