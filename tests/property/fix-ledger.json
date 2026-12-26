@@ -860,7 +860,7 @@
     },
     "d745252f3b1378bab5d6d06fb4bd05bb4a83030d": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_embedded_api_sources_match_disk"
     },
     "1129bf114f5910f3e9e630e1cf41a4077974b90c": {
       "class": "contract-drift",

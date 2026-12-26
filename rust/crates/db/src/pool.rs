@@ -389,4 +389,29 @@ mod migration_sources_tests {
         }
         assert!(missing.is_empty(), "migrations on disk missing from MIGRATION_SOURCES: {missing:?}");
     }
+
+    /// Check the startup manifest verifier and compare its embedded inputs with every SQL file on disk.
+    #[test]
+    fn prop_migration_schema_embedded_api_sources_match_disk() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let mut embedded = std::collections::BTreeMap::new();
+        for &(name, sql) in MIGRATION_SOURCES {
+            assert!(embedded.insert(name, sql.as_bytes()).is_none(), "duplicate embedded migration: {name}");
+        }
+        for entry in std::fs::read_dir(dir).expect("read migrations dir") {
+            let entry = entry.expect("migration directory entry");
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.ends_with(".sql") {
+                continue;
+            }
+            let body = embedded.remove(name.as_ref()).unwrap_or_else(|| panic!("missing embedded migration: {name}"));
+            let on_disk = std::fs::read(entry.path()).unwrap_or_else(|error| panic!("read migration {name}: {error}"));
+            assert!(body == on_disk, "embedded migration differs from disk: {name}");
+        }
+        assert!(embedded.is_empty(), "embedded migrations absent from disk: {:?}", embedded.keys());
+
+        verify_manifest(MIGRATION_MANIFEST, MIGRATION_SOURCES)
+            .expect("verify the same migration inputs used at startup");
+    }
 }

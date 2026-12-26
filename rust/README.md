@@ -84,6 +84,17 @@ The Docker stop timeout contract test sends requests to a loopback HTTP
 fixture. It checks that timeouts within the signed 32-bit range reach the
 `t` query parameter unchanged and that wider values fail before a request.
 
+### API migration source checks
+
+From the repository checkout, run these checks with the Rust toolchain installed. The checks run without PostgreSQL.
+
+```sh
+cd rust
+cargo test --locked -p agentforge-db --lib migration_sources_tests
+```
+
+All four tests should pass. They check the API's embedded migration names and SQL bytes against the files on disk and run the manifest verifier used at startup. This check covers the source registry. Use the database integration tests to exercise applying migrations to PostgreSQL.
+
 ### Agent lifecycle lock test
 
 Set `DATABASE_URL` to a disposable PostgreSQL 18 instance with a role that can
