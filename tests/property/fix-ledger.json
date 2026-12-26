@@ -223,7 +223,7 @@
     },
     "840134276b1d4c7a5cfed72bfe64d2c9c1b054bd": {
       "class": "parsing-bounds",
-      "property": null
+      "property": "prop_parsing_bounds_cli_release_archives"
     },
     "e536a03116601d95e338a6cee631d39efbb936ed": {
       "class": null,

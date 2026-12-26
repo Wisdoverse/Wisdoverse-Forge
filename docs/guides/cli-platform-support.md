@@ -83,6 +83,19 @@ agentforge-sidecar --help
 Windows docs must include PowerShell examples when environment variables or
 path edits are required.
 
+### Check archive packaging from source
+
+On Linux, use a source checkout with the repository's Node.js dependencies and
+Python 3 installed. From the repository root, run:
+
+```bash
+npm run test:unit -- tests/unit/shared/cli-release-archives.test.ts
+```
+
+Expect five passing cases. The check uses sample binary contents to verify the
+versioned archive names, the two files at each archive's root, and the `0755`
+mode for Linux and macOS executables. A failure identifies the target or artifact.
+
 ## Install Experience Requirements
 
 The first install path should not require cloning the repository.
