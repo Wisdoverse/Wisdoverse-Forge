@@ -56,6 +56,24 @@ cd rust
 cargo test --locked -p agentforge-orchestrator --lib workflow_reconciler::tests::prop_workflow_reconciler_error_backoff_saturates -- --exact
 ```
 
+### Runtime deadlines
+
+The [prompt service](../../rust/crates/api/src/services/prompt.rs) gives a
+provider 60 seconds to start a stream and 90 seconds to produce each decoded
+item. An idle gap returns a retryable stream error. Progress starts a new idle
+window, while the separate total-stream deadline still applies.
+
+The [agent-task activity](../../rust/crates/orchestrator/src/workflow/activities.rs)
+checks its elapsed limit before starting each status poll. Its one-time warnings
+appear at 50% and 90% of the limit. The first poll at or after the limit fails
+the node with a non-retryable deadline error. A status request already in
+progress is governed by the status client's request behavior.
+
+Both agent tasks and human reviews use the same warning thresholds. For a
+duration of `n` whole seconds, the 90% threshold is `n - ceil(n / 10)`, which
+equals `floor(9n / 10)` because `n` is an integer. The subtraction stays
+within range for every `u64` duration.
+
 ## Internal Structure
 
 The orchestrator is organized around repository, service, transport, and runtime layers inside `rust/crates/orchestrator/`.

@@ -109,15 +109,10 @@ impl WorkflowActivities {
         const MAX_CONSECUTIVE_FAILURES: usize = 10;
         let mut consecutive_failures = 0usize;
 
-        // F042: in-activity elapsed-time deadline, below the 30-min Temporal
-        // start_to_close, so a wedged session fails with a diagnostic well before
-        // the hard timeout. 50%/90% warns mirror `wait_for_human_review`.
         let started_at = tokio::time::Instant::now();
         let deadline_secs = agent_task_max_duration_secs(input.config.as_ref());
-        let warn_50_secs = deadline_secs / 2;
-        let warn_90_secs = deadline_secs * 9 / 10;
-        let mut warned_50 = false;
-        let mut warned_90 = false;
+        let mut deadline =
+            AgentTaskPollDeadline { limit: deadline_secs, warnings: DeadlineWarnings::new(deadline_secs) };
         // Distinct unrecognized status strings already warned about, so a
         // protocol drift logs once rather than every 5s poll.
         let mut warned_statuses: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -129,59 +124,68 @@ impl WorkflowActivities {
                 _ = tokio::time::sleep(Duration::from_secs(5)) => {}
             }
 
-            // Enforce the deadline before polling, so a session whose status
-            // endpoint is also wedged still fails on time.
             let elapsed_secs = started_at.elapsed().as_secs();
-            if elapsed_secs >= deadline_secs {
-                let err_msg = format!("agent task exceeded max duration of {deadline_secs}s");
-                self.log_node_status_err(
-                    &input.node_id,
-                    self.store
-                        .update_node_status(&input.node_id, NodeStatus::Failed, Some(err_msg.clone()), None)
-                        .await,
-                );
-                self.emit_node_status(
-                    &input.org_id,
-                    &input.workflow_id,
-                    &input.node_id,
-                    &input.node_name,
-                    NodeStatus::Failed,
-                    Some(&err_msg),
-                );
-                // Non-retryable: a plain `anyhow!(..).into()` is a *retryable*
-                // Temporal application failure, and `standard_activity_options`
-                // allows 3 attempts — so the deadline would otherwise restart the
-                // activity (new MCP session + re-prompt) up to 3×, stretching the
-                // cap and duplicating agent work. Fail closed instead.
-                return Err(non_retryable_activity_error("AgentTaskDeadlineExceeded", anyhow!(err_msg)));
-            }
-            if !warned_50 && elapsed_secs >= warn_50_secs {
-                warned_50 = true;
-                tracing::warn!(node_id = %input.node_id, elapsed_secs, deadline_secs, "agent task running — 50% of max duration elapsed");
-                self.emit_node_status(
-                    &input.org_id,
-                    &input.workflow_id,
-                    &input.node_id,
-                    &input.node_name,
-                    NodeStatus::Running,
-                    Some("agent_task_deadline_50pct"),
-                );
-            }
-            if !warned_90 && elapsed_secs >= warn_90_secs {
-                warned_90 = true;
-                tracing::warn!(node_id = %input.node_id, elapsed_secs, deadline_secs, "agent task running — 90% of max duration elapsed");
-                self.emit_node_status(
-                    &input.org_id,
-                    &input.workflow_id,
-                    &input.node_id,
-                    &input.node_name,
-                    NodeStatus::Running,
-                    Some("agent_task_deadline_90pct"),
-                );
-            }
-
-            let status = match self.mcp.session_status(&input.org_id, &session.workspace_id, session.session_id()).await
-            {
+            let poll = deadline
+                .poll(
+                    elapsed_secs,
+                    |warn_50, warn_90| {
+                        if warn_50 {
+                            tracing::warn!(
+                                node_id = %input.node_id,
+                                elapsed_secs,
+                                deadline_secs,
+                                "agent task running — 50% of max duration elapsed"
+                            );
+                            self.emit_node_status(
+                                &input.org_id,
+                                &input.workflow_id,
+                                &input.node_id,
+                                &input.node_name,
+                                NodeStatus::Running,
+                                Some("agent_task_deadline_50pct"),
+                            );
+                        }
+                        if warn_90 {
+                            tracing::warn!(
+                                node_id = %input.node_id,
+                                elapsed_secs,
+                                deadline_secs,
+                                "agent task running — 90% of max duration elapsed"
+                            );
+                            self.emit_node_status(
+                                &input.org_id,
+                                &input.workflow_id,
+                                &input.node_id,
+                                &input.node_name,
+                                NodeStatus::Running,
+                                Some("agent_task_deadline_90pct"),
+                            );
+                        }
+                    },
+                    || self.mcp.session_status(&input.org_id, &session.workspace_id, session.session_id()),
+                )
+                .await;
+            let response = match poll {
+                Ok(response) => response,
+                Err((err_msg, error)) => {
+                    self.log_node_status_err(
+                        &input.node_id,
+                        self.store
+                            .update_node_status(&input.node_id, NodeStatus::Failed, Some(err_msg.clone()), None)
+                            .await,
+                    );
+                    self.emit_node_status(
+                        &input.org_id,
+                        &input.workflow_id,
+                        &input.node_id,
+                        &input.node_name,
+                        NodeStatus::Failed,
+                        Some(&err_msg),
+                    );
+                    return Err(error);
+                }
+            };
+            let status = match response {
                 Ok(status) => {
                     consecutive_failures = 0;
                     status
@@ -297,10 +301,7 @@ impl WorkflowActivities {
         // (min 60s), but the activity must not fire both escalations on tick 1 if a
         // 0 ever reaches the struct boundary.
         let deadline_secs = input.timeout_secs.max(60);
-        let warn_50_secs = deadline_secs / 2;
-        let warn_90_secs = deadline_secs * 9 / 10;
-        let mut warned_50 = false;
-        let mut warned_90 = false;
+        let mut warnings = DeadlineWarnings::new(deadline_secs);
 
         let mut ticker = tokio::time::interval(Duration::from_secs(10));
         loop {
@@ -311,8 +312,8 @@ impl WorkflowActivities {
 
                     let elapsed_secs = started_at.elapsed().as_secs();
 
-                    if !warned_50 && elapsed_secs >= warn_50_secs {
-                        warned_50 = true;
+                    let (warn_50, warn_90) = warnings.take_due(elapsed_secs);
+                    if warn_50 {
                         tracing::warn!(
                             node_id = %input.node_id,
                             elapsed_secs,
@@ -327,8 +328,7 @@ impl WorkflowActivities {
                         );
                     }
 
-                    if !warned_90 && elapsed_secs >= warn_90_secs {
-                        warned_90 = true;
+                    if warn_90 {
                         tracing::warn!(
                             node_id = %input.node_id,
                             elapsed_secs,
@@ -726,6 +726,46 @@ fn non_retryable_activity_error(type_name: &'static str, source: anyhow::Error) 
     )
 }
 
+struct DeadlineWarnings {
+    first: Option<u64>,
+    second: Option<u64>,
+}
+
+impl DeadlineWarnings {
+    fn new(limit: u64) -> Self {
+        Self { first: Some(limit / 2), second: Some(limit - limit.div_ceil(10)) }
+    }
+
+    fn take_due(&mut self, elapsed: u64) -> (bool, bool) {
+        let first = self.first.take_if(|threshold| elapsed >= *threshold).is_some();
+        let second = self.second.take_if(|threshold| elapsed >= *threshold).is_some();
+        (first, second)
+    }
+}
+
+struct AgentTaskPollDeadline {
+    limit: u64,
+    warnings: DeadlineWarnings,
+}
+
+impl AgentTaskPollDeadline {
+    async fn poll<T, F: Future<Output = T>>(
+        &mut self,
+        elapsed_secs: u64,
+        warn: impl FnOnce(bool, bool),
+        fetch_status: impl FnOnce() -> F,
+    ) -> Result<T, (String, ActivityError)> {
+        if elapsed_secs >= self.limit {
+            let message = format!("agent task exceeded max duration of {}s", self.limit);
+            let error = non_retryable_activity_error("AgentTaskDeadlineExceeded", anyhow!(message.clone()));
+            return Err((message, error));
+        }
+        let (warn_50, warn_90) = self.warnings.take_due(elapsed_secs);
+        warn(warn_50, warn_90);
+        Ok(fetch_status().await)
+    }
+}
+
 /// Resolve the agent-task in-activity deadline (seconds) from the node config
 /// key `agentTaskMaxDurationSecs`, clamped to a 60s floor, defaulting to
 /// [`DEFAULT_AGENT_TASK_MAX_DURATION_SECS`]. Mirrors `human_review_timeout_secs`.
@@ -976,15 +1016,97 @@ mod tests {
         assert_eq!(agent_task_max_duration_secs(Some(&cfg)), DEFAULT_AGENT_TASK_MAX_DURATION_SECS);
     }
 
-    #[test]
-    fn deadline_error_is_non_retryable() {
-        let err = non_retryable_activity_error("AgentTaskDeadlineExceeded", anyhow!("exceeded max duration"));
-        match err {
-            ActivityError::Application(failure) => {
-                assert!(failure.is_non_retryable(), "deadline failure must not be retried by Temporal");
-                assert_eq!(failure.type_name(), Some("AgentTaskDeadlineExceeded"));
+    #[tokio::test]
+    async fn prop_concurrency_timing_agent_task_deadline_precedes_poll() {
+        use std::cell::{Cell, RefCell};
+
+        for (configured, limit, half, near) in
+            [(Some(1), 60, 30, 54), (Some(61), 61, 30, 54), (Some(100), 100, 50, 90), (None, 1500, 750, 1350)]
+        {
+            let config = configured.map(|seconds| json!({"agentTaskMaxDurationSecs": seconds}));
+            let actual_limit = agent_task_max_duration_secs(config.as_ref());
+            assert_eq!(actual_limit, limit);
+            for trace in [
+                vec![
+                    (half - 1, Some((false, false))),
+                    (half, Some((true, false))),
+                    (half, Some((false, false))),
+                    (near - 1, Some((false, false))),
+                    (near, Some((false, true))),
+                    (near, Some((false, false))),
+                    (limit - 1, Some((false, false))),
+                    (limit, None),
+                    (limit + 1, None),
+                ],
+                vec![(near, Some((true, true))), (limit, None)],
+                vec![(limit + 1, None)],
+            ] {
+                let mut deadline =
+                    AgentTaskPollDeadline { limit: actual_limit, warnings: DeadlineWarnings::new(actual_limit) };
+                for (elapsed, expected) in trace {
+                    let calls = Cell::new(0);
+                    let warnings = RefCell::new(Vec::new());
+                    let result = deadline
+                        .poll(
+                            elapsed,
+                            |half, near| warnings.borrow_mut().push((half, near)),
+                            || {
+                                calls.set(calls.get() + 1);
+                                std::future::ready("running")
+                            },
+                        )
+                        .await;
+                    match expected {
+                        Some(warning) => {
+                            assert_eq!(result.unwrap(), "running");
+                            assert_eq!(calls.get(), 1);
+                            assert_eq!(warnings.into_inner(), [warning]);
+                        }
+                        None => {
+                            let (message, error) = result.unwrap_err();
+                            assert_eq!(message, format!("agent task exceeded max duration of {limit}s"));
+                            let ActivityError::Application(failure) = error else {
+                                panic!("expected application failure, got {error:?}");
+                            };
+                            assert!(failure.is_non_retryable());
+                            assert_eq!(failure.type_name(), Some("AgentTaskDeadlineExceeded"));
+                            assert_eq!(calls.get(), 0);
+                            assert!(warnings.into_inner().is_empty());
+                        }
+                    }
+                }
             }
-            other => panic!("expected a non-retryable Application failure, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn prop_concurrency_timing_workflow_warning_thresholds_cover_u64() {
+        let multiplication_limit = u64::MAX / 9;
+        let durations =
+            (60..70).chain((multiplication_limit - 1)..=(multiplication_limit + 10)).chain((u64::MAX - 9)..=u64::MAX);
+        for duration in durations {
+            let threshold = (u128::from(duration) * 9 / 10) as u64;
+            let mut review_warnings = DeadlineWarnings::new(duration);
+            let mut agent = AgentTaskPollDeadline { limit: duration, warnings: DeadlineWarnings::new(duration) };
+
+            for (elapsed, expected) in [
+                (0, (false, false)),
+                (threshold - 1, (true, false)),
+                (threshold, (false, true)),
+                (threshold, (false, false)),
+            ] {
+                assert_eq!(
+                    review_warnings.take_due(elapsed),
+                    expected,
+                    "review duration {duration}, elapsed {elapsed}"
+                );
+                let mut agent_warnings = None;
+                agent
+                    .poll(elapsed, |first, second| agent_warnings = Some((first, second)), || std::future::ready(()))
+                    .await
+                    .unwrap();
+                assert_eq!(agent_warnings, Some(expected), "agent duration {duration}, elapsed {elapsed}");
+            }
         }
     }
 

@@ -31,6 +31,22 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_ASSISTANT_OUTPUT_BYTES: usize = 1024 * 1024;
 const MAX_STREAM_DURATION: std::time::Duration = std::time::Duration::from_secs(600);
 
+async fn start_provider_stream<T>(
+    future: impl Future<Output = Result<T, agentforge_llm::provider::LlmError>>,
+) -> AppResult<T> {
+    match tokio::time::timeout(STREAM_START_TIMEOUT, future).await {
+        Ok(result) => result.map_err(|error| PromptProviderPolicy::stream_construction_failed(&error).into()),
+        Err(_) => Err(PromptProviderPolicy::stream_start_timed_out().into()),
+    }
+}
+
+async fn next_provider_item<T>(future: impl Future<Output = T>) -> Result<T, SseFrame> {
+    tokio::time::timeout(STREAM_IDLE_TIMEOUT, future).await.map_err(|_| {
+        let (code, message, retryable) = sse_idle_timeout_error();
+        SseFrame::Error { code: code.into(), message: message.into(), retryable }
+    })
+}
+
 fn prompt_context_policy(model: &str) -> PromptContextPolicy {
     PromptContextPolicy::new(model, model_context_limit(model))
 }
@@ -299,15 +315,7 @@ impl PromptService {
                 base_url: credential.base_url,
             })
             .map_err(PromptProviderPolicy::build_error)?;
-        // Bound the time to BEGIN streaming. The provider's HTTP client already
-        // carries connect/read timeouts, but this is a tighter app-level deadline
-        // so the caller fails fast instead of waiting out the transport timeout.
-        let mut llm_stream = match tokio::time::timeout(STREAM_START_TIMEOUT, provider_instance.stream(req)).await {
-            // Domain policy maps provider 4xx to client-remediable statuses and
-            // transport/5xx (incl. a transport timeout before this deadline) to 503.
-            Ok(result) => result.map_err(|e| PromptProviderPolicy::stream_construction_failed(&e))?,
-            Err(_elapsed) => return Err(PromptProviderPolicy::stream_start_timed_out().into()),
-        };
+        let mut llm_stream = start_provider_stream(provider_instance.stream(req)).await?;
 
         let messages_repo = self.messages.clone();
         let message_id = MessageId::new();
@@ -342,20 +350,16 @@ impl PromptService {
                         });
                         break;
                     }
-                    next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, llm_stream.next()) => match next {
-                        // No decoded token within the idle deadline (the upstream
-                        // may still be sending heartbeat bytes the transport-level
-                        // read timeout would not catch). Abandon the stream.
-                        Err(_elapsed) => {
+                    next = next_provider_item(llm_stream.next()) => match next {
+                        Err(frame) => {
                             errored = true;
                             finish_reason = "error".into();
-                            let (code, message, retryable) = sse_idle_timeout_error();
                             tracing::warn!(
                                 agent_id = %agent_id,
                                 message_id = %message_id,
                                 "LLM stream idle timeout — abandoning stream"
                             );
-                            yield Ok(SseFrame::Error { code: code.into(), message: message.into(), retryable });
+                            yield Ok(frame);
                             break;
                         }
                         Ok(None) => break,
@@ -448,6 +452,67 @@ impl PromptService {
 
 #[cfg(test)]
 mod stream_tests {
+    #[tokio::test(start_paused = true)]
+    async fn prop_concurrency_timing_inference_start_and_idle_deadlines() {
+        use super::{next_provider_item, start_provider_stream};
+        use agentforge_core::ErrorKind;
+        use futures::{StreamExt, stream};
+        use std::time::Duration;
+        use tokio::time::{Instant, sleep};
+
+        for (delay, elapsed) in [(59, 59), (61, 60)] {
+            let start = Instant::now();
+            let result = start_provider_stream(async {
+                sleep(Duration::from_secs(delay)).await;
+                Ok("stream ready")
+            })
+            .await;
+            assert_eq!(start.elapsed(), Duration::from_secs(elapsed));
+            if delay < 60 {
+                assert_eq!(result.unwrap(), "stream ready");
+            } else {
+                assert!(matches!(result.unwrap_err().kind, ErrorKind::Unavailable(_)));
+            }
+        }
+
+        for (gaps, expected, elapsed) in
+            [(&[89, 89, 1][..], &[0, 1, 2][..], 179), (&[1, 91][..], &[0][..], 91), (&[91][..], &[][..], 90)]
+        {
+            let mut items =
+                Box::pin(stream::iter(gaps.iter().copied().enumerate()).then(|(index, delay)| async move {
+                    sleep(Duration::from_secs(delay)).await;
+                    index
+                }));
+            let start = Instant::now();
+            let mut observed = Vec::new();
+            let mut timed_out = false;
+            loop {
+                match next_provider_item(items.next()).await {
+                    Ok(Some(item)) => observed.push(item),
+                    Ok(None) => break,
+                    Err(frame) => {
+                        assert_eq!(
+                            frame.split(),
+                            (
+                                "error",
+                                serde_json::json!({
+                                    "code": "timeout",
+                                    "message": "provider stopped responding — try again",
+                                    "retryable": true,
+                                })
+                            )
+                        );
+                        timed_out = true;
+                        break;
+                    }
+                }
+            }
+            assert_eq!(observed, expected);
+            assert_eq!(start.elapsed(), Duration::from_secs(elapsed));
+            assert_eq!(timed_out, expected.len() < gaps.len());
+        }
+    }
+
     use super::*;
     use agentforge_llm::LlmProviderFactory;
     use sqlx::PgPool;
