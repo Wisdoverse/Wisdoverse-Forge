@@ -423,6 +423,7 @@ impl LegacyNavigationRepository {
                 WHERE p.id = $1
                   AND p.team_id = $2
                   AND p.team_id = t.id
+                  AND p.organization_id = $3
                   AND t.organization_id = $3
                   AND om.user_id = $4
                   AND p.deleted_at IS NULL
@@ -468,6 +469,7 @@ impl LegacyNavigationRepository {
                 WHERE p.id = $1
                   AND p.team_id = $2
                   AND p.team_id = t.id
+                  AND p.organization_id = $3
                   AND t.organization_id = $3
                   AND om.user_id = $4
                   AND p.deleted_at IS NULL
