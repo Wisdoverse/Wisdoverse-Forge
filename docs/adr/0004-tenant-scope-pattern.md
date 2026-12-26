@@ -176,6 +176,19 @@ Adding a format, builder or interpolation caller requires review of its SQL
 and dependency records. Before renewing a fingerprint, check the operation,
 all targets, actual bind provenance and the source of every SQL fragment.
 
+Skill attachment and task review checks constrain both the parent selection
+and conflict update to the bound organization. Repeated writes in the same
+organization retain the row identity and creation time. A review check write
+continues to refresh its update time.
+
+Team invite redemption takes its authority from the signed-in account and a
+pending, unexpired invite for that account's email. The team, organization,
+and role come from the invite, which is created through a team-manager check
+and a team lookup in the manager's organization. A team membership is keyed
+by team and account. Its organization comes from the referenced team. Invite
+acceptance updates the selected invite UUID while it is still unaccepted.
+Review these two writes as caller-authorized invite redemption.
+
 SQL construction and write authority are independent checks. A statement
 can have a pinned SQL shape while depending on a platform admin or worker to
 select its target. The clone attempt lifecycle uses stored attempt IDs and
@@ -198,10 +211,6 @@ These entries record existing behavior and leave repository-level hardening
 open under #1358. PostgreSQL tests are required to establish foreign and
 absent outcomes, unchanged unrelated rows and authorized persistence.
 Invite redemption transaction consistency is a separate behavior question.
-
-The `parent-checked` entries for skill–Agent links and task review checks
-record organization checks on the INSERT input. Organization authority over
-the existing conflict row remains open under #1358.
 
 ## Consequences
 
