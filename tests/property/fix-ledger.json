@@ -369,7 +369,7 @@
     },
     "5ea3631ed0a54ebeb1b6c1fd2db6096ff1548ba1": {
       "class": "migration-schema",
-      "property": null
+      "property": "prop_migration_schema_review_status_vocabulary"
     },
     "3a41db84824055065778c11039248c5726de637f": {
       "class": "tenant-authz",
