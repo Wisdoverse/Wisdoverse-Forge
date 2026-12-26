@@ -15,7 +15,6 @@
 //!    + `set_review_status`, round-trips all six columns on a fresh SELECT.
 //! 3. A DIFFERENT org's `set_review_status` updates 0 rows — the tenant guard
 //!    on every UPDATE is load-bearing.
-//! 4. Replaying a review head keeps the opening time used by the review reaper.
 
 use agentforge_api::repositories::orchestration::{CreateTaskRow, OrchestrationTaskRepository};
 use agentforge_api::test_support::tenant_scope_for_ids;
