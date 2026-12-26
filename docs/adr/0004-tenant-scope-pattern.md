@@ -181,13 +181,17 @@ and conflict update to the bound organization. Repeated writes in the same
 organization retain the row identity and creation time. A review check write
 continues to refresh its update time.
 
-Team invite redemption takes its authority from the signed-in account and a
-pending, unexpired invite for that account's email. The team, organization,
-and role come from the invite, which is created through a team-manager check
-and a team lookup in the manager's organization. A team membership is keyed
-by team and account. Its organization comes from the referenced team. Invite
-acceptance updates the selected invite UUID while it is still unaccepted.
-Review these two writes as caller-authorized invite redemption.
+Team invite redemption uses a signed-in account and a pending, unexpired
+invite for that account's email. The team and organization come from the
+invite. Creation requires team manager permission and a team lookup in that
+organization. Reissuing an invite requires the existing invitation to belong
+to the same organization.
+
+Redemption claims the same invitation, destination, token, and email, then
+grants both memberships in one transaction. The claim supplies the role. The
+team write locks the live team in the invitation's organization and uses team
+and account as the membership key. Existing organization roles are preserved.
+A failed membership write leaves the invite pending so the user can retry.
 
 SQL construction and write authority are independent checks. A statement
 can have a pinned SQL shape while depending on a platform admin or worker to
@@ -205,12 +209,10 @@ currently has an owner or admin role in the target organization.
 Navigation project updates and soft deletes bind the project and its team
 to the same authenticated organization. The service requires project manager
 permission.
-Caller-authorized entries show where the write relies on another check, such
-as the validated invite and authenticated account for membership grants.
-These entries record existing behavior and leave repository-level hardening
-open under #1358. PostgreSQL tests are required to establish foreign and
-absent outcomes, unchanged unrelated rows and authorized persistence.
-Invite redemption transaction consistency is a separate behavior question.
+Caller-authorized mutations record deployment-wide platform administration.
+An invite's organization membership grant uses the claimed invitation and
+authenticated account and preserves any existing role. PostgreSQL tests
+check refusal outcomes, unchanged unrelated rows and authorized persistence.
 
 ## Consequences
 
