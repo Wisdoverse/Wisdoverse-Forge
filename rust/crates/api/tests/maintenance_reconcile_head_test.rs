@@ -66,7 +66,7 @@ fn blocked_count(n: usize) -> String {
 }
 
 #[sqlx::test(migrations = "../db/migrations")]
-async fn administrator_adopts_a_changed_head_with_live_checks_and_an_audit_record(pool: PgPool) {
+async fn prop_state_machine_changed_head_is_adopted_and_audited_once(pool: PgPool) {
     let user = Uuid::new_v4();
     sqlx::query("INSERT INTO users (id,email,is_admin) VALUES ($1,'dev@example.com',true)")
         .bind(user)
@@ -74,6 +74,64 @@ async fn administrator_adopts_a_changed_head_with_live_checks_and_an_audit_recor
         .await
         .unwrap();
     let (org, group) = destination(&pool, user).await;
+    let jwt = mint_test_jwt(org, user, "owner");
+
+    let (fake, base) = start_fake().await;
+    unsafe { std::env::set_var("GITHUB_API_BASE", &base) };
+    let f =
+        Fixture { app: forge_app(pool.clone()).await, pool: pool.clone(), fake: fake.clone(), org, user, group, jwt };
+    let app = f.app.clone();
+    let jwt = f.jwt.clone();
+
+    let task = f.task("reconcile-successive-heads", 201, 'c').await;
+    set_attempts(&pool, task, 2).await;
+    sqlx::query("UPDATE orchestration_tasks SET review_opened_at = NOW() - INTERVAL '15 minutes' WHERE id = $1")
+        .bind(task)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, review_status, attempts, review_opened_at) = row(&pool, task).await;
+    assert_eq!(review_status, "in_review");
+    assert_eq!(attempts, 2);
+    assert!(review_opened_at.is_some());
+
+    let mut expected = Vec::new();
+    for (previous, next, repeats) in [('c', 'd', 1), ('d', 'e', 2)] {
+        assert_eq!(f.delivery(task).await["currentRevision"], sha(previous));
+        f.fake.set_head(201, next);
+        let (status, body) = reconcile(app.clone(), jwt.clone(), task, previous, next).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["changed"], true);
+        assert_eq!(body["data"]["sensitive"], false);
+        assert_eq!(body["data"]["reviewStatus"], review_status);
+        let adopted = (sha(next), review_status.clone(), attempts, review_opened_at);
+        assert_eq!(row(&pool, task).await, adopted);
+
+        expected.push((
+            Some(user),
+            json!({
+                "previousHead": sha(previous), "newHead": sha(next), "pullRequest": 201, "sensitive": false,
+            }),
+        ));
+        let mut recorded = audits(&pool, task).await;
+        recorded.sort_by_key(|(_, details)| details["newHead"].as_str().unwrap().to_string());
+        assert_eq!(recorded, expected);
+        assert_eq!(fake.comparisons_of(&bh('b', next)), 1);
+
+        let requests = fake.requests();
+        for _ in 0..repeats {
+            let (status, body) = reconcile(app.clone(), jwt.clone(), task, previous, next).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["data"]["changed"], false);
+            assert_eq!(row(&pool, task).await, adopted);
+        }
+        assert_eq!(fake.requests(), requests);
+        let mut recorded = audits(&pool, task).await;
+        recorded.sort_by_key(|(_, details)| details["newHead"].as_str().unwrap().to_string());
+        assert_eq!(recorded, expected);
+    }
+    assert_eq!(f.delivery(task).await["currentRevision"], sha('e'));
+
     let (other_org, _) = destination(&pool, user).await;
     let member = Uuid::new_v4();
     sqlx::query("INSERT INTO users (id,email,is_admin) VALUES ($1,$2,false)")
@@ -82,16 +140,8 @@ async fn administrator_adopts_a_changed_head_with_live_checks_and_an_audit_recor
         .execute(&pool)
         .await
         .unwrap();
-    let jwt = mint_test_jwt(org, user, "owner");
     let other_jwt = mint_test_jwt(other_org, user, "owner");
     let member_jwt = mint_test_jwt(org, member, "member");
-
-    let (fake, base) = start_fake().await;
-    unsafe { std::env::set_var("GITHUB_API_BASE", &base) };
-    let f =
-        Fixture { app: forge_app(pool.clone()).await, pool: pool.clone(), fake: fake.clone(), org, user, group, jwt };
-    let app = f.app.clone();
-    let jwt = f.jwt.clone();
 
     // Happy path: the outside push moved the head from c… to d…. The rejected
     // verdict on the old revision blocks the merge until the new head is adopted.

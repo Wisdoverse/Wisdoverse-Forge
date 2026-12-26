@@ -46,38 +46,53 @@ fn metadata(branch: &str) -> Value {
 }
 
 #[tokio::test]
-async fn repository_setup_discovers_branch_and_checks_prerequisites_without_writes() {
+async fn prop_contract_drift_repository_setup_tracks_default_branch_snapshot() {
     let server = MockServer::start_async().await;
     unsafe {
         std::env::set_var("GITHUB_API_BASE", server.base_url());
     }
     let token_mock = token(&server, json!({ "contents": "write", "pull_requests": "write", "checks": "read" })).await;
     let c = client();
-    // A changing default branch is observed on each read, while the installation
-    // token remains cached. '/' and '#' must stay inside the branch path segment.
     for (branch, encoded) in
         [("master", "master"), ("release/stable", "release%2Fstable"), ("release/#stable", "release%2F%23stable")]
     {
-        let repo = repository(&server, 200, metadata(branch)).await;
-        let reference = server
-            .mock_async(|when, then| {
-                when.method(GET).path(format!("/repos/{REPO}/git/ref/heads/{encoded}"));
-                then.status(200).json_body(json!({ "object": { "sha": "0123456789abcdef0123456789abcdef01234567" } }));
-            })
-            .await;
-        let setup = c.repository_setup().await.expect("repository setup");
-        assert_eq!(setup.repository, REPO);
-        assert_eq!(setup.default_branch, branch);
-        assert_eq!(setup.base_sha, "0123456789abcdef0123456789abcdef01234567");
-        assert!(setup.contents_write && setup.pull_requests_write && setup.checks_read && setup.squash_merge_allowed);
-        let wire = serde_json::to_value(&setup).expect("safe setup projection");
-        assert_eq!(wire["defaultBranch"], branch);
-        assert_eq!(wire["baseSha"], "0123456789abcdef0123456789abcdef01234567");
-        assert!(!wire.to_string().contains("ghs_setup_secret"));
-        repo.assert_async().await;
-        reference.assert_async().await;
-        repo.delete_async().await;
-        reference.delete_async().await;
+        for sha in ["0123456789abcdef0123456789abcdef01234567", "abcdef0123456789abcdef0123456789abcdef01"] {
+            for squash_allowed in [false, true] {
+                let mut meta = metadata(branch);
+                meta["allow_squash_merge"] = json!(squash_allowed);
+                let repo = repository(&server, 200, meta).await;
+                let reference = server
+                    .mock_async(|when, then| {
+                        when.method(GET).path(format!("/repos/{REPO}/git/ref/heads/{encoded}"));
+                        then.status(200).json_body(json!({ "object": { "sha": sha } }));
+                    })
+                    .await;
+                let setup = c.repository_setup().await.expect("repository setup");
+                assert_eq!(setup.repository, REPO);
+                assert_eq!(setup.default_branch, branch);
+                assert_eq!(setup.base_sha, sha);
+                assert!(setup.contents_write && setup.pull_requests_write && setup.checks_read);
+                assert_eq!(setup.squash_merge_allowed, squash_allowed);
+                let wire = serde_json::to_value(&setup).expect("safe setup projection");
+                assert_eq!(
+                    wire,
+                    json!({
+                        "repository": REPO,
+                        "defaultBranch": branch,
+                        "baseSha": sha,
+                        "contentsWrite": true,
+                        "pullRequestsWrite": true,
+                        "checksRead": true,
+                        "squashMergeAllowed": squash_allowed,
+                    })
+                );
+                assert!(!wire.to_string().contains("ghs_setup_secret"));
+                repo.assert_async().await;
+                reference.assert_async().await;
+                repo.delete_async().await;
+                reference.delete_async().await;
+            }
+        }
     }
     token_mock.assert_async().await;
 
