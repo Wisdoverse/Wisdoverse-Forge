@@ -139,6 +139,12 @@ describe('governanceAuditErrorMessage', () => {
       'Choose a valid time range. Make sure From is before To, then show changes again.'
     )
     expect(message).not.toContain('Invalid time range')
+    expect(
+      governanceAuditErrorMessage('loadAudit', {
+        detail: { message: '  Invalid time range  ', detail: 'Forbidden' },
+        message: '401 Unauthorized',
+      })
+    ).toBe(message)
   })
 
   test('turns limit validation details into the allowed range', () => {

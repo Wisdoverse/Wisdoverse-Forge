@@ -91,13 +91,22 @@ describe('approvalQueueErrorMessage', () => {
   })
 
   test('turns role-required failures into saved item access guidance', () => {
-    const message = approvalQueueErrorMessage('approveCandidate', 'owner role required')
-
-    expectBeginnerMessage(
-      message,
+    const guidance =
       'Ask an owner or admin to let you save or skip saved notes and guidance, then choose Save item again. You do not have permission right now.'
-    )
+    const message = approvalQueueErrorMessage('approveCandidate', 'owner role required')
+    expectBeginnerMessage(message, guidance)
     expect(message).not.toContain('owner role required')
+    expectBeginnerMessage(
+      approvalQueueErrorMessage('approveCandidate', 'role required 401'),
+      guidance
+    )
+    expectBeginnerMessage(
+      approvalQueueErrorMessage('approveCandidate', {
+        message: 'role required 401',
+        statusCode: 429,
+      }),
+      'Wait a moment, then choose Save item again. Context items are busy.'
+    )
   })
 
   test('turns validation details into a scope next step', () => {

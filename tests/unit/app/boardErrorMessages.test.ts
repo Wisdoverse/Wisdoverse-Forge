@@ -13,6 +13,19 @@ describe('boardActionErrorMessage', () => {
       boardActionErrorMessage('loadTasks', new Error('401 Unauthorized')),
       'Sign in again, then choose Check tasks again.'
     )
+    expectBeginnerMessage(
+      boardActionErrorMessage('loadTasks', 'role required 401'),
+      'Sign in again, then choose Check tasks again.'
+    )
+    expectBeginnerMessage(
+      boardActionErrorMessage('loadTasks', {
+        status: 0,
+        statusCode: '0',
+        code: 401,
+        detail: '429',
+      }),
+      'Sign in again, then choose Check tasks again.'
+    )
   })
 
   test('turns permission failures into board access guidance', () => {
@@ -48,6 +61,10 @@ describe('boardActionErrorMessage', () => {
     expect(message).not.toContain('API')
     expect(message).not.toContain('Failed to fetch')
     expect(message).not.toContain('app could not reach')
+    expectBeginnerMessage(
+      boardActionErrorMessage('loadReadiness', new TypeError('Failed to fetch summary')),
+      'Choose Check agent status before sending work.'
+    )
   })
 
   test('keeps network recovery tied to the board action', () => {
@@ -65,9 +82,14 @@ describe('boardActionErrorMessage', () => {
   })
 
   test('gives a clear next step when no agent can preview context', () => {
-    expect(boardActionErrorMessage('previewContext', new Error('No available agent'))).toBe(
+    const guidance =
       'No agent can check context items right now. Open Agents to start or connect an agent, then open the Tasks page and check context items again.'
+    expect(boardActionErrorMessage('previewContext', new Error('No available agent'))).toBe(
+      guidance
     )
+    expect(
+      boardActionErrorMessage('previewContext', new Error('No available agent: connection refused'))
+    ).toBe(guidance)
   })
 
   test('turns rate limits into an action-specific retry step', () => {

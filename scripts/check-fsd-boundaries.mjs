@@ -89,6 +89,7 @@ export const sharedFileInventory = new Map([
   ['api/selfFix.ts', 'frozen-domain'], // self-fix repository setup client
   ['lib/agentCapabilityCopy.ts', 'frozen-domain'], // agent capability copy
   ['lib/chunkError.ts', 'generic'], // reload once after a failed lazy chunk load
+  ['lib/errorDetail.ts', 'generic'], // Fetch can reject without a response, so a status is optional.
   ['lib/frontendReliability.ts', 'frozen-domain'], // organization-bound session telemetry
   ['lib/gettingStartedPreference.ts', 'frozen-domain'], // onboarding preference
   ['lib/gettingStartedProgress.ts', 'frozen-domain'], // onboarding progress from tasks
