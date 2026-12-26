@@ -49,7 +49,7 @@ the lockfile resolves a single copy. Run the
 [NATS auth callout integration tests](../runbooks/nats-auth.md#auth-callout-integration-tests)
 against a disposable broker. The broker must authenticate a known Agent
 through an encrypted callout and deliver its heartbeat. Track removal in
-[#1334](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1334).
+[#1518](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1518).
 
 Renovate auto-creates MRs for updates (see Issue #1 Dependency Dashboard).
 
