@@ -70,6 +70,14 @@ impl AgentContainerControlSettings {
             cli_images: configured_cli_images(),
         }
     }
+
+    fn nats_base_url(&self) -> Option<String> {
+        AgentContainerEnvPolicy::pick_container_nats_base_url(
+            self.nats_container_url.as_deref(),
+            self.nats_agent_url.as_deref(),
+            self.nats_url.as_deref(),
+        )
+    }
 }
 
 pub(crate) struct AgentContainerControlService {
@@ -310,11 +318,7 @@ impl AgentContainerControlService {
         let nats_connect_password = Uuid::new_v4().to_string();
         let workspace_paths = self.prepare_workspace(scope, &agent).await?;
         let workspace_host_path = workspace_paths.host_projects_root.to_string_lossy().into_owned();
-        let nats_base_url = AgentContainerEnvPolicy::pick_container_nats_base_url(
-            self.settings.nats_container_url.as_deref(),
-            self.settings.nats_agent_url.as_deref(),
-            self.settings.nats_url.as_deref(),
-        );
+        let nats_base_url = self.settings.nats_base_url();
         let mut env = AgentContainerEnvPolicy::build(AgentContainerEnvInput {
             agent_id: agent_id.as_uuid(),
             org_id: scope.org_id().as_uuid(),
@@ -602,11 +606,7 @@ impl AgentContainerControlService {
         let nats_connect_password = Uuid::new_v4().to_string();
         let workspace_paths = self.prepare_workspace_for_agent(agent.organization_id.as_uuid(), agent).await?;
         let workspace_host_path = workspace_paths.host_projects_root.to_string_lossy().into_owned();
-        let nats_base_url = AgentContainerEnvPolicy::pick_container_nats_base_url(
-            self.settings.nats_container_url.as_deref(),
-            self.settings.nats_agent_url.as_deref(),
-            self.settings.nats_url.as_deref(),
-        );
+        let nats_base_url = self.settings.nats_base_url();
         let mut env = AgentContainerEnvPolicy::build(AgentContainerEnvInput {
             agent_id: agent_id.as_uuid(),
             org_id: agent.organization_id.as_uuid(),
@@ -1382,6 +1382,61 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn prop_contract_drift_container_runtime_selects_dedicated_broker() {
+        use crate::test_support::test_app_config;
+
+        let mut config = test_app_config("postgres://localhost/agentforge_test");
+        let dedicated = "container-broker.example.com:4222";
+        let agent = "agent-broker.example.com:4223";
+        let backend = "backend-broker.example.com:4224";
+        for (has_dedicated, has_agent, has_backend, expected) in [
+            (false, false, false, None),
+            (false, false, true, Some(backend)),
+            (false, true, false, Some(agent)),
+            (false, true, true, Some(agent)),
+            (true, false, false, Some(dedicated)),
+            (true, false, true, Some(dedicated)),
+            (true, true, false, Some(dedicated)),
+            (true, true, true, Some(dedicated)),
+        ] {
+            config.nats_container_url = has_dedicated.then(|| format!("nats://{dedicated}"));
+            config.nats_agent_url = has_agent.then(|| format!("nats://{agent}"));
+            config.nats_url = has_backend.then(|| format!("nats://{backend}"));
+            let settings = AgentContainerControlSettings::from_runtime(
+                "/tmp/workspaces".to_string(),
+                &config,
+                ContextFeatureFlags::default(),
+            );
+            let nats_base_url = settings.nats_base_url();
+            let env = AgentContainerEnvPolicy::build(AgentContainerEnvInput {
+                agent_id: Uuid::nil(),
+                org_id: Uuid::nil(),
+                cli_tool: None,
+                cli_model: None,
+                codex_default_model: None,
+                nats_base_url: nats_base_url.as_deref(),
+                nats_connect_password: "fixture-password",
+                container_server_url: None,
+                workspace_host_path: None,
+                hmac_secret: "fixture-secret",
+                context_injection_enabled: false,
+            });
+            for name in ["AGENTFORGE_NATS_URL=", "NATS_URL="] {
+                let urls: Vec<_> = env.iter().filter_map(|entry| entry.strip_prefix(name)).collect();
+                let case = (has_dedicated, has_agent, has_backend);
+                assert_eq!(urls.len(), usize::from(expected.is_some()), "{name} in {case:?}");
+                if let Some(expected) = expected {
+                    assert_eq!(
+                        urls[0].rsplit_once('@').map(|(_, endpoint)| endpoint),
+                        Some(expected),
+                        "{name} in {case:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

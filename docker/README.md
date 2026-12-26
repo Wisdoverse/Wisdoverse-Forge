@@ -78,6 +78,30 @@ make update-agents AGENT_REGISTRY=registry.example.com/wisdoverse/forge AGENT_TO
 See [Third-Party CLI Image Policy](../docs/security/third-party-cli-images.md)
 for the public redistribution boundary.
 
+### Verify managed CLI files and startup defaults
+
+With Bash and the repository's Node.js dependencies installed, run this check
+from the repository root:
+
+```sh
+npm run test:unit -- tests/unit/shared/container-cli-harness.test.ts
+```
+
+Expect four passing cases. Codex and Claude each get the bundled guide, commands
+and skills in fresh and reused home directories. Existing user commands are
+preserved, and a project skill takes priority over a global one with the same name.
+
+With the repository Rust toolchain installed, run these checks from `rust/`:
+
+```sh
+cargo test --locked -p agentforge-core --lib prop_parsing_bounds_selfhost_empty_optional_settings
+cargo test --locked -p agentforge-api --lib prop_contract_drift_container_runtime_selects_dedicated_broker
+```
+
+Each command should pass one test. Blank optional SMTP settings stay unset,
+and the Container CLI broker address takes priority when configured. The tests
+use fixture values and temporary files.
+
 ## Key Files
 
 | File                   | Purpose                             |
