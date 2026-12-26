@@ -63,6 +63,22 @@ links to its full guide; this page is the _checklist_.
   signing key; an unsigned checksum file is not authoritative (see
   [offline install](../guides/offline-install.md)).
 
+## Rehearse a database backup with disposable data
+
+Use a local Docker Engine with Compose and install the locked Node dependencies.
+From the repository root, run:
+
+```bash
+npm run test:integration -- tests/integration/backup-restore.test.ts
+```
+
+A passing run confirms that a failed dump preserves earlier files and that all
+four archives from a successful run restore the expected rows into fresh
+PostgreSQL databases. The test removes its temporary files and Compose project.
+
+For an actual deployment restore, follow the
+[disaster recovery guide](../guides/disaster-recovery.md).
+
 ## Upgrade step: orchestrator database password is now required
 
 Applies to: self-contained installs (`make prod`, `make prod-pull`,
