@@ -85,6 +85,11 @@ Organization rename (`OrganizationRepository::update`) is allowed only for a
 live owner or admin membership of that organization, checked in the `UPDATE`
 statement itself.
 
+The project clone worker and manual retry mirror clone status only to a live
+project in the organization recorded on the attempt. A missing, soft-deleted,
+or out-of-organization project leaves the project summary untouched. Attempt
+state and retry outbox writes keep their existing transaction boundaries.
+
 `UserRepository::update_profile` requires membership in the scoped organization
 in the `UPDATE` predicate. The display name belongs to the account and is shared
 across its organizations.
