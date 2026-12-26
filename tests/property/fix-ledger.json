@@ -746,7 +746,7 @@
     },
     "58155449fb5adbb04afdd32d8d83860696ec0e79": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_jaq_preserves_stream_output"
     },
     "bb74b12d89acddef617555226ebfd23b94f6941e": {
       "class": null,
