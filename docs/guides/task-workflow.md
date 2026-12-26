@@ -218,6 +218,19 @@ npm run typecheck
 npm run test:unit -- --run tests/unit/app/GettingStartedView.test.tsx tests/unit/app/BoardView.test.tsx tests/unit/app/TaskDocumentBody.test.tsx tests/unit/app/TaskDocumentPage.test.tsx tests/unit/app/AgentDetailView.test.tsx
 ```
 
+To check which tasks leave a dependency hold, set `DATABASE_URL` to a disposable
+PostgreSQL instance with a role that can create test databases. From the
+repository root, run:
+
+```bash
+cd rust
+cargo test --locked -p agentforge-jobs --lib prop_state_machine_dependency_release
+```
+
+Both cases check the queued child IDs and the rows that should stay on hold.
+A completion releases ready children of that task. Reconciliation also recovers
+ready children of other completed tasks.
+
 For Rust API changes in runtime settings or orchestration task runs, also run:
 
 ```bash
