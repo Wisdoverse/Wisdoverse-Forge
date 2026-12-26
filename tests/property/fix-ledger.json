@@ -63,7 +63,7 @@
     },
     "e5d2d1af8f1d04e95121c8c9fc875dc189262c85": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_dependency_release_on_completion"
     },
     "56ce456545767e4ec7c5274a4f70058351da1c50": {
       "class": "contract-drift",

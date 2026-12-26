@@ -2106,6 +2106,130 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
+    async fn prop_state_machine_dependency_release_on_completion(pool: PgPool) {
+        assert_dependency_release_set(&pool, true).await;
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn prop_state_machine_dependency_release_on_reconcile(pool: PgPool) {
+        assert_dependency_release_set(&pool, false).await;
+    }
+
+    async fn assert_dependency_release_set(pool: &PgPool, immediate: bool) {
+        let fixture = seed_dispatch_fixture(pool).await;
+        let agent_id = seed_agent_participant(pool, &fixture).await;
+        let source = seed_dispatch_task(pool, &fixture, Some(fixture.group_a), "Source").await;
+        let peer = seed_dispatch_task(pool, &fixture, Some(fixture.group_a), "Peer").await;
+        let delivery_id = Uuid::new_v4();
+        sqlx::query(
+            "UPDATE orchestration_tasks SET status = 'working', assigned_agent_id = $1, \
+             last_assignment_id = $2, attempt = 1 WHERE id = $3",
+        )
+        .bind(agent_id)
+        .bind(delivery_id)
+        .bind(source)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE orchestration_tasks SET status = 'working' WHERE id = $1")
+            .bind(peer)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE orchestration_tasks SET status = 'completed' WHERE id = $1")
+            .bind(peer)
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let alternate = format!("UrN:UuId:{}", source.to_string().to_ascii_uppercase());
+        let waiting = Some("waiting_dependency");
+        let mut expected = std::collections::BTreeMap::new();
+        let mut held = std::collections::BTreeMap::new();
+        for (title, dependencies, status, reason, approval, releases) in [
+            ("canonical", json!([source]), "blocked", waiting, false, true),
+            ("alternate with completed peer", json!([peer, alternate]), "blocked", waiting, false, true),
+            ("independent ready", json!([peer]), "blocked", waiting, false, !immediate),
+            ("missing peer", json!([alternate, Uuid::new_v4()]), "blocked", waiting, false, false),
+            ("approval required", json!([alternate]), "blocked", waiting, true, false),
+            ("waiting for input", json!([alternate]), "blocked", Some("waiting_input"), false, false),
+            ("backlog", json!([alternate]), "backlog", None, false, false),
+        ] {
+            let (id, row): (Uuid, Value) = sqlx::query_as(
+                r#"INSERT INTO orchestration_tasks AS task
+                       (organization_id, title, status, blocked_reason, blocked_metadata, params, requires_approval, created_by)
+                   VALUES ($1, $2, $3, $4, '{"fixture":true}'::jsonb, $5, $6, $7)
+                   RETURNING id, to_jsonb(task)"#,
+            )
+            .bind(fixture.org_id)
+            .bind(title)
+            .bind(status)
+            .bind(reason)
+            .bind(json!({"dependency_ids": dependencies}))
+            .bind(approval)
+            .bind(fixture.user_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if releases {
+                expected.insert(title.to_string(), id);
+            } else {
+                held.insert(id, row);
+            }
+        }
+
+        if immediate {
+            SqlxTaskWriter::new(pool.clone())
+                .apply(
+                    fixture.org_id,
+                    TaskResult {
+                        task_id: source,
+                        agent_id,
+                        delivery_id: Some(delivery_id),
+                        attempt: Some(1),
+                        outcome: TaskOutcome::Completed { stdout: String::new() },
+                    },
+                )
+                .await
+                .unwrap();
+        } else {
+            sqlx::query("UPDATE orchestration_tasks SET status = 'completed' WHERE id = $1")
+                .bind(source)
+                .execute(pool)
+                .await
+                .unwrap();
+            DependencyReconcileWorker::tick(pool).await.unwrap();
+        }
+
+        let released: std::collections::BTreeMap<String, Uuid> =
+            sqlx::query_as("SELECT title, id FROM orchestration_tasks WHERE status = 'queued'")
+                .fetch_all(pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect();
+        assert_eq!(released, expected);
+        let held_ids: Vec<_> = held.keys().copied().collect();
+        let after: std::collections::BTreeMap<Uuid, Value> =
+            sqlx::query_as("SELECT id, to_jsonb(task) FROM orchestration_tasks task WHERE id = ANY($1)")
+                .bind(held_ids)
+                .fetch_all(pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect();
+        assert_eq!(after, held);
+        let dirty_releases: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM orchestration_tasks WHERE status = 'queued' \
+             AND (blocked_reason IS NOT NULL OR blocked_metadata IS NOT NULL)",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(dirty_releases, 0);
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
     async fn claim_skips_container_without_image_identity(pool: sqlx::PgPool) {
         let fixture = seed_dispatch_fixture(&pool).await;
         let agent_id = seed_agent_participant(&pool, &fixture).await;
