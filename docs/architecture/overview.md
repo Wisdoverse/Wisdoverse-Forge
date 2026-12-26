@@ -53,6 +53,10 @@ API proxies object access; browser clients do not connect to RustFS directly.
 2. The API validates auth, persists state to PostgreSQL, and uses Redis or NATS when those integrations are enabled.
 3. Realtime clients connect to `/ws` on the Rust API for live event delivery.
 
+The database entities for team invitations, billing plans, and invoices
+expose their public fields in JSON. Tests check the full field names and values,
+including invitation acceptance, plan limits, and invoice totals.
+
 ### 2. Agent Execution Flow
 
 1. The Rust API exposes an internal MCP endpoint at `/mcp` when `MCP_ENABLED=true`.
