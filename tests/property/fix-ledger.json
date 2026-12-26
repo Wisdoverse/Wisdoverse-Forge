@@ -103,7 +103,7 @@
     },
     "fa34b9736cde279e9fa08593bd1c03f966255fab": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_delivery_recovers_once_per_outage"
     },
     "a35a6aece1feae4e9a40292138cb4e81eb1fd937": {
       "class": "error-classification",
@@ -170,7 +170,7 @@
     },
     "a2635a41440ae2d687614f881d04fca1246a4e71": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_session_headers_follow_refresh"
     },
     "a181d87dbd319be1d862589992900f8e28d6ef5e": {
       "class": null,
@@ -357,7 +357,7 @@
     },
     "5d62fd767c867d21f661e5d42189023497b9f2fa": {
       "class": "ui-state",
-      "property": null
+      "property": "prop_ui_state_socket_tracks_active_session"
     },
     "4dbc82c777eb87b538acd8b2181a5929b8b87985": {
       "class": "ui-state",
@@ -365,7 +365,7 @@
     },
     "82796d055ccf48c3f4e4a768ffe4d4d8230160e5": {
       "class": "concurrency-timing",
-      "property": null
+      "property": "prop_concurrency_timing_task_list_recovers_once_after_refresh"
     },
     "5ea3631ed0a54ebeb1b6c1fd2db6096ff1548ba1": {
       "class": "migration-schema",
