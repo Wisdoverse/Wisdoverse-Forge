@@ -285,8 +285,9 @@ jobs:
             echo "PostgreSQL data directory $data_dir uses $filesystem"
             test "$filesystem" = tmpfs
           '
-      - name: Check for early successful returns in Rust tests
+      - name: Check Rust test infrastructure
         run: |
+          python3 scripts/test-summarize-rust-tests.py
           python3 scripts/check-rust-test-skips.py --self-test
           python3 scripts/check-rust-test-skips.py
       - name: Check Rust formatting

@@ -250,16 +250,19 @@ The proofs assume the predicates. Test SQL bindings and concurrency separately.
 
 ## Rust test results
 
-[Results.lean](Results.lean) checks the [workspace summary](../../../../scripts/summarize-rust-tests.py)
-after parsing the inventory and JUnit results. Ignored tests sit outside the
-selection. Skipped JUnit cases do not count as completed. Fewer completed
-cases than selected leave a positive count of tests that did not run.
+[Results.lean](Results.lean) models the [workspace summary](../../../../scripts/summarize-rust-tests.py)
+from parsed inventory and JUnit records. An inventory identity pairs the binary ID with the test name.
+A JUnit identity pairs `classname` with `name`.
+The selection excludes ignored tests, and completed cases exclude skipped tests.
 
-Matching counts alone can miss a substitution. With one selected test and
-one ignored test, a report containing only a pass for the ignored name
-has the expected total. When checking coverage of a specific change,
-compare the selected binary and test names with the completed JUnit cases,
-including multiplicities. This counterexample uses synthetic inputs.
+The summary counts missing and unexpected cases in opposite directions.
+Lean proves that both counts can be zero only when every identity occurs the same number of times in both lists.
+An accepted report also has zero failures and a positive passing count equal to the selected count.
+Reordering either input preserves the admission decision.
+`label_mismatch_witness` shows that the former count-only rule accepted a pass for an ignored test in place of a selected test.
+The identity rule rejects that report.
+
+The proof uses parsed fields and status flags. The Python summary tests cover field extraction and the exit status.
 
 ## HTTP retries and provider responses
 

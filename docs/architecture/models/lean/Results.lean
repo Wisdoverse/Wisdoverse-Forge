@@ -132,12 +132,79 @@ theorem empty_selection_rejected : ¬ accepts [true] [] := by
   unfold accepts
   decide
 
+abbrev CaseId := Option String × Option String
+
+section Identity
+
+variable (inventory : List ((String × String) × Bool)) (junit : List (CaseId × Case))
+
+def selectedIds : List CaseId :=
+  (inventory.filter fun row => !row.2).map fun row => (some row.1.1, some row.1.2)
+
+def completedIds : List CaseId :=
+  (junit.filter fun row => !row.2.skipped).map Prod.fst
+
+def acceptsByIdentity : Prop :=
+  passed (junit.map Prod.snd) ≠ 0 ∧ failed (junit.map Prod.snd) = 0 ∧
+    ∀ id, (selectedIds inventory).count id - (completedIds junit).count id = 0 ∧
+      (completedIds junit).count id - (selectedIds inventory).count id = 0
+
+theorem acceptsByIdentity_iff :
+    acceptsByIdentity inventory junit ↔
+      passed (junit.map Prod.snd) ≠ 0 ∧ failed (junit.map Prod.snd) = 0 ∧
+        (selectedIds inventory).Perm (completedIds junit) := by
+  simp only [acceptsByIdentity, List.perm_iff_count]
+  constructor <;> rintro ⟨hp, hf, h⟩ <;> refine ⟨hp, hf, fun id => ?_⟩
+  · have := h id
+    omega
+  · simp [h id]
+
+theorem acceptsByIdentity_preserves_counts (h : acceptsByIdentity inventory junit) :
+    0 < selected (inventory.map Prod.snd) ∧
+      passed (junit.map Prod.snd) = selected (inventory.map Prod.snd) := by
+  obtain ⟨hp, hf, ids⟩ := (acceptsByIdentity_iff inventory junit).mp h
+  have lengths := ids.length_eq
+  simp [selectedIds, completedIds] at lengths
+  have old : accepts (inventory.map Prod.snd) (junit.map Prod.snd) := by
+    refine ⟨hp, hf, ?_⟩
+    rw [selected_counts_nonignored]
+    simpa [completed, List.filter_map, Function.comp_def] using lengths.symm
+  obtain ⟨nonempty, _, totals⟩ := (accepts_iff _ _).mp old
+  exact ⟨nonempty, totals⟩
+
+theorem acceptsByIdentity_order_independent {otherInventory otherJunit}
+    (hi : inventory.Perm otherInventory) (hj : junit.Perm otherJunit) :
+    acceptsByIdentity inventory junit ↔ acceptsByIdentity otherInventory otherJunit := by
+  have chosen : (selectedIds inventory).Perm (selectedIds otherInventory) := by
+    unfold selectedIds
+    exact (hi.filter _).map _
+  have observed : (completedIds junit).Perm (completedIds otherJunit) := by
+    unfold completedIds
+    exact (hj.filter _).map _
+  have done := (hj.map Prod.snd).filter fun c => !c.skipped
+  have hf : failed (junit.map Prod.snd) = failed (otherJunit.map Prod.snd) := by
+    unfold failed
+    exact (done.filter _).length_eq
+  have hp : passed (junit.map Prod.snd) = passed (otherJunit.map Prod.snd) := by
+    simp only [passed, completed, hf, done.length_eq]
+  rw [acceptsByIdentity_iff, acceptsByIdentity_iff, hp, hf]
+  constructor <;> rintro ⟨p, f, ids⟩ <;> refine ⟨p, f, ?_⟩
+  · exact chosen.symm.trans (ids.trans observed)
+  · exact chosen.trans (ids.trans observed.symm)
+
+end Identity
+
 theorem label_mismatch_witness :
-    let inventory : List (String × Bool) := [("selected", false), ("ignored", true)]
-    let junit : List (String × Case) := [("ignored", ⟨false, false, false⟩)]
+    let inventory := [(("suite", "selected"), false), (("suite", "ignored"), true)]
+    let junit := [((some "suite", some "ignored"), (⟨false, false, false⟩ : Case))]
     accepts (inventory.map Prod.snd) (junit.map Prod.snd) ∧
-      "selected" ∉ (junit.map Prod.fst) := by
-  unfold accepts
-  decide
+      ¬ acceptsByIdentity inventory junit := by
+  dsimp
+  constructor
+  · unfold accepts
+    decide
+  · intro h
+    have missing := (h.2.2 (some "suite", some "selected")).1
+    exact (by decide : ¬ (1 : Nat) = 0) missing
 
 end Forge.Results
