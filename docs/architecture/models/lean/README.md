@@ -15,6 +15,9 @@ lean -j1 -DwarningAsError=true TaskWrites.lean
 lean -j1 -DwarningAsError=true Delivery.lean
 lean -j1 -DwarningAsError=true TaskStatus.lean
 lean -j1 -DwarningAsError=true Bounds.lean
+lean -j1 -DwarningAsError=true Catalog.lean
+lean -j1 -DwarningAsError=true Scope.lean
+lean -j1 -DwarningAsError=true Results.lean
 lean -j1 -DwarningAsError=true Transport.lean
 lean -j1 -DwarningAsError=true Framing.lean
 lean -j1 -DwarningAsError=true Feed.lean
@@ -177,6 +180,46 @@ The coverage result models integer hundredths of a percentage point. It excludes
 empty groups, zero totals and floating-point rounding. For example, `@vitest/istanbul-lib-coverage` 2.1.1
 reports 71.47% for 7,147,000,004,191 hits out of 10,000,000,005,864. The exact
 ratio falls just below the floor. Keep the actual coverage run as the CI check.
+
+## Migration history and database observations
+
+[Catalog.lean](Catalog.lean) checks a chain of accepted upgrades. Each step
+must start from the previous observed ledger and complete the
+[deployment checks](../../../../scripts/lib/deploy-release/checks.js).
+Previously applied entries retain their checksums. Replacing a migration and
+regenerating its [manifest](../../../../rust/crates/db/src/manifest.rs) can pass
+the source comparison while failing preflight against the applied ledger.
+Checksums are opaque values in this proof.
+
+With an empty allowlist, every observed constraint must be validated.
+The [PostgreSQL test](../../../../rust/crates/db/tests/schema_hardening_contract.rs)
+checks the actual catalog before and after a validation probe.
+
+## Repository writes
+
+[Scope.lean](Scope.lean) assumes a fixed snapshot with unique IDs, stable
+ownership and membership, and consistent initial collaborator records.
+An eligible [memory update](../../../../rust/crates/api/src/repositories/memory.rs)
+replaces the requested payload, preserves ownership and leaves other rows
+unchanged. Successful [event](../../../../rust/crates/api/src/repositories/agent/event.rs)
+and [participant](../../../../rust/crates/api/src/repositories/orchestration/mod.rs)
+inserts join the requested Agent and organization. Adding an eligible
+[collaborator](../../../../rust/crates/api/src/repositories/agent/mod.rs)
+preserves the membership relation for existing entries.
+The proofs assume the predicates. Test SQL bindings and concurrency separately.
+
+## Rust test results
+
+[Results.lean](Results.lean) checks the [workspace summary](../../../../scripts/summarize-rust-tests.py)
+after parsing the inventory and JUnit results. Ignored tests sit outside the
+selection. Skipped JUnit cases do not count as completed. Fewer completed
+cases than selected leave a positive count of tests that did not run.
+
+Matching counts alone can miss a substitution. With one selected test and
+one ignored test, a report containing only a pass for the ignored name
+has the expected total. When checking coverage of a specific change,
+compare the selected binary and test names with the completed JUnit cases,
+including multiplicities. This counterexample uses synthetic inputs.
 
 ## HTTP retries and provider responses
 
