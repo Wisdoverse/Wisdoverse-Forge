@@ -16,18 +16,7 @@ export interface AgentForgeEventBase {
   sourceType: EventSourceType
 }
 
-export type AgentForgeEventType =
-  | 'user_prompt_submit'
-  | 'pre_tool_use'
-  | 'permission_request'
-  | 'post_tool_use'
-  | 'stop'
-  | 'subagent_stop'
-  | 'session_start'
-  | 'session_end'
-  | 'notification'
-  | 'pre_compact'
-  | 'terminal_output'
+export type AgentForgeEventType = AgentForgeEvent['type']
 
 export type CliToolType = 'claude' | 'gemini' | 'codex' | 'opencode'
 

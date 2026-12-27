@@ -69,6 +69,10 @@ queue rejects a send, then accepts a send after a drain.
 3. Runtime events are published to NATS.
 4. Rust jobs consume, persist, and rebroadcast those events to connected clients.
 
+The [shared event types](../../shared/types/agent-forge-event.schema.ts) support
+adapters that compile against a Forge source checkout.
+The [relay hook](../../hooks/agentforge-relay-hook.cjs) builds the live hook payload.
+
 #### Check the sidecar WAL handoff
 
 For any finite number of sequential attempts, the [Lean proof](models/lean/README.md)
