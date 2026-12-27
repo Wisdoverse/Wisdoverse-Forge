@@ -338,6 +338,18 @@ Each command should report one passing test.
   owner case remains visible when the account has platform Admin capability.
   Current link visibility follows that capability across organization roles.
 
+## Registration verification address check
+
+Use Node.js 24 or later and run `npm ci` from the repository root.
+
+```sh
+npm run test:unit -- tests/unit/app/AuthPage.test.ts -t prop_parsing_bounds_pending_email_is_one_text_node
+```
+
+Expect four passing cases. With mocked registration and resend, the pending view
+displays the exact submitted address as one text node and uses the same address
+when the user asks to send the verification email again.
+
 ## Browser copy guard expectations
 
 The copy guard suite went from 17,647 to 16,257 lines by collecting 412
@@ -455,6 +467,9 @@ The readiness store presents the overall status and every dependency when
 `/api/health` returns a structured 200 or 503. The test covers all 16
 combinations of database, Redis, NATS, and Docker checks with database and NATS
 required.
+
+The Agent store test verifies that a start failure that requires sign-in keeps the
+new Agent offline and links to the correct settings page.
 
 A failed Agent restart refreshes the container ID before publishing its error.
 The store test holds that refresh open and checks both a cleared and a

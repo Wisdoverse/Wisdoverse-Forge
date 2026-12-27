@@ -129,6 +129,29 @@ seconds versus 27.3127 for the original (25.4848 seconds slower). The opposite
 orders leave the linked-build effect inconclusive. The pilot measured a single
 target with cached dependencies and has no ordinary full Rust job timing.
 
+## Rust cache retention (F2), December 27, 2026
+
+Five successful ordinary Rust Tests jobs on `main` after [#1536](https://github.com/Wisdoverse/Wisdoverse-Forge/pull/1536)
+had a median duration of 1,256 seconds against the 420-second target.
+The Rust Tests job at `e9423a59` passed before its workflow was cancelled.
+All five jobs missed the same primary cache key and each uploaded about 1.53 GB.
+The median save step took 24 seconds. See the [five-job sample](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1406#issuecomment-8113051408).
+
+A separate snapshot found four Rust cache entries on two PR merge refs, totaling 3,645,512,822 bytes.
+These entries can serve only reruns of their own PRs. See [GitHub cache scope](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache).
+The snapshot measures retained bytes. The cause of the `main` misses and their relation to cache quota remain unknown.
+
+On pull requests, Rust Tests, E2E Smoke, and the five native CLI matrix jobs use restore-only Rust caches.
+Saves remain eligible on `main` pushes and on calls from the manually triggered Release workflow.
+A rerun of the same PR can spend more time rebuilding after a miss.
+The native CLI workflow gets no regular `main` push to seed its caches.
+The timing effect of this policy remains unmeasured.
+
+With read access to GitHub Actions, open a completed PR run that includes CI and CLI Platforms.
+In each affected job, confirm the restore step attempts a lookup.
+Expect the post-job step to omit `Saving cache`.
+On a later `main` push, look for `Saving cache` after a miss in each successful affected job.
+
 ## Hosted shell and database sample, December 1, 2026
 
 [CI run 46704263624](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46704263624) exercised the production client, a debug Rust API, and disposable PostgreSQL 18. The measurement head was `0c7d232e`, based on `9b247816`. The runner used the fixed [browser profile](frontend-quality.md#run-the-measurement) with Chromium 156.0.8078.4 and a seeded account.
@@ -172,6 +195,22 @@ The database statistics window started immediately before the browser workload a
 | PostgreSQL transaction timestamps from `created_at` to `published_at`      |          100 | 1.731 ms |  50.065 ms |
 
 All 100 measured deliveries were acknowledged on both JetStream subjects. Both the measured cohort and its organization had zero unpublished rows. The percentiles exclude eight warmups, one stale retirement, and one delivery through the polling fallback. The [earlier paired run](runtime-validation.md#hosted-measurement-on-2026-12-01) recorded a 6.637 ms committed-marker p99 after the wakeup change. This repeat measured 131.407 ms against the 100 ms F5 target. The two samples show run-to-run variation in commit visibility. Use the monotonic interval to evaluate F5.
+
+## Hosted assignment ABBA trial (F5), December 27, 2026
+
+The [hosted job](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52062086859/job/160977224809)
+used source `7395f396` and ran original, instrumented, instrumented, and original cohorts in that order.
+Each cohort had eight warmups and 100 measured deliveries, with zero pending rows in the cohort and fixture organization.
+The percentiles exclude the warmups, polling fallback, and stale retirement.
+
+| Cohort         | Committed-marker p50 (ms) | Committed-marker p99 (ms) |
+| -------------- | ------------------------: | ------------------------: |
+| Original 1     |                     4.836 |                     6.478 |
+| Instrumented 1 |                     4.880 |                     6.543 |
+| Instrumented 2 |                     5.024 |                     7.205 |
+| Original 2     |                     4.978 |                     6.437 |
+
+The trial did not reproduce the earlier 131.407 ms p99. Its cause remains unknown.
 
 ## Repeat the CI and bundle measurements
 
@@ -315,6 +354,61 @@ other lanes. The hot detail still sorted 10,003 of 10,210 rows and added a
 requested-lane lookup and membership filter. Its p95 rose from 106.59 to
 202.53 ms and from 66.47 to 70.63 ms. The SQL screen ended the experiment
 before authenticated HTTP measurement.
+
+### Single-task rank lookup trial
+
+Keep the current queue rank query. A candidate at `0924f4d7` looked up one
+queued task by index, scanned the tenant queue to count its predecessors,
+and collected an array whose size grew with the number of equal-priority,
+equal-time peers. The multi-ID query was unchanged. With 10,000 extra queued
+rows, the current query sorted and ranked 10,210 rows for the hot and spread
+assigned detail cases. The candidate removed the sort and window calculation.
+
+Each trial order used a fresh synthetic PostgreSQL 18.7 fixture with all 114
+migrations, five warmup pairs and 30 alternating timed pairs per workload.
+The second order reversed the starting arm. Across both orders, all 2,800
+workload responses succeeded and matched after allowing the documented peer
+positions and their derived wait estimates.
+
+| Assigned task detail | Measurement | First p50 (ms) | Reversed p50 (ms) |
+| -------------------- | ----------- | -------------: | ----------------: |
+| Hot lane             | SQL         |  23.18 → 11.11 |     23.68 → 10.22 |
+| Spread across lanes  | SQL         |   22.75 → 3.83 |      19.64 → 3.62 |
+| Hot lane             | HTTP        |  64.17 → 43.92 |     63.86 → 61.79 |
+| Spread across lanes  | HTTP        |  87.64 → 61.28 |    103.79 → 84.57 |
+| 10,000 equal peers   | HTTP        |  69.63 → 81.16 |   108.13 → 116.85 |
+
+The 10,000-peer HTTP p95 also rose in both orders, from 155.89 to 212.87 ms
+and from 246.40 to 252.35 ms. The small dense multi-ID control had higher p95
+in both orders with the same query. The shared-host timing varied substantially,
+so the cause of the peer regression remains unverified. HTTP timing included
+JSON parsing. Browser rendering, concurrent throughput, and production latency
+were outside the trial.
+
+### Partial index for queued-task ranks
+
+Keep the current schema. Both arms ran the unchanged rank query, which matched
+`0924f4d7` and `8e401c71`. The candidate added a partial B-tree for queued rows over organization,
+assigned Agent, priority order, and creation time, with `id` included. The PostgreSQL 18.7 screen used matching synthetic data and all 114
+migrations, with five warmup pairs and 30 alternating timed pairs per workload
+in each order. Rank checks passed, including stale targets and equal peers.
+
+PostgreSQL chose plans automatically. All 20 comparisons used the same plan
+nodes and row counts. Small queues used a sequential scan and larger
+queues used the existing organization index. Both still sorted and ranked the
+queue, and the added index was unused. Median paired savings for hot assigned
+detail were +0.73 and −1.15 ms. For spread assigned detail they were −2.00 and
+−1.34 ms. With shared-host variation and the same plans, the samples show no
+repeatable read gain. The trial ended at the SQL screen, before HTTP measurement.
+
+The index used 1,605,632 bytes after loading the hot fixture and 6,119,424
+bytes after reassignments and writes with autovacuum off. In both orders,
+direct queued inserts and backlog-to-queued updates added a median 120 WAL
+bytes per sampled row. One update added 4,208 bytes in each order. Claim WAL
+matched and write timings varied in both directions. A plain index build
+blocks writes during the build. A concurrent build adds scans, I/O, waits,
+and possible invalid-index cleanup. The trial measured neither concurrent
+build costs nor dispatch throughput.
 
 ## Measure HTTP latency
 

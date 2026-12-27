@@ -272,6 +272,7 @@ jobs:
       - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
           workspaces: rust
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Install pinned cargo-nextest
         run: CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" bash scripts/install-prebuilt-rust-tool.sh cargo-nextest
       - name: Verify the PostgreSQL data filesystem
@@ -424,6 +425,7 @@ jobs:
       - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
           workspaces: rust
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Build server (debug)
         working-directory: rust
         run: cargo build --bin agentforge-server

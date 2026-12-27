@@ -57,6 +57,11 @@ The database entities for team invitations, billing plans, and invoices
 expose their public fields in JSON. Tests check the full field names and values,
 including invitation acceptance, plan limits, and invoice totals.
 
+The [WebSocket gateway unit test](../../rust/crates/api/src/gateway/ws.rs)
+covers terminal input byte and session count boundaries from #940.
+It also covers close notification and FIFO retention when a full outbound
+queue rejects a send, then accepts a send after a drain.
+
 ### 2. Agent Execution Flow
 
 1. The Rust API exposes an internal MCP endpoint at `/mcp` when `MCP_ENABLED=true`.
@@ -67,7 +72,15 @@ including invitation acceptance, plan limits, and invoice totals.
 A loopback test verifies fresh Docker inspection for one to three sequential start
 attempts on the same container, with approved responses or temporary HTTP 503 errors.
 
+The [shared event types](../../shared/types/agent-forge-event.schema.ts) support
+adapters that compile against a Forge source checkout.
+The [relay hook](../../hooks/agentforge-relay-hook.cjs) builds the live hook payload.
+
 #### Check the sidecar WAL handoff
+
+For any finite number of sequential attempts, the [Lean proof](models/lean/README.md)
+checks when the sidecar can remove a buffered record. The two-attempt TLA+
+model below also gives short traces you can inspect.
 
 The [WAL model](models/WalHandoff.tla) starts after one successful
 [`Wal::append`](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/wal.rs#L84). It allows two sequential
@@ -151,6 +164,9 @@ this pre-socket window. (See issue #893 / F067.)
 3. When live runtime is enabled, the orchestrator starts a Temporal workflow and a local workflow worker.
 4. Workflow activities call the Rust API internal MCP endpoint to create sessions, send prompts, and poll status.
 5. The orchestrator updates workflow state and exposes run, status, cancel, signal, and history APIs.
+
+A human review signal applies its decision to the selected node in the workflow.
+If the workflow does not contain that node, the service returns `NotFound` and leaves the node list intact.
 
 ## Deployment Topologies
 

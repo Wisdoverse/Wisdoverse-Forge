@@ -15,7 +15,11 @@ vi.mock('@app/shared/api/legacy', () => ({
   getAgentApi: () => agentApiMock,
 }))
 
-import { agentActionErrorMessage, useAgentsStore } from '@app/entities/agent'
+import {
+  agentActionErrorMessage,
+  agentCredentialRecovery,
+  useAgentsStore,
+} from '@app/entities/agent'
 
 function apiError(status: number, payload: Record<string, unknown> | string): Error {
   const body = typeof payload === 'string' ? payload : JSON.stringify(payload)
@@ -542,6 +546,70 @@ describe('Agents Store', () => {
       useAgentsStore.getState().error,
       'Open Settings > Work tool sign-ins, sign in to Codex, then start this agent again.'
     )
+  })
+
+  test('prop_state_machine_agent_start_recovery', async () => {
+    const instructions = {
+      codex: 'sign in to Codex',
+      claude: 'add or test the Anthropic connection',
+      gemini: 'add or test the Google connection',
+      opencode: 'add or test the Anthropic connection',
+    }
+
+    for (const cliTool of ['codex', 'claude', 'gemini', 'opencode'] as const) {
+      vi.clearAllMocks()
+      const store = useAgentsStore.getState()
+      store.reset()
+      const row = managedAgent({ cliTool, status: 'offline', model: null, provider: null })
+      const settings = cliTool === 'codex' ? 'Work tool sign-ins' : 'AI service connections'
+      const path = cliTool === 'codex' ? '/settings/work-tool-sign-ins' : '/settings/providers'
+      const message = `Open Settings > ${settings}, ${instructions[cliTool]}, then start this agent again.`
+      const failure = {
+        ok: false,
+        error: { code: 'errors.agent.lifecycle.cli_credentials_required', message },
+      }
+      const containerId = 'container-1'
+      agentApiMock.createAgent.mockResolvedValueOnce({ ok: true, agent: row })
+      agentApiMock.startAgent
+        .mockResolvedValueOnce(failure)
+        .mockResolvedValueOnce(failure)
+        .mockResolvedValueOnce({ ok: true, containerId })
+      agentApiMock.restartAgent.mockResolvedValueOnce(failure)
+      agentApiMock.getAgents.mockResolvedValueOnce({
+        ok: true,
+        agents: [{ ...row, containerId }],
+      })
+
+      const expectOfflineRecovery = (expectedMessage: string) => {
+        const { agents, error, loading } = useAgentsStore.getState()
+        expect(agents).toMatchObject([{ id: row.id, status: 'offline' }])
+        expect(loading).toBe(false)
+        expectBeginnerError(error, expectedMessage)
+        expect(agentCredentialRecovery(error)).toEqual({ path, label: `Open ${settings}` })
+      }
+
+      store.setCreateModalOpen(true)
+      expect(await store.createAgent({ name: row.name, kind: 'cli', cliTool })).toBe(true)
+      expect(agentApiMock.startAgent).toHaveBeenCalledExactlyOnceWith(row.id)
+      expect(useAgentsStore.getState().createModalOpen).toBe(true)
+      expectOfflineRecovery(`${message} Agent was created and will stay offline in the list.`)
+
+      store.setCreateModalOpen(false)
+      expect(await store.startAgent(row.id)).toBe(false)
+      expectOfflineRecovery(message)
+      expect(await store.startAgent(row.id)).toBe(true)
+      expect(useAgentsStore.getState()).toMatchObject({
+        agents: [{ id: row.id, status: 'idle', containerId }],
+        error: null,
+      })
+
+      expect(await store.restartAgent(row.id)).toBe(false)
+      expect(agentApiMock.restartAgent).toHaveBeenCalledExactlyOnceWith(row.id)
+      expectOfflineRecovery(message)
+      expect(agentApiMock.createAgent).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cliTool, name: row.name })
+      )
+    }
   })
 
   test('closes the create modal when the managed workspace starts', async () => {

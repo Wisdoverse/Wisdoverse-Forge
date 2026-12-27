@@ -314,7 +314,7 @@
     },
     "d503e689d2652d7aa56ee7d5d283a81e5c3f3aac": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_agent_start_recovery"
     },
     "3568bab93630538a44fa87b57473e8f90afd5131": {
       "class": null,
@@ -381,7 +381,7 @@
     },
     "f8ca78438acebf2760b01f8b786f8b2d56094ef5": {
       "class": "parsing-bounds",
-      "property": null
+      "property": "prop_parsing_bounds_terminal_bytes_sessions_and_outbound_queue"
     },
     "f2552b0d595c21e27c7e4252d96acc449adde9f1": {
       "class": "parsing-bounds",
@@ -512,7 +512,7 @@
     },
     "509b3227a3dc8f1d4590e178c4bd30c8e043140a": {
       "class": "tenant-authz",
-      "property": null
+      "property": "prop_human_review_signal_updates_only_the_selected_workflow_node"
     },
     "00e062321ba3e79c3f9cabb8ef45f2088d7877c4": {
       "class": "tenant-authz",
@@ -992,7 +992,7 @@
     },
     "7930017f023372595d2000b7811298b4fb15200b": {
       "class": "parsing-bounds",
-      "property": null
+      "property": "prop_parsing_bounds_bootstrap_public_values"
     },
     "67b65ebe904eb9f197cb01ddbf0e517b3dcdbb3e": {
       "class": "contract-drift",
@@ -1029,7 +1029,7 @@
     },
     "976c7b08297f14c86e7d1f5ca3001bb7aa8c1fe3": {
       "class": "parsing-bounds",
-      "property": null
+      "property": "prop_parsing_bounds_pending_email_is_one_text_node"
     },
     "36710d4f6dc68a6fadf29458ee6d1ad6bf7973fa": {
       "class": "ui-state",
