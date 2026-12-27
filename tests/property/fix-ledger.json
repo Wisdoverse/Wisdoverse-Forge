@@ -529,7 +529,7 @@
     },
     "1aaf10b31858e76fbfd7067c2b7dc5f1f3e872d8": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_dispatch_persists_each_spawn_outcome"
     },
     "b29f127808c47587fbe2eaec6426457cc03d7dce": {
       "class": "contract-drift",
