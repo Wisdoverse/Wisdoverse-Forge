@@ -180,9 +180,73 @@ mod tests {
     use super::*;
 
     #[test]
-    fn register_metrics_primes_series() {
-        // Must not panic regardless of whether a recorder is installed.
-        register_metrics();
+    fn prop_contract_drift_callout_boot_primes_every_counter() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let samples = || {
+            handle
+                .render()
+                .lines()
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .map(str::to_owned)
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let mut expected = std::collections::BTreeSet::new();
+        for (metric, label, values) in [
+            (
+                "nats_auth_callout_unauthorized_total",
+                "reason",
+                [
+                    "agent_unknown",
+                    "password_mismatch",
+                    "signing_failed",
+                    "xkey_open_failed",
+                    "bad_request",
+                    "lookup_error",
+                ]
+                .as_slice(),
+            ),
+            (
+                "nats_auth_callout_revoke_total",
+                "outcome",
+                [
+                    "kick_published",
+                    "no_tracked_connection",
+                    "no_sys_creds",
+                    "sys_connect_failed",
+                    "kick_publish_failed",
+                ]
+                .as_slice(),
+            ),
+            (
+                "nats_auth_callout_worker_status_total",
+                "status",
+                ["subscribe_failed", "subscribed", "shutdown", "subscription_closed"].as_slice(),
+            ),
+            ("nats_auth_callout_signing_errors_total", "site", ["deny_path_sign", "deny_path_seal"].as_slice()),
+        ] {
+            for value in values {
+                expected.insert(format!(r#"{metric}{{{label}="{value}"}} 0"#));
+            }
+        }
+
+        assert!(samples().is_empty());
+        metrics::with_local_recorder(&recorder, || {
+            register_metrics();
+            assert_eq!(samples(), expected);
+            for (index, status) in
+                ["subscribed", "shutdown", "subscribe_failed", "subscription_closed"].into_iter().enumerate()
+            {
+                for _ in 0..=index {
+                    record_callout_worker_status(status);
+                }
+                let series = format!(r#"nats_auth_callout_worker_status_total{{status="{status}"}}"#);
+                expected.remove(&format!("{series} 0"));
+                expected.insert(format!("{series} {}", index + 1));
+                register_metrics();
+                assert_eq!(samples(), expected);
+            }
+        });
     }
 
     #[test]
