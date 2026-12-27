@@ -96,6 +96,7 @@ jobs:
         with:
           workspaces: rust
           key: cli-native-${{ matrix.target }}
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Test CLI library on the native platform
         working-directory: rust
         shell: bash
