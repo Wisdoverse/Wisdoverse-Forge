@@ -22,7 +22,7 @@ const UNCONFIRMED: &str = "errors.self_fix.merge_unconfirmed";
 const EXHAUSTED_UNCONFIRMED: &str = "errors.self_fix.merge_attempts_exhausted_unconfirmed";
 
 #[sqlx::test(migrations = "../db/migrations")]
-async fn rejected_current_report_blocks_forge_merge_and_merges_serialize_with_verdicts(pool: PgPool) {
+async fn prop_state_machine_current_report_verdict_controls_merge(pool: PgPool) {
     let user = Uuid::new_v4();
     sqlx::query("INSERT INTO users (id,email,is_admin) VALUES ($1,'dev@example.com',true)")
         .bind(user)
@@ -30,14 +30,50 @@ async fn rejected_current_report_blocks_forge_merge_and_merges_serialize_with_ve
         .await
         .unwrap();
     let (org, group) = destination(&pool, user).await;
-    let (other_org, _) = destination(&pool, user).await;
     let jwt = mint_test_jwt(org, user, "owner");
-    let other_jwt = mint_test_jwt(other_org, user, "owner");
 
     let (fake, base) = start_fake().await;
     unsafe { std::env::set_var("GITHUB_API_BASE", &base) };
     let f =
         Fixture { app: forge_app(pool.clone()).await, pool: pool.clone(), fake: fake.clone(), org, user, group, jwt };
+
+    for (index, (verdict, attempts)) in [None, Some("accepted"), Some("rejected")]
+        .into_iter()
+        .flat_map(|verdict| [0, CAP - 1].map(|attempts| (verdict, attempts)))
+        .enumerate()
+    {
+        let pr = 211 + index as i32;
+        let task = f.task(&format!("gate-current-review-{pr}"), pr, 'c').await;
+        set_attempts(&pool, task, attempts).await;
+        let report = f.report(task).await;
+        if let Some(verdict) = verdict {
+            let (status, body) = f.verdict(task, report, verdict).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+
+        let (status, review) =
+            call(&f.app, &f.jwt, "GET", &format!("/api/v1/self-fix/tasks/{task}/review"), json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{review}");
+        assert_eq!(review["data"]["currentRevisionRejected"], verdict == Some("rejected"));
+        assert_eq!(review["data"]["reviewStatus"], "in_review");
+        assert_eq!(f.state(task).await, ("in_review".into(), attempts));
+
+        let requests = fake.requests();
+        let (status, body) = f.approve(task).await;
+        if verdict == Some("rejected") {
+            assert_eq!((status, code(&body)), (StatusCode::CONFLICT, REJECTED), "{body}");
+            assert_eq!(fake.requests(), requests);
+            assert_eq!(fake.merges(pr), 0);
+            assert_eq!(f.state(task).await, ("in_review".into(), attempts));
+        } else {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(fake.merges(pr), 1);
+            assert_eq!(f.state(task).await, ("merged".into(), attempts + 1));
+        }
+    }
+
+    let (other_org, _) = destination(&pool, user).await;
+    let other_jwt = mint_test_jwt(other_org, user, "owner");
 
     // No verdict: merge controls stay independent of acceptance.
     let task = f.task("gate-none", 61, 'c').await;

@@ -91,7 +91,7 @@
     },
     "fcafedc3e0b291e09b5082195a8278b3c8924598": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_changed_head_is_adopted_and_audited_once"
     },
     "89790d902711bdc43943cc57e7b7b6f40c532703": {
       "class": "concurrency-timing",
@@ -150,7 +150,7 @@
     },
     "4d9480214350593cdcbb132fa2e514bd1ffd89b5": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_current_report_verdict_controls_merge"
     },
     "d178014e35ca3a3051fdc9d47992affabae1a845": {
       "class": "error-classification",
@@ -237,7 +237,7 @@
     },
     "98a6a491cfe86c5c6ece0c980fdf8c79561cc2dd": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_repository_setup_tracks_default_branch_snapshot"
     },
     "ca4fb99f1130ffe9c7f902bbe771f68a33dc472d": {
       "class": "concurrency-timing",
