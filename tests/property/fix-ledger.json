@@ -802,7 +802,7 @@
     },
     "a9067fe197659f757cfdff83af1285d7c1e95656": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_relay_listener_persists_framed_events"
     },
     "f2ff13d2773064e8a622ef8b7c048429bfa4e8d0": {
       "class": null,

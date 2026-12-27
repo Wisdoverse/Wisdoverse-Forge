@@ -733,52 +733,89 @@ mod tests {
         Ok(())
     }
 
-    /// End-to-end frame I/O over a real Unix socket: a client writes a framed
-    /// event, the listener accepts it, decodes it, and `handle_connection`
-    /// completes without panicking. (WAL retention under the WAL-first contract
-    /// is asserted by `handle_connection_keeps_wal_record_without_broker_ack`.)
     #[cfg(unix)]
     #[tokio::test]
-    async fn handle_connection_processes_valid_frame() {
+    async fn prop_contract_drift_relay_listener_persists_framed_events() -> anyhow::Result<()> {
         use tokio::io::AsyncWriteExt;
 
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir()?;
         let wal = Arc::new(Wal::new(Some(tmp.path().to_str().unwrap())));
-
+        let inactive_broker = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let client = async_nats::ConnectOptions::new()
             .connection_timeout(std::time::Duration::from_millis(50))
             .retry_on_initial_connect()
-            .connect("nats://127.0.0.1:1") // unroutable: publish buffers, no panic
-            .await
-            .expect("lazy connect builds a client without contacting the server");
+            .connect(format!("nats://{}", inactive_broker.local_addr()?))
+            .await?;
         let publisher = Arc::new(EventPublisher::new(
             client,
-            "00000000-0000-0000-0000-000000000001".to_string(),
+            uuid::Uuid::now_v7().to_string(),
             "test-secret",
-            Some("claude".to_string()),
+            None,
             agentforge_core::RuntimeKind::Cli,
         ));
 
-        let sock_path = tmp.path().join("relay.sock");
-        let listener = UnixListener::bind(&sock_path).unwrap();
+        let socket = tmp.path().join("relay.sock");
+        let listener = UnixListener::bind(&socket)?;
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let service = {
+            let socket = socket.clone();
+            let wal = wal.clone();
+            tokio::spawn(async move { run(listener, socket.to_str().unwrap(), publisher, wal, shutdown_rx).await })
+        };
 
-        let pub_clone = publisher.clone();
-        let wal_clone = wal.clone();
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            handle_connection(stream, pub_clone, wal_clone).await
-        });
+        let mut expected = Vec::new();
+        let mut peers = tokio::task::JoinSet::new();
+        for (split, event_type, id, text) in [
+            (1, "session_start", "early", "Grüße".to_owned()),
+            (2, "post_tool_use", "middle", "世界".repeat(150)),
+            (3, "session_start", "last", "こんにちは 🌿".to_owned()),
+        ] {
+            let data = serde_json::json!({"type": event_type, "sessionId": "s1", "id": id, "text": text});
+            let body = serde_json::to_vec(&data)?;
+            let header = (body.len() as u32).to_be_bytes();
+            let utf8_split = body.iter().position(|byte| !byte.is_ascii()).unwrap() + 1;
+            expected.push(serde_json::json!({"event_type": event_type, "data": data}));
+            let socket = socket.clone();
+            peers.spawn(async move {
+                let mut stream = UnixStream::connect(socket).await?;
+                stream.write_all(&header[..split]).await?;
+                tokio::task::yield_now().await;
+                stream.write_all(&header[split..]).await?;
+                stream.write_all(&body[..utf8_split]).await?;
+                tokio::task::yield_now().await;
+                stream.write_all(&body[utf8_split..]).await?;
+                stream.shutdown().await?;
+                let mut response = Vec::new();
+                stream.read_to_end(&mut response).await?;
+                assert!(response.is_empty());
+                Ok::<_, std::io::Error>(())
+            });
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            while let Some(peer) = peers.join_next().await {
+                peer??;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
 
-        let mut client_stream = UnixStream::connect(&sock_path).await.unwrap();
-        let event = br#"{"type":"session_start","sessionId":"s1","id":"e1"}"#;
-        let header = (event.len() as u32).to_be_bytes();
-        client_stream.write_all(&header).await.unwrap();
-        client_stream.write_all(event).await.unwrap();
-        client_stream.flush().await.unwrap();
-        drop(client_stream);
+        let entries = wal.replay().await?;
+        let mut actual = entries
+            .into_iter()
+            .map(|(_, record)| {
+                serde_json::from_slice::<serde_json::Value>(&record).map(|event| event["payload"].clone())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        actual.sort_by_key(|event| event["data"]["id"].as_str().unwrap().to_owned());
+        expected.sort_by_key(|event| event["data"]["id"].as_str().unwrap().to_owned());
+        assert_eq!(actual, expected);
+        assert_eq!((wal.pending_cached(), wal.pending_count().await?), (3, 3));
 
-        // A well-formed frame is processed without error.
-        assert!(server.await.unwrap().is_ok());
+        shutdown.send(true)?;
+        tokio::time::timeout(std::time::Duration::from_secs(2), service).await???;
+        assert!(!socket.exists());
+        drop(inactive_broker);
+        Ok(())
     }
 
     /// An oversize length header is rejected without reading the (unsent) body.

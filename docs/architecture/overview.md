@@ -67,7 +67,8 @@ including invitation acceptance, plan limits, and invoice totals.
 #### Relay event durability (best-effort boundary)
 
 Inside the agent container, the CLI relay hook (`hooks/`) forwards lifecycle and
-telemetry events to the sidecar over a Unix domain socket. The sidecar then
+telemetry events to the sidecar over a Unix domain socket. Each frame starts
+with a four-byte big-endian byte count followed by the UTF-8 JSON event. The sidecar then
 durably relays each event to NATS using a write-ahead log (WAL): the event is
 persisted before the publish. The sidecar deletes a record only after
 JetStream acknowledges the publish on the event ingest stream. An error or
