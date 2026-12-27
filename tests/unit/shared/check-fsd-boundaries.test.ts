@@ -37,6 +37,11 @@ function checkFsdBoundaries({
   return runChecker({ cwd, sharedInventory })
 }
 
+function expectSingleError(result: ReturnType<typeof checkFsdBoundaries>, message: string) {
+  expect(result.ok).toBe(false)
+  expect(result.errors).toEqual([expect.stringContaining(message)])
+}
+
 function fixture(files: Record<string, string>) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fsd-boundaries-'))
   tempRoots.push(root)
@@ -73,14 +78,10 @@ export function BoardView() {
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          'route files must render @app/pages/* entrypoints instead of feature/widget view modules'
-        ),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        'route files must render @app/pages/* entrypoints instead of feature/widget view modules'
+      )
     })
 
     it('accepts routes that mount pages while pages compose feature barrels', () => {
@@ -133,12 +134,10 @@ export function SettingsLayout() {
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining('route files must import Page entrypoints from @app/pages/*'),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        'route files must import Page entrypoints from @app/pages/*'
+      )
     })
 
     it('flags route files that re-export non-page components from page entrypoints', () => {
@@ -163,12 +162,10 @@ export function TasksPage() {
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining('route files must import Page entrypoints from @app/pages/*'),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        'route files must import Page entrypoints from @app/pages/*'
+      )
     })
 
     it('flags inline type specifiers that are not page entrypoints (codex P2)', () => {
@@ -189,14 +186,10 @@ export function TasksPage() {
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          'imports TaskViewLoadingFallback from @app/pages/tasks; route files must import Page entrypoints from @app/pages/*'
-        ),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        'imports TaskViewLoadingFallback from @app/pages/tasks; route files must import Page entrypoints from @app/pages/*'
+      )
     })
   })
 
@@ -214,14 +207,10 @@ export function BoardView() {
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          '(entities/task) imports @app/features/board/BoardView (features/board)'
-        ),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        '(entities/task) imports @app/features/board/BoardView (features/board)'
+      )
     })
 
     it('allows the downward direction but flags a deep entity import (public-api)', () => {
@@ -239,14 +228,10 @@ export const helper = 1
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          '[public-api] src/app/features/board/model/useBoard.ts -> @app/entities/task/api/taskApi'
-        ),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        '[public-api] src/app/features/board/model/useBoard.ts -> @app/entities/task/api/taskApi'
+      )
     })
 
     it('tolerates ambient .d.ts files but still boundary-checks their references (codex round 2)', () => {
@@ -296,14 +281,10 @@ export function BoardView() {
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          '(entities/task) imports @app/features/board/BoardView (features/board)'
-        ),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        '(entities/task) imports @app/features/board/BoardView (features/board)'
+      )
     })
 
     it('sees type-only imports (AST extraction keeps them)', () => {
@@ -320,14 +301,10 @@ export function BoardPanel() {
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          '(entities/task) imports @app/widgets/board-panel/BoardPanel (widgets/board-panel)'
-        ),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        '(entities/task) imports @app/widgets/board-panel/BoardPanel (widgets/board-panel)'
+      )
     })
   })
 
@@ -363,11 +340,7 @@ export const helper = 1
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining('[unknown-file] src/app/scratch/util.ts'),
-      ])
+      expectSingleError(checkFsdBoundaries({ cwd }), '[unknown-file] src/app/scratch/util.ts')
     })
 
     it('rejects unknown files without imports', () => {
@@ -375,12 +348,7 @@ export const helper = 1
         'src/app/scratch/standalone.ts': 'export const value = true\n',
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining('[unknown-file] src/app/scratch/standalone.ts'),
-      ])
+      expectSingleError(checkFsdBoundaries({ cwd }), '[unknown-file] src/app/scratch/standalone.ts')
     })
 
     it.each(['features', 'entities', 'widgets', 'pages'])(
@@ -390,12 +358,7 @@ export const helper = 1
           [`src/app/${layer}/flat.ts`]: 'export const value = true\n',
         })
 
-        const result = checkFsdBoundaries({ cwd })
-
-        expect(result.ok).toBe(false)
-        expect(result.errors).toEqual([
-          expect.stringContaining(`[unknown-file] src/app/${layer}/flat.ts`),
-        ])
+        expectSingleError(checkFsdBoundaries({ cwd }), `[unknown-file] src/app/${layer}/flat.ts`)
       }
     )
 
@@ -448,14 +411,10 @@ export const helper = 1
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          '[public-api] src/app/pages/tasks/index.tsx -> @app/features/board/model/helpers (deep import into features/board'
-        ),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        '[public-api] src/app/pages/tasks/index.tsx -> @app/features/board/model/helpers (deep import into features/board'
+      )
     })
 
     it('warns on dynamic import() deep into a feature slice', () => {
@@ -472,10 +431,7 @@ export const helper = 1
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([expect.stringContaining('[public-api]')])
+      expectSingleError(checkFsdBoundaries({ cwd }), '[public-api]')
     })
 
     it('accepts cross-slice imports that target the slice barrel', () => {
@@ -536,14 +492,10 @@ export const useBoardStore = 1
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          '[public-api] src/app/features/board/BoardView.tsx -> @app/entities/navigation/model/board.store (deep import into entities/navigation; import the slice barrel @app/entities/navigation)'
-        ),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        '[public-api] src/app/features/board/BoardView.tsx -> @app/entities/navigation/model/board.store (deep import into entities/navigation; import the slice barrel @app/entities/navigation)'
+      )
     })
 
     it.each([
@@ -736,14 +688,10 @@ export const teamApi = 1
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          '[public-api] src/app/pages/login/index.tsx -> @app/entities/navigation/team'
-        ),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        '[public-api] src/app/pages/login/index.tsx -> @app/entities/navigation/team'
+      )
     })
 
     it('accepts an import of the entity slice barrel', () => {
@@ -798,14 +746,10 @@ export const agent = 1
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          '[cross-entity] src/app/entities/task/model/task.ts -> @app/entities/agent/model/agent'
-        ),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        '[cross-entity] src/app/entities/task/model/task.ts -> @app/entities/agent/model/agent'
+      )
     })
 
     it('accepts entity slices that only use their own files and shared', () => {
@@ -872,10 +816,7 @@ export function TasksPage() {
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([expect.stringContaining('[same-layer-isolation]')])
+      expectSingleError(checkFsdBoundaries({ cwd }), '[same-layer-isolation]')
     })
 
     it('keeps cross-feature imports as an error (enforced pre-FSD-5)', () => {
@@ -893,14 +834,10 @@ export function ChatView() {
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          '(features/board) imports @app/features/chat/ChatView (features/chat)'
-        ),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        '(features/board) imports @app/features/chat/ChatView (features/chat)'
+      )
     })
 
     it('allows a slice to import its own files freely', () => {
@@ -930,14 +867,10 @@ export const useFeedStore = () => null
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          '[shared-purity] src/app/shared/model/feed.store.ts (domain store in shared'
-        ),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        '[shared-purity] src/app/shared/model/feed.store.ts (domain store in shared'
+      )
     })
 
     it.each(['api', 'lib'])('flags an unlisted new file in shared/%s', (dir) => {
@@ -951,12 +884,10 @@ export const useFeedStore = () => null
         sharedInventory: new Map([['lib/utils.ts', 'generic']]),
       })
 
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          `[shared-purity] src/app/shared/${dir}/agentThing.ts (unlisted file in shared/${dir} — domain code belongs in entities/<slice>`
-        ),
-      ])
+      expectSingleError(
+        result,
+        `[shared-purity] src/app/shared/${dir}/agentThing.ts (unlisted file in shared/${dir} — domain code belongs in entities/<slice>`
+      )
     })
 
     it('covers sub-directories, index files and declaration files', () => {
@@ -1006,12 +937,10 @@ export const useFeedStore = () => null
         ]),
       })
 
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          '[shared-purity] src/app/shared/api/removed.ts (stale inventory entry'
-        ),
-      ])
+      expectSingleError(
+        result,
+        '[shared-purity] src/app/shared/api/removed.ts (stale inventory entry'
+      )
     })
 
     it('pins the frozen-domain list', () => {
@@ -1066,14 +995,10 @@ export const x = useBoardStore
         'src/app/entities/navigation/model/board.store.ts': 'export const useBoardStore = 1\n',
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          "src/app/features/board/BoardView.tsx imports @shared/../src/app/entities/navigation/model/board.store; an alias import must not contain '..'"
-        ),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        "src/app/features/board/BoardView.tsx imports @shared/../src/app/entities/navigation/model/board.store; an alias import must not contain '..'"
+      )
     })
 
     it('flags import.meta.glob', () => {
@@ -1084,14 +1009,10 @@ export const stores = import.meta.glob('../../entities/navigation/model/*.ts', {
         'src/app/entities/navigation/model/board.store.ts': 'export const useBoardStore = 1\n',
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining(
-          '[import-glob] src/app/features/board/BoardView.tsx (import.meta.glob bypasses the boundary rules'
-        ),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        '[import-glob] src/app/features/board/BoardView.tsx (import.meta.glob bypasses the boundary rules'
+      )
     })
 
     it('flags a computed import()', () => {
@@ -1102,12 +1023,10 @@ export const load = () => import(target)
 `,
       })
 
-      const result = checkFsdBoundaries({ cwd })
-
-      expect(result.ok).toBe(false)
-      expect(result.errors).toEqual([
-        expect.stringContaining('[computed-import] src/app/features/board/BoardView.tsx'),
-      ])
+      expectSingleError(
+        checkFsdBoundaries({ cwd }),
+        '[computed-import] src/app/features/board/BoardView.tsx'
+      )
     })
   })
 
