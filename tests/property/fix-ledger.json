@@ -314,7 +314,7 @@
     },
     "d503e689d2652d7aa56ee7d5d283a81e5c3f3aac": {
       "class": "state-machine",
-      "property": null
+      "property": "prop_state_machine_agent_start_recovery"
     },
     "3568bab93630538a44fa87b57473e8f90afd5131": {
       "class": null,
