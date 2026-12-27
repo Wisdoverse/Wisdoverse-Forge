@@ -456,6 +456,9 @@ The readiness store presents the overall status and every dependency when
 combinations of database, Redis, NATS, and Docker checks with database and NATS
 required.
 
+The Agent store test verifies that a start failure that requires sign-in keeps the
+new Agent offline and links to the correct settings page.
+
 A failed Agent restart refreshes the container ID before publishing its error.
 The store test holds that refresh open and checks both a cleared and a
 replacement ID. The panel test checks each pair of restart outcomes and the
