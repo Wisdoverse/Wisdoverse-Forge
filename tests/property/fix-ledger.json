@@ -418,7 +418,7 @@
     },
     "ae72630348a130a6cc77d1a233e8279178479b59": {
       "class": "concurrency-timing",
-      "property": null
+      "property": "prop_concurrency_timing_relay_socket_is_owner_only_from_bind"
     },
     "9062eaf1fd2e8efcaedbff64b6b6139fccb16c21": {
       "class": "concurrency-timing",
