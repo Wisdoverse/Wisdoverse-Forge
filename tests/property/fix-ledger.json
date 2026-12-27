@@ -512,7 +512,7 @@
     },
     "509b3227a3dc8f1d4590e178c4bd30c8e043140a": {
       "class": "tenant-authz",
-      "property": null
+      "property": "prop_human_review_signal_updates_only_the_selected_workflow_node"
     },
     "00e062321ba3e79c3f9cabb8ef45f2088d7877c4": {
       "class": "tenant-authz",
