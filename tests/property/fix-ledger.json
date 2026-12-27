@@ -385,7 +385,7 @@
     },
     "f2552b0d595c21e27c7e4252d96acc449adde9f1": {
       "class": "parsing-bounds",
-      "property": null
+      "property": "prop_parsing_bounds_dev_image_registry_selection"
     },
     "249cf62a47ec9863c13639c8bf4afd865a932cf2": {
       "class": null,

@@ -417,6 +417,52 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn prop_parsing_bounds_dev_image_registry_selection() {
+        let namespaces = [
+            ("registry.example.com/build", "registry.example.com/build/rust:1"),
+            ("registry.example.com/tools", "registry.example.com/tools/python:3"),
+        ];
+        let built_in_images = [
+            "agentforge-agent",
+            "agentforge-agent:codex",
+            "ubuntu:22.04",
+            "library/ubuntu:22.04",
+            "docker.io/library/ubuntu:22.04",
+            "index.docker.io/library/ubuntu:22.04",
+            "registry-1.docker.io/library/ubuntu:22.04",
+        ];
+
+        for subset in 0..(1 << namespaces.len()) {
+            let prefixes: Vec<_> = namespaces
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| subset & (1 << index) != 0)
+                .map(|(_, (prefix, _))| prefix.to_string())
+                .collect();
+            let reversed = prefixes.iter().rev().cloned().collect();
+            let repeated = prefixes.iter().chain(&prefixes).cloned().collect();
+            let slashed = prefixes.iter().map(|prefix| format!("{prefix}/")).collect();
+
+            for configured in [prefixes, reversed, repeated, slashed] {
+                for (index, (_, image)) in namespaces.iter().enumerate() {
+                    let expected = subset & (1 << index) != 0;
+                    assert_eq!(
+                        DevEnvironmentImagePolicy::ensure_image_allowed(image, &configured).is_ok(),
+                        expected,
+                        "{image} with configured prefixes {configured:?}",
+                    );
+                }
+                for image in built_in_images {
+                    assert!(
+                        DevEnvironmentImagePolicy::ensure_image_allowed(image, &configured).is_ok(),
+                        "{image} with configured prefixes {configured:?}",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn image_policy_allows_official_library_and_managed_images() {
         let none: &[String] = &[];
         // Official Docker Hub library images (curated namespace), including the
