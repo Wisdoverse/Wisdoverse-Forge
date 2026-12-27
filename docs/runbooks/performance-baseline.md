@@ -355,6 +355,61 @@ requested-lane lookup and membership filter. Its p95 rose from 106.59 to
 202.53 ms and from 66.47 to 70.63 ms. The SQL screen ended the experiment
 before authenticated HTTP measurement.
 
+### Single-task rank lookup trial
+
+Keep the current queue rank query. A candidate at `0924f4d7` looked up one
+queued task by index, scanned the tenant queue to count its predecessors,
+and collected an array whose size grew with the number of equal-priority,
+equal-time peers. The multi-ID query was unchanged. With 10,000 extra queued
+rows, the current query sorted and ranked 10,210 rows for the hot and spread
+assigned detail cases. The candidate removed the sort and window calculation.
+
+Each trial order used a fresh synthetic PostgreSQL 18.7 fixture with all 114
+migrations, five warmup pairs and 30 alternating timed pairs per workload.
+The second order reversed the starting arm. Across both orders, all 2,800
+workload responses succeeded and matched after allowing the documented peer
+positions and their derived wait estimates.
+
+| Assigned task detail | Measurement | First p50 (ms) | Reversed p50 (ms) |
+| -------------------- | ----------- | -------------: | ----------------: |
+| Hot lane             | SQL         |  23.18 → 11.11 |     23.68 → 10.22 |
+| Spread across lanes  | SQL         |   22.75 → 3.83 |      19.64 → 3.62 |
+| Hot lane             | HTTP        |  64.17 → 43.92 |     63.86 → 61.79 |
+| Spread across lanes  | HTTP        |  87.64 → 61.28 |    103.79 → 84.57 |
+| 10,000 equal peers   | HTTP        |  69.63 → 81.16 |   108.13 → 116.85 |
+
+The 10,000-peer HTTP p95 also rose in both orders, from 155.89 to 212.87 ms
+and from 246.40 to 252.35 ms. The small dense multi-ID control had higher p95
+in both orders with the same query. The shared-host timing varied substantially,
+so the cause of the peer regression remains unverified. HTTP timing included
+JSON parsing. Browser rendering, concurrent throughput, and production latency
+were outside the trial.
+
+### Partial index for queued-task ranks
+
+Keep the current schema. Both arms ran the unchanged rank query, which matched
+`0924f4d7` and `8e401c71`. The candidate added a partial B-tree for queued rows over organization,
+assigned Agent, priority order, and creation time, with `id` included. The PostgreSQL 18.7 screen used matching synthetic data and all 114
+migrations, with five warmup pairs and 30 alternating timed pairs per workload
+in each order. Rank checks passed, including stale targets and equal peers.
+
+PostgreSQL chose plans automatically. All 20 comparisons used the same plan
+nodes and row counts. Small queues used a sequential scan and larger
+queues used the existing organization index. Both still sorted and ranked the
+queue, and the added index was unused. Median paired savings for hot assigned
+detail were +0.73 and −1.15 ms. For spread assigned detail they were −2.00 and
+−1.34 ms. With shared-host variation and the same plans, the samples show no
+repeatable read gain. The trial ended at the SQL screen, before HTTP measurement.
+
+The index used 1,605,632 bytes after loading the hot fixture and 6,119,424
+bytes after reassignments and writes with autovacuum off. In both orders,
+direct queued inserts and backlog-to-queued updates added a median 120 WAL
+bytes per sampled row. One update added 4,208 bytes in each order. Claim WAL
+matched and write timings varied in both directions. A plain index build
+blocks writes during the build. A concurrent build adds scans, I/O, waits,
+and possible invalid-index cleanup. The trial measured neither concurrent
+build costs nor dispatch throughput.
+
 ## Measure HTTP latency
 
 Use Node.js 24.15 or later and platform-admin access to the Rust API. Use a disposable CI runner for live measurements while [#1353](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1353) remains open.
