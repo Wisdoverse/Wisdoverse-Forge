@@ -292,7 +292,7 @@
     },
     "ef8dff3e21ada70b8912250fbe9215019add5bfe": {
       "class": "tenant-authz",
-      "property": null
+      "property": "prop_tenant_authz_dispatch_follows_each_active_workspace"
     },
     "589c4b4c05df04555c45c8b57d40dd3e1f930903": {
       "class": null,
