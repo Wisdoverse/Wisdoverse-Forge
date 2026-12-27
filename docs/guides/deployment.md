@@ -37,6 +37,10 @@ make bootstrap-local
 It creates `docker/.env` when missing and fills the local secrets required by
 the default Compose stack.
 
+With `ENVIRONMENT=production`, the API requires a nonblank `LLM_ENCRYPTION_KEY` at startup.
+The API accepts an unset or blank value in development.
+When the API receives no `ENVIRONMENT` setting, it uses development mode.
+
 For production or shared environments, review and manage `docker/.env`
 explicitly:
 

@@ -2029,55 +2029,62 @@ mod tests {
 
     #[test]
     fn production_requires_llm_encryption_key() {
-        let base = [
-            ("DATABASE_URL", Some("postgres://localhost/agentforge_test")),
-            ("REQUIRE_EXTERNAL_STATE", None),
-            ("JWT_SECRET", Some("test-secret-key-min-32-chars-long!!")),
-            ("NATS_URL", None),
+        let value = format!("config-fixture-{}", std::process::id());
+        assert_llm_key_presence(Some("production"), "unset", None, true);
+        assert_llm_key_presence(Some("production"), "spaces", Some("   "), true);
+        assert_llm_key_presence(Some("production"), "nonblank", Some(&value), false);
+        assert_llm_key_presence(Some("development"), "unset", None, false);
+    }
+
+    #[test]
+    fn prop_parsing_bounds_llm_key_presence_by_environment() {
+        let value = format!("config-fixture-{}", std::process::id());
+        let padded = format!(" {value}\t");
+        let inputs = [
+            ("unset", None, false),
+            ("empty", Some(""), false),
+            ("spaces", Some("   "), false),
+            ("mixed whitespace", Some("\t \n"), false),
+            ("nonblank", Some(value.as_str()), true),
+            ("padded nonblank", Some(padded.as_str()), true),
         ];
 
-        // Production with no LLM_ENCRYPTION_KEY -> rejected at boot (F020).
-        temp_env::with_vars(
-            base.iter()
-                .copied()
-                .chain([("ENVIRONMENT", Some("production")), ("LLM_ENCRYPTION_KEY", None)])
-                .collect::<Vec<_>>(),
-            || {
-                let err = AppConfig::from_env().expect_err("production must require LLM_ENCRYPTION_KEY").to_string();
-                assert!(err.contains("LLM_ENCRYPTION_KEY"), "error was: {err}");
-            },
-        );
+        for environment in [None, Some("development"), Some("production")] {
+            for (case, input, present) in inputs {
+                assert_llm_key_presence(environment, case, input, environment == Some("production") && !present);
+            }
+        }
+    }
 
-        // Production with an empty LLM_ENCRYPTION_KEY -> also rejected.
+    fn assert_llm_key_presence(environment: Option<&str>, case: &str, input: Option<&str>, expect_required: bool) {
+        let jwt_placeholder = test_jwt_secret();
         temp_env::with_vars(
-            base.iter()
-                .copied()
-                .chain([("ENVIRONMENT", Some("production")), ("LLM_ENCRYPTION_KEY", Some("   "))])
-                .collect::<Vec<_>>(),
+            [
+                ("DATABASE_URL", Some("postgres://localhost/agentforge_test")),
+                ("JWT_SECRET", Some(jwt_placeholder.expose_secret())),
+                ("NATS_URL", None),
+                ("REQUIRE_EXTERNAL_STATE", None),
+                ("ENVIRONMENT", environment),
+                ("LLM_ENCRYPTION_KEY", input),
+            ],
             || {
-                assert!(AppConfig::from_env().is_err(), "an empty key must be rejected in production");
-            },
-        );
-
-        // Production with a real key -> loads.
-        temp_env::with_vars(
-            base.iter()
-                .copied()
-                .chain([("ENVIRONMENT", Some("production")), ("LLM_ENCRYPTION_KEY", Some("a-real-encryption-key"))])
-                .collect::<Vec<_>>(),
-            || {
-                assert!(AppConfig::from_env().is_ok(), "production with a key must load");
-            },
-        );
-
-        // Development with no key -> loads (the requirement is production-gated).
-        temp_env::with_vars(
-            base.iter()
-                .copied()
-                .chain([("ENVIRONMENT", Some("development")), ("LLM_ENCRYPTION_KEY", None)])
-                .collect::<Vec<_>>(),
-            || {
-                assert!(AppConfig::from_env().is_ok(), "development must not require LLM_ENCRYPTION_KEY");
+                let outcome = AppConfig::from_env();
+                if expect_required {
+                    assert!(
+                        matches!(
+                            outcome,
+                            Err(config::ConfigError::Message(message))
+                                if message.starts_with("LLM_ENCRYPTION_KEY is required in production")
+                        ),
+                        "mode {environment:?}, input {case}: expected the required-value startup error"
+                    );
+                } else {
+                    assert_eq!(
+                        outcome.ok().map(|config| config.environment).as_deref(),
+                        Some(environment.unwrap_or("development")),
+                        "mode {environment:?}, input {case}: expected configuration to load in the selected mode"
+                    );
+                }
             },
         );
     }
