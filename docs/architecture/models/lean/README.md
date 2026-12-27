@@ -6,6 +6,9 @@ Run these commands from the repository root. The models use only the Lean distri
 ```sh
 cd docs/architecture/models/lean
 lean --version
+lean -j1 -DwarningAsError=true Release.lean
+lean -j1 -DwarningAsError=true Projection.lean
+lean -j1 -DwarningAsError=true Events.lean
 lean -j1 -DwarningAsError=true WalHandoff.lean
 lean -j1 -DwarningAsError=true TaskStatus.lean
 lean -j1 -DwarningAsError=true Bounds.lean
@@ -18,6 +21,54 @@ Expect version 4.37.1 and a zero exit code. If a check fails, compare the first 
 theorem with its implementation and tests before changing the model.
 A proof covers the stated transition rules. Check the linked implementation separately
 after changing a rule.
+
+## Release recovery
+
+[Release.lean](Release.lean) checks the 13 [journal phases](../../../../scripts/lib/deploy-release/journal.js)
+and the [recovery plan](../../../../scripts/lib/deploy-release/plan.js).
+Recovering after any prefix of recovery writes leads to the same terminal
+phase when the next recovery succeeds. A committed release reaches `done`.
+An earlier release attempt reaches `rolled_back`. Both have empty recovery plans.
+
+A failed [commit write](../../../../scripts/lib/deploy-release/engine.js) can leave
+a new record visible without confirming durability. The result remains unknown
+even when a reread shows `verified`. A later recovery follows the valid journal
+it actually loads. The [migration check](../../../../scripts/lib/deploy-release/checks.js)
+treats each checksum as an opaque value and requires a matching release entry.
+
+The phase model assumes a valid journal and matching execution inputs.
+Use the [simulator](../../../../tests/support/deploy-release/simulate.js) to check
+effects on services, databases and helpers. An actual rollback still requires
+deployment evidence.
+
+## Public error messages
+
+[Projection.lean](Projection.lean) compares [clone messages](../../../../rust/crates/api/src/domain/project_clone.rs)
+for the same status and class with different stored text. It checks the four
+[callback codes](../../../../rust/crates/api/src/domain/sso.rs) separately from a
+[rejected query](../../../../rust/crates/api/src/routes/auth.rs).
+
+The [billing message](../../../../rust/crates/api/src/domain/billing.rs) fits
+300 Unicode scalar values when the prefix and fixed fallback together fit.
+The [dependency logger](../../../../rust/crates/api/src/domain/dependency_error.rs)
+takes at most 16,384 scalars into the transform and emits at most 1,024 in the
+detail field. These bounds cover length. The filtering rules, HTTP responses
+and serialized fields need implementation tests.
+
+## Event stream and backlog samples
+
+[Events.lean](Events.lean) checks the [stream settings](../../../../rust/bins/server/src/streams.rs),
+the [startup decision](../../../../rust/bins/server/src/main.rs) and
+[backlog sampling](../../../../rust/crates/jobs/src/event_consumer.rs).
+Creating EVENTS and applying the settings again preserves an accepted record
+and its sequence when the broker accepts the file settings and no records
+expire or change concurrently. The model assumes a rejected storage change
+leaves the memory stream intact. Check both cases with JetStream.
+
+A successful sample with zero pending messages differs from no sample.
+A failed read leaves the previous counts and timestamp alone. It cannot
+make a stale observation fresh. Scrape and export behavior remain outside
+the model.
 
 ## Sidecar delivery
 
