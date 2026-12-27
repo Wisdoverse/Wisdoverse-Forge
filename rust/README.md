@@ -289,6 +289,12 @@ Review each finding before changing a dependency.
 Check generated code, build scripts and feature-specific targets for uses the scanner may miss.
 Use `node scripts/report-rust-unused-deps.mjs --snapshot` to print the current rows when validating a baseline change.
 
+When Cargo reports `cargo::unused_workspace_dependencies`, verify that no member inherits the entry before removal.
+Keep direct dependency declarations in member manifests.
+From the same `rust/` directory, run `cargo metadata --format-version 1 --all-features --locked` before and after removal.
+Compare the resolved packages, edges, and features across all targets.
+Confirm that `Cargo.lock` has identical bytes.
+
 ### Verify a Rust test runner change
 
 The Rust Tests job runs the workspace with the pinned nextest CI profile.

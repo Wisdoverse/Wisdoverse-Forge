@@ -60,7 +60,6 @@ chrono = { version = "0.4", features = ["serde"] }
 # The API and orchestrator sign only HS256 tokens. Use the aws-lc-rs provider so
 # jsonwebtoken does not pull the RustCrypto `rsa` crate affected by RUSTSEC-2023-0071.
 jsonwebtoken = { version = "=11.1.0", default-features = false, features = ["aws_lc_rs"] }
-argon2 = "0.6"
 
 # Validation
 regex = "1"
@@ -90,12 +89,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 
 # Base64
 base64 = "0.23"
-
-# Base32 — RFC 4648 NOPAD alphabet, used by NATS ed25519-nkey JWT signatures
-# (see nats-io/nkeys Go reference and docs.rs/data-encoding). Already transitive
-# via `nkeys`; hoisted to an explicit workspace dep so callers don't depend on
-# a private transitive.
-data-encoding = "2.9"
 
 # Secrets — wraps String/Vec<u8> so Debug/Display redact ("[REDACTED …]")
 # and accidental serialisation is opt-in (explicit .expose_secret() at use sites).
@@ -168,7 +161,6 @@ clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 clap_complete = "4"
 serde_yaml = { package = "serde_norway", version = "0.9.42" }
 tabwriter = "1"
-dialoguer = { version = "0.12", default-features = false }
 is-terminal = "0.4"
 jaq-core = "3"
 jaq-std = "3"
