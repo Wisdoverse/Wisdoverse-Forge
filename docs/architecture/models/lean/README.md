@@ -7,6 +7,9 @@ Run these commands from the repository root. The models use only the Lean distri
 cd docs/architecture/models/lean
 lean --version
 lean -j1 -DwarningAsError=true WalHandoff.lean
+lean -j1 -DwarningAsError=true Schema.lean
+lean -j1 -DwarningAsError=true TaskWrites.lean
+lean -j1 -DwarningAsError=true Delivery.lean
 lean -j1 -DwarningAsError=true TaskStatus.lean
 lean -j1 -DwarningAsError=true Bounds.lean
 ```
@@ -40,6 +43,44 @@ The proof assumes a stable file until deletion, retained stream copies and
 a reply tied to the current attempt. It excludes overlapping attempts, late
 broker actions, pre-append failure and stream expiry. A trace can keep retrying
 forever. Eventual delivery and exactly-once delivery do not follow.
+
+## Stored values and concurrent writes
+
+[Schema.lean](Schema.lean) compares the [database constraints](../../../../rust/crates/db/migrations)
+with the [Rust status types](../../../../rust/crates/core/src/types.rs) and
+[queue writes](../../../../rust/crates/jobs/src/queue.rs). Completing a job deletes
+its row. It also checks Agent runtime fields, clone projections, live directory
+uniqueness, nullable review status and the shape of Agent lifecycle receipts.
+The sequence check assumes inputs already fit a PostgreSQL bigint.
+
+[TaskWrites.lean](TaskWrites.lean) models the [task repository](../../../../rust/crates/api/src/repositories/orchestration/mod.rs).
+A batch can retire only selected tasks still eligible when locked. The proof
+assumes a common cutoff and the same ID for each pair of row observations.
+A direct guarded PATCH must match both the observed status and the row version.
+Even a sequence that returns to the original status conflicts if every committed
+update advances the version. Metadata-only updates skip this guard.
+
+## Event receipts and participant release
+
+[Delivery.lean](Delivery.lean) models the [ingest transaction](../../../../rust/crates/jobs/src/event_consumer.rs).
+A receipt with an event ID and a missing generation could pass migration 095
+because a SQL check accepts an unknown result. [Migration 098](../../../../rust/crates/db/migrations/098_require_event_receipt_generation.sql)
+requires a generation for new receipts. [Migration 099](../../../../rust/crates/db/migrations/099_validate_event_receipt_generation.sql)
+checks existing rows. The model preserves uniqueness for indexed receipts and
+active dispatches. Repeating a committed receipt leaves database effects unchanged
+under atomic processing and serialized decisions for that key. Legacy receipts
+without IDs are outside this guarantee.
+
+In the [task service](../../../../rust/crates/api/src/services/orchestration.rs),
+a terminal or quota-block write must commit before its participant can be
+released. The proof orders steps by their position in the execution.
+[Lease recovery](../../../../rust/crates/jobs/src/participant_liveness.rs)
+can keep a participant busy when it still owns another working task.
+Acknowledgements, age and the number of newer messages on a subject all
+affect [queue retention](../../../../rust/bins/server/src/streams.rs).
+
+Use the database and broker tests to check installed constraints, locking,
+commit behavior, stream limits and actual worker progress.
 
 ## Task transitions and retry
 
