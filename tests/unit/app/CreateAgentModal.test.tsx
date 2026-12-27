@@ -80,6 +80,39 @@ describe('CreateAgentModal', () => {
     })
   }
 
+  function selectReviewQueue() {
+    useNavigationStore.setState({
+      selectedProjectId: 'p1',
+      projects: {
+        t1: [
+          {
+            id: 'p1',
+            teamId: 't1',
+            workspaceId: 'w1',
+            name: 'Platform',
+            slug: 'platform',
+            color: '#007AFF',
+            description: '',
+          },
+        ],
+      },
+      agentGroups: [{ id: 'group-1', name: 'Review Queue', projectId: 'p1' }],
+    })
+  }
+
+  function anthropicProvider(): ReturnType<typeof useSettingsStore.getState>['providers'][number] {
+    return {
+      id: 'provider-anthropic',
+      provider: 'anthropic',
+      displayName: 'Anthropic',
+      model: 'claude-sonnet-4-6',
+      priority: 1,
+      isEnabled: true,
+      isDefault: true,
+      lastTestStatus: 'passed',
+    }
+  }
+
   function openRuntimeDetails() {
     fireEvent.click(screen.getByRole('button', { name: /why this option/i }))
     return screen.getByTestId('agent-runtime-fit')
@@ -328,22 +361,7 @@ describe('CreateAgentModal', () => {
   })
 
   test('shows selected project as the project for new tasks', () => {
-    useNavigationStore.setState({
-      selectedProjectId: 'p1',
-      projects: {
-        t1: [
-          {
-            id: 'p1',
-            teamId: 't1',
-            workspaceId: 'w1',
-            name: 'Platform',
-            slug: 'platform',
-            color: '#007AFF',
-            description: '',
-          },
-        ],
-      },
-    })
+    selectProject()
 
     render(<CreateAgentModal />)
 
@@ -358,23 +376,7 @@ describe('CreateAgentModal', () => {
   })
 
   test('guides users when places for new tasks exist but none is selected yet', () => {
-    useNavigationStore.setState({
-      selectedProjectId: 'p1',
-      projects: {
-        t1: [
-          {
-            id: 'p1',
-            teamId: 't1',
-            workspaceId: 'w1',
-            name: 'Platform',
-            slug: 'platform',
-            color: '#007AFF',
-            description: '',
-          },
-        ],
-      },
-      agentGroups: [{ id: 'group-1', name: 'Review Queue', projectId: 'p1' }],
-    })
+    selectReviewQueue()
 
     render(<CreateAgentModal />)
 
@@ -401,22 +403,7 @@ describe('CreateAgentModal', () => {
   test('submits the selected project as the execution boundary', async () => {
     const createAgent = vi.fn().mockResolvedValue(true)
     useAgentsStore.setState({ createAgent } as never)
-    useNavigationStore.setState({
-      selectedProjectId: 'p1',
-      projects: {
-        t1: [
-          {
-            id: 'p1',
-            teamId: 't1',
-            workspaceId: 'w1',
-            name: 'Platform',
-            slug: 'platform',
-            color: '#007AFF',
-            description: '',
-          },
-        ],
-      },
-    })
+    selectProject()
 
     render(<CreateAgentModal />)
     fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: 'CLI Worker' } })
@@ -445,22 +432,7 @@ describe('CreateAgentModal', () => {
   test('sets up and selects where tasks wait for the selected project', async () => {
     const createAgent = vi.fn().mockResolvedValue(true)
     useAgentsStore.setState({ createAgent } as never)
-    useNavigationStore.setState({
-      selectedProjectId: 'p1',
-      projects: {
-        t1: [
-          {
-            id: 'p1',
-            teamId: 't1',
-            workspaceId: 'w1',
-            name: 'Platform',
-            slug: 'platform',
-            color: '#007AFF',
-            description: '',
-          },
-        ],
-      },
-    })
+    selectProject()
 
     render(<CreateAgentModal />)
     expect(
@@ -503,22 +475,7 @@ describe('CreateAgentModal', () => {
     vi.mocked(agentGroupApi.createGroup).mockRejectedValueOnce(
       new Error('HTTP 500: database unavailable')
     )
-    useNavigationStore.setState({
-      selectedProjectId: 'p1',
-      projects: {
-        t1: [
-          {
-            id: 'p1',
-            teamId: 't1',
-            workspaceId: 'w1',
-            name: 'Platform',
-            slug: 'platform',
-            color: '#007AFF',
-            description: '',
-          },
-        ],
-      },
-    })
+    selectProject()
 
     render(<CreateAgentModal />)
     fireEvent.click(await screen.findByRole('button', { name: /set up place/i }))
@@ -640,36 +597,9 @@ describe('CreateAgentModal', () => {
     const createAgent = vi.fn().mockResolvedValue(true)
     useAgentsStore.setState({ createAgent } as never)
     useSettingsStore.setState({
-      providers: [
-        {
-          id: 'provider-anthropic',
-          provider: 'anthropic',
-          displayName: 'Anthropic',
-          model: 'claude-sonnet-4-6',
-          priority: 1,
-          isEnabled: true,
-          isDefault: true,
-          lastTestStatus: 'passed',
-        },
-      ],
+      providers: [anthropicProvider()],
     })
-    useNavigationStore.setState({
-      selectedProjectId: 'p1',
-      projects: {
-        t1: [
-          {
-            id: 'p1',
-            teamId: 't1',
-            workspaceId: 'w1',
-            name: 'Platform',
-            slug: 'platform',
-            color: '#007AFF',
-            description: '',
-          },
-        ],
-      },
-      agentGroups: [{ id: 'group-1', name: 'Review Queue', projectId: 'p1' }],
-    })
+    selectReviewQueue()
 
     render(<CreateAgentModal />)
 
@@ -767,16 +697,7 @@ describe('CreateAgentModal', () => {
   test('updates runtime fit when the operator changes runtime choices', async () => {
     useSettingsStore.setState({
       providers: [
-        {
-          id: 'provider-anthropic',
-          provider: 'anthropic',
-          displayName: 'Anthropic',
-          model: 'claude-sonnet-4-6',
-          priority: 1,
-          isEnabled: true,
-          isDefault: true,
-          lastTestStatus: 'passed',
-        },
+        anthropicProvider(),
         {
           id: 'provider-google',
           provider: 'google',
@@ -1248,16 +1169,7 @@ describe('CreateAgentModal', () => {
     useAgentsStore.setState({ createAgent } as never)
     useSettingsStore.setState({
       providers: [
-        {
-          id: 'provider-anthropic',
-          provider: 'anthropic',
-          displayName: 'Anthropic',
-          model: 'claude-sonnet-4-6',
-          priority: 1,
-          isEnabled: true,
-          isDefault: true,
-          lastTestStatus: 'passed',
-        },
+        anthropicProvider(),
         {
           id: 'provider-openai',
           provider: 'openai',
@@ -1292,16 +1204,7 @@ describe('CreateAgentModal', () => {
   test('lists configured providers (including China-region) by display name and ready Settings status', async () => {
     useSettingsStore.setState({
       providers: [
-        {
-          id: 'provider-anthropic',
-          provider: 'anthropic',
-          displayName: 'Anthropic',
-          model: 'claude-sonnet-4-6',
-          priority: 1,
-          isEnabled: true,
-          isDefault: true,
-          lastTestStatus: 'passed',
-        },
+        anthropicProvider(),
         {
           id: 'provider-zhipu',
           provider: 'zhipu',
@@ -1441,18 +1344,7 @@ describe('CreateAgentModal', () => {
     const createAgent = vi.fn().mockResolvedValue(true)
     useAgentsStore.setState({ createAgent } as never)
     useSettingsStore.setState({
-      providers: [
-        {
-          id: 'provider-anthropic',
-          provider: 'anthropic',
-          displayName: 'Anthropic',
-          model: 'claude-sonnet-4-6',
-          priority: 1,
-          isEnabled: true,
-          isDefault: true,
-          lastTestStatus: 'passed',
-        },
-      ],
+      providers: [anthropicProvider()],
     })
 
     render(<CreateAgentModal />)
@@ -1682,18 +1574,7 @@ describe('CreateAgentModal', () => {
     const createAgent = vi.fn().mockResolvedValue(true)
     useAgentsStore.setState({ createAgent } as never)
     useSettingsStore.setState({
-      providers: [
-        {
-          id: 'provider-anthropic',
-          provider: 'anthropic',
-          displayName: 'Anthropic',
-          model: 'claude-sonnet-4-6',
-          priority: 1,
-          isEnabled: true,
-          isDefault: true,
-          lastTestStatus: 'passed',
-        },
-      ],
+      providers: [anthropicProvider()],
     })
 
     render(<CreateAgentModal />)
@@ -1729,18 +1610,7 @@ describe('CreateAgentModal', () => {
 
   test('uses plain wording in the investigation starter template', () => {
     useSettingsStore.setState({
-      providers: [
-        {
-          id: 'provider-anthropic',
-          provider: 'anthropic',
-          displayName: 'Anthropic',
-          model: 'claude-sonnet-4-6',
-          priority: 1,
-          isEnabled: true,
-          isDefault: true,
-          lastTestStatus: 'passed',
-        },
-      ],
+      providers: [anthropicProvider()],
     })
 
     render(<CreateAgentModal />)
@@ -1760,18 +1630,7 @@ describe('CreateAgentModal', () => {
 
   test('uses beginner-readable instructions in every starter template', () => {
     useSettingsStore.setState({
-      providers: [
-        {
-          id: 'provider-anthropic',
-          provider: 'anthropic',
-          displayName: 'Anthropic',
-          model: 'claude-sonnet-4-6',
-          priority: 1,
-          isEnabled: true,
-          isDefault: true,
-          lastTestStatus: 'passed',
-        },
-      ],
+      providers: [anthropicProvider()],
     })
 
     render(<CreateAgentModal />)

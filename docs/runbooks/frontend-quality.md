@@ -135,6 +135,16 @@ and never submit. The provider check covers opening with a populated, loading,
 or empty store, including empty completion and reopening. When loading
 succeeds, the configured service is available for a simple chat agent.
 
+For the [#1411 fixture cleanup](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1411),
+run the first-run checklist and Agent creation suites together.
+
+```sh
+npm run test:unit -- tests/unit/app/GettingStartedView.test.tsx tests/unit/app/CreateAgentModal.test.tsx
+```
+
+Expect 61 passing cases. The suites cover checklist progress and Agent setup,
+including provider loading on reopen and validation of names and models.
+
 ## Task start and Agents layout regression checks
 
 Use Node.js 24 and install the locked dependencies with `npm ci`. From the
