@@ -57,6 +57,11 @@ The database entities for team invitations, billing plans, and invoices
 expose their public fields in JSON. Tests check the full field names and values,
 including invitation acceptance, plan limits, and invoice totals.
 
+The [WebSocket gateway unit test](../../rust/crates/api/src/gateway/ws.rs)
+covers terminal input byte and session count boundaries from #940.
+It also covers close notification and FIFO retention when a full outbound
+queue rejects a send, then accepts a send after a drain.
+
 ### 2. Agent Execution Flow
 
 1. The Rust API exposes an internal MCP endpoint at `/mcp` when `MCP_ENABLED=true`.

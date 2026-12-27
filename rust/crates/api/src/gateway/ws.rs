@@ -1284,6 +1284,64 @@ mod tests {
         assert!(frame.contains("too large"), "frame: {frame}");
     }
 
+    #[test]
+    fn prop_parsing_bounds_terminal_bytes_sessions_and_outbound_queue() {
+        let agent_id = Uuid::from_u128(1);
+        let (tx, mut rx) = mpsc::channel(1);
+        let outbound = OutboundTx { tx, close: Arc::new(tokio::sync::Notify::new()) };
+        for (size, allowed) in [
+            (0, true),
+            (MAX_TERMINAL_INPUT_BYTES - 1, true),
+            (MAX_TERMINAL_INPUT_BYTES, true),
+            (MAX_TERMINAL_INPUT_BYTES + 1, false),
+            (usize::MAX, false),
+        ] {
+            assert_eq!(terminal_input_size_allowed(&outbound, agent_id, size), allowed, "size {size}");
+            if !allowed {
+                let frame: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+                assert_eq!(
+                    frame,
+                    serde_json::json!({
+                        "type": "terminal_error",
+                        "payload": {"agentId": agent_id, "message": "terminal input payload too large"},
+                    }),
+                );
+            }
+            assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+            assert!(outbound.close.notified().now_or_never().is_none());
+        }
+
+        for (count, reached) in [
+            (0, false),
+            (MAX_TERMINAL_SESSIONS - 1, false),
+            (MAX_TERMINAL_SESSIONS, true),
+            (MAX_TERMINAL_SESSIONS + 1, true),
+            (usize::MAX, true),
+        ] {
+            assert_eq!(terminal_session_limit_reached(count), reached, "session count {count}");
+        }
+
+        for capacity in 1..=4 {
+            let (tx, mut rx) = mpsc::channel(capacity);
+            let outbound = OutboundTx { tx, close: Arc::new(tokio::sync::Notify::new()) };
+            for index in 0..capacity {
+                assert!(outbound.send(index.to_string()).is_ok());
+                assert!(outbound.close.notified().now_or_never().is_none());
+            }
+            assert!(outbound.send("rejected".into()).is_err());
+            assert!(outbound.close.notified().now_or_never().is_some());
+            assert_eq!(rx.try_recv().unwrap(), "0");
+
+            assert!(outbound.send("refill".into()).is_ok());
+            assert!(outbound.close.notified().now_or_never().is_none());
+            for index in 1..capacity {
+                assert_eq!(rx.try_recv().unwrap(), index.to_string());
+            }
+            assert_eq!(rx.try_recv().unwrap(), "refill");
+            assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+        }
+    }
+
     #[tokio::test]
     async fn reap_finished_terminals_drops_completed_but_keeps_live_sessions() {
         let mut terminals: HashMap<Uuid, TerminalSession> = HashMap::new();
