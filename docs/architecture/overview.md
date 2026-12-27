@@ -63,18 +63,19 @@ API proxies object access; browser clients do not connect to RustFS directly.
 #### Check the sidecar WAL handoff
 
 The [WAL model](models/WalHandoff.tla) starts after one successful
-[`Wal::append`](../../rust/bins/sidecar/src/wal.rs#L84). It allows two sequential
+[`Wal::append`](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/wal.rs#L84). It allows two sequential
 attempts. An admitted record retains its file until the broker has accepted at
 least one copy. Removing the file requires a positive acknowledgement for the
 attempt that removes it.
 
-The [live send and drain](../../rust/bins/sidecar/src/unix_socket_listener.rs#L262)
-use the same [bounded acknowledgement check](../../rust/bins/sidecar/src/unix_socket_listener.rs#L319).
-[`publish_and_wait_for_ack`](../../rust/bins/sidecar/src/publisher.rs#L108)
+The [live send](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/unix_socket_listener.rs#L262)
+and [drain](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/unix_socket_listener.rs#L342)
+use the same [bounded acknowledgement check](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/unix_socket_listener.rs#L319).
+[`publish_and_wait_for_ack`](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/publisher.rs#L108)
 awaits the JetStream reply before either caller can
-[remove the file](../../rust/bins/sidecar/src/wal.rs#L157). Startup and periodic
+[remove the file](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/wal.rs#L157). Startup and periodic
 drains retry retained records. The
-[disposable broker test](../../rust/bins/sidecar/src/unix_socket_listener.rs#L642)
+[disposable broker test](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/unix_socket_listener.rs#L642)
 checks retained bytes and a retry that reaches the stream.
 
 Use Java 21 and set `TLA2TOOLS_JAR` to the absolute path of a local
