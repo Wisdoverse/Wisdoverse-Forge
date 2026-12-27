@@ -308,6 +308,11 @@ on its next check. The default window is seven days. See
 [`SELF_FIX_REVIEW_DEADLINE_SECS`](configuration.md#project-git-clone-variables)
 for the allowed range.
 
+The reaper updates expired self-fix tasks that are still in review. A task
+without a recorded review opening time stays in its current state. When an
+in-review task has already reached its merge retry limit, choosing **Finish
+this fix** moves it to **Needs changes** without starting another merge.
+
 ## What success looks like
 
 After a successful finish, the PR is merged on GitHub, the task's review status

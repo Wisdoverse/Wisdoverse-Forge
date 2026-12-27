@@ -143,11 +143,7 @@ async fn approve_and_merge_refuses_when_merge_attempts_exhausted(pool: PgPool) {
     assert_eq!(attempts_after, 5, "merge_attempts must remain at cap value after refusal");
 }
 
-/// Approve a fresh in-review self-fix task that already has `attempts` merge
-/// attempts, with `SELF_FIX_MAX_MERGE_ATTEMPTS` configured to `configured`.
-/// Returns the refusal's error code (GitHub is not configured, so a call that
-/// passes the cap check is refused with `github_not_configured`).
-async fn refusal_code(pool: &PgPool, configured: i32, attempts: i32) -> String {
+async fn approve_with_attempts(pool: &PgPool, configured: i32, attempts: i32) -> (String, i32, Option<String>) {
     let (org_id, user_id) = seed_org(pool).await;
     let scope = scope_for(org_id, user_id);
     let repo = OrchestrationTaskRepository::new(pool.clone());
@@ -185,28 +181,31 @@ async fn refusal_code(pool: &PgPool, configured: i32, attempts: i32) -> String {
     config.self_fix_max_merge_attempts = configured;
     state.config = Arc::new(config);
     let err = approve(&state, &scope, task.id, "operator@example.com").await.expect_err("approve must refuse");
-    match err.kind {
+    let code = match err.kind {
         ErrorKind::ValidationWithCode { code, .. } => code.to_string(),
         other => panic!("expected a coded refusal, got {other:?}"),
-    }
+    };
+    let (attempts, status) = task_cap_columns(pool, task.id).await;
+    (code, attempts, status)
 }
 
 const EXHAUSTED: &str = "errors.self_fix.merge_attempts_exhausted";
 const NOT_CONFIGURED: &str = "errors.self_fix.github_not_configured";
 
-/// A configured cap above the hard maximum (10) behaves as 10.
 #[sqlx::test(migrations = "../db/migrations")]
-async fn configured_cap_above_the_maximum_is_clamped_to_ten(pool: PgPool) {
-    assert_eq!(refusal_code(&pool, 50, 9).await, NOT_CONFIGURED, "9 attempts is below the bounded cap");
-    assert_eq!(refusal_code(&pool, 50, 10).await, EXHAUSTED, "the cap is bounded at 10");
-}
-
-/// A configured cap of zero or below behaves as 1.
-#[sqlx::test(migrations = "../db/migrations")]
-async fn configured_cap_of_zero_or_below_is_clamped_to_one(pool: PgPool) {
-    for configured in [0, -3] {
-        assert_eq!(refusal_code(&pool, configured, 0).await, NOT_CONFIGURED, "configured {configured}: 0 attempts");
-        assert_eq!(refusal_code(&pool, configured, 1).await, EXHAUSTED, "configured {configured}: 1 attempt");
+async fn prop_concurrency_timing_merge_attempt_cap_bounds_retries(pool: PgPool) {
+    for (configured, cap) in (1..=10).map(|cap| (cap, cap)).chain([(-3, 1), (0, 1), (50, 10)]) {
+        for (attempts, code, status) in [
+            (cap - 1, NOT_CONFIGURED, "in_review"),
+            (cap, EXHAUSTED, "changes_requested"),
+            (cap + 1, EXHAUSTED, "changes_requested"),
+        ] {
+            assert_eq!(
+                approve_with_attempts(&pool, configured, attempts).await,
+                (code.into(), attempts, Some(status.into())),
+                "configured cap {configured}, recorded attempts {attempts}",
+            );
+        }
     }
 }
 

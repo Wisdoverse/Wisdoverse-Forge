@@ -367,8 +367,13 @@ pub fn code(body: &Value) -> &str {
 pub const CAP: i32 = 5; // test_app_config: self_fix_max_merge_attempts
 
 pub async fn forge_app(pool: PgPool) -> Router {
+    forge_app_with_cap(pool, CAP).await
+}
+
+pub async fn forge_app_with_cap(pool: PgPool, cap: i32) -> Router {
     let mut state = app_state_with_mock_provider(pool, "mock", "ok").await;
     let mut config = test_app_config("postgres://test");
+    config.self_fix_max_merge_attempts = cap;
     config.github_app_id = Some("12345".into());
     config.github_app_installation_id = Some("1".into());
     config.github_app_private_key = Some(include_str!("../fixtures/test_rsa_private_key.pem").to_string().into());
