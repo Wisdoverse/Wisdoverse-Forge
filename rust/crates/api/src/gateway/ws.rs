@@ -9,6 +9,7 @@
 //! message until the relay establishes its subscriptions.
 
 use std::collections::HashMap;
+use std::fmt::Display;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -93,6 +94,14 @@ struct OutboundTx {
     close: Arc<tokio::sync::Notify>,
 }
 
+enum TerminalDiagnostic<'a> {
+    DockerUnavailable,
+    AttachRejected(&'a str),
+    AttachFailed { container_id: &'a str, error: &'a dyn Display },
+    InputFailed(&'a dyn Display),
+    OutputFailed(&'a dyn Display),
+}
+
 impl OutboundTx {
     fn send(&self, msg: String) -> Result<(), ()> {
         match self.tx.try_send(msg) {
@@ -105,6 +114,32 @@ impl OutboundTx {
                 Err(())
             }
         }
+    }
+
+    fn terminal_diagnostic(&self, agent_id: Uuid, diagnostic: TerminalDiagnostic<'_>) {
+        let message = match diagnostic {
+            TerminalDiagnostic::DockerUnavailable => {
+                tracing::warn!(agent_id = %agent_id, "terminal attach rejected: docker unavailable");
+                docker_unavailable_message()
+            }
+            TerminalDiagnostic::AttachRejected(reason) => {
+                tracing::warn!(agent_id = %agent_id, reason = %reason, "terminal attach rejected");
+                reason
+            }
+            TerminalDiagnostic::AttachFailed { container_id, error } => {
+                tracing::warn!(agent_id = %agent_id, container_id = %container_id, error = %error, "terminal attach failed");
+                "terminal attach failed"
+            }
+            TerminalDiagnostic::InputFailed(error) => {
+                tracing::warn!(agent_id = %agent_id, error = %error, "terminal input failed");
+                "terminal input failed"
+            }
+            TerminalDiagnostic::OutputFailed(error) => {
+                tracing::warn!(agent_id = %agent_id, error = %error, "terminal output failed");
+                "terminal output failed"
+            }
+        };
+        let _ = self.send(terminal_error_frame(agent_id, message));
     }
 }
 
@@ -415,8 +450,7 @@ async fn attach_terminal(
     }
 
     let Some(_) = state.docker.as_ref() else {
-        tracing::warn!(agent_id = %agent_id, "terminal attach rejected: docker unavailable");
-        let _ = outbound_tx.send(terminal_error_frame(agent_id, docker_unavailable_message()));
+        outbound_tx.terminal_diagnostic(agent_id, TerminalDiagnostic::DockerUnavailable);
         return;
     };
 
@@ -424,8 +458,7 @@ async fn attach_terminal(
     let container_id = match target {
         GatewayTerminalAttachTarget::Ready { container_id } => container_id,
         GatewayTerminalAttachTarget::Rejected { message } => {
-            tracing::warn!(agent_id = %agent_id, reason = %message, "terminal attach rejected");
-            let _ = outbound_tx.send(terminal_error_frame(agent_id, message));
+            outbound_tx.terminal_diagnostic(agent_id, TerminalDiagnostic::AttachRejected(&message));
             return;
         }
     };
@@ -603,8 +636,10 @@ async fn run_terminal_attach(
     let attached = match attached {
         Ok(attached) => attached,
         Err(err) => {
-            tracing::warn!(agent_id = %agent_id, container_id = %container_id, error = %err, "terminal attach failed");
-            let _ = outbound_tx.send(terminal_error_frame(agent_id, "terminal attach failed"));
+            outbound_tx.terminal_diagnostic(
+                agent_id,
+                TerminalDiagnostic::AttachFailed { container_id: &container_id, error: &err },
+            );
             return;
         }
     };
@@ -623,8 +658,7 @@ async fn run_terminal_attach(
                     break;
                 }
                 if let Err(err) = input.write_all(&chunk).await {
-                    tracing::warn!(agent_id = %agent_id, error = %err, "terminal input failed");
-                    let _ = outbound_tx.send(terminal_error_frame(agent_id, "terminal input failed"));
+                    outbound_tx.terminal_diagnostic(agent_id, TerminalDiagnostic::InputFailed(&err));
                     break;
                 }
             }
@@ -640,8 +674,7 @@ async fn run_terminal_attach(
                         }
                     }
                     Some(Err(err)) => {
-                        tracing::warn!(agent_id = %agent_id, error = %err, "terminal output failed");
-                        let _ = outbound_tx.send(terminal_error_frame(agent_id, "terminal output failed"));
+                        outbound_tx.terminal_diagnostic(agent_id, TerminalDiagnostic::OutputFailed(&err));
                         break;
                     }
                     None => break,
@@ -683,6 +716,72 @@ mod tests {
     use sqlx::PgPool;
     use tokio::io::AsyncBufReadExt;
     use tokio::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn prop_other_behavioural_terminal_diagnostics_pair_warn_and_public_frame() {
+        use serde_json::{Value, json};
+
+        let attach_error = std::io::Error::other("synthetic attach detail");
+        let input_error = std::io::Error::other("synthetic input detail");
+        let output_error = std::io::Error::other("synthetic output detail");
+        let cases = [
+            (
+                TerminalDiagnostic::DockerUnavailable,
+                "terminal attach rejected: docker unavailable",
+                "Docker is not available",
+                json!({}),
+            ),
+            (
+                TerminalDiagnostic::AttachRejected("synthetic target rejection"),
+                "terminal attach rejected",
+                "synthetic target rejection",
+                json!({"reason": "synthetic target rejection"}),
+            ),
+            (
+                TerminalDiagnostic::AttachFailed { container_id: "synthetic-container", error: &attach_error },
+                "terminal attach failed",
+                "terminal attach failed",
+                json!({"container_id": "synthetic-container", "error": "synthetic attach detail"}),
+            ),
+            (
+                TerminalDiagnostic::InputFailed(&input_error),
+                "terminal input failed",
+                "terminal input failed",
+                json!({"error": "synthetic input detail"}),
+            ),
+            (
+                TerminalDiagnostic::OutputFailed(&output_error),
+                "terminal output failed",
+                "terminal output failed",
+                json!({"error": "synthetic output detail"}),
+            ),
+        ];
+
+        for (index, (diagnostic, warning, public_message, mut fields)) in cases.into_iter().enumerate() {
+            let agent_id = Uuid::from_u128(1 + index as u128);
+            let log = tempfile::NamedTempFile::new().unwrap();
+            let subscriber = tracing_subscriber::fmt().json().with_writer(log.reopen().unwrap()).finish();
+            let (tx, mut rx) = mpsc::channel(2);
+            let outbound = OutboundTx { tx, close: Arc::new(tokio::sync::Notify::new()) };
+
+            tracing::subscriber::with_default(subscriber, || outbound.terminal_diagnostic(agent_id, diagnostic));
+
+            let logged: Value = serde_json::from_str(&std::fs::read_to_string(log.path()).unwrap())
+                .unwrap_or_else(|error| panic!("{warning}: expected one structured warning: {error}"));
+            fields["agent_id"] = json!(agent_id.to_string());
+            fields["message"] = json!(warning);
+            assert_eq!(logged["level"], "WARN", "{warning}");
+            assert_eq!(logged["fields"], fields, "{warning}");
+
+            let frame = rx.try_recv().unwrap_or_else(|error| panic!("{warning}: expected one public frame: {error}"));
+            assert_eq!(
+                serde_json::from_str::<Value>(&frame).unwrap(),
+                json!({"type": "terminal_error", "payload": {"agentId": agent_id, "message": public_message}}),
+                "{warning}"
+            );
+            assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty), "{warning}");
+        }
+    }
 
     async fn next_relay_frame(rx: &mut mpsc::Receiver<String>) -> String {
         tokio::time::timeout(Duration::from_secs(15), rx.recv()).await.unwrap().unwrap()
