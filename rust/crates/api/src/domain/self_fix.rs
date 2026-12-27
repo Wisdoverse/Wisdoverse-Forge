@@ -784,52 +784,71 @@ mod tests {
         }
     }
 
+    const DEPLOY_AND_CONTAINER_INPUTS: &[&str] = &[
+        "docker/compose.yml",
+        "docker/compose.external.yml",
+        "docker/nats.conf",
+        "docker/scripts/deploy-test.sh",
+        "scripts/deploy.sh",
+        "scripts/deploy-release.mjs",
+        "scripts/lib/deploy-release/state.mjs",
+        "rust/crates/orchestrator/migrations/014_x.sql",
+        "Jenkinsfile",
+        "Makefile",
+        "rust/Makefile",
+        ".dockerignore",
+        "rust/.dockerignore",
+        "Dockerfile",
+        "rust/Dockerfile",
+        "rust/Dockerfile.orchestrator",
+        "rust/Dockerfile.sidecar",
+        "docker/Dockerfile.deploy-runner",
+        "tools/new-image/Dockerfile",
+        "tools/new-image/Dockerfile.dockerignore",
+    ];
+
+    const ORDINARY_DEPLOY_LOOK_ALIKES: &[&str] = &[
+        "src/app/features/docker/Panel.tsx",
+        "src/app/shared/scripts/run.ts",
+        "docs/scripts.md",
+        "dockerfiles/notes.txt",
+        "rust/crates/orchestrator/src/migrations.rs",
+        "rust/crates/orchestrator/migrations_old/001.sql",
+        "Jenkinsfile.md",
+        "docs/Makefile.md",
+        "rust/Makefile.bak",
+        ".dockerignore.bak",
+        "src/dockerignore.ts",
+        "docs/Dockerfiles.md",
+        "docs/Dockerfile-guide.md",
+        "src/MyDockerfile",
+        "src/app/dockerfile.ts",
+    ];
+
     #[test]
     fn deploy_and_container_inputs_are_sensitive() {
-        for path in [
-            "docker/compose.yml",
-            "docker/compose.external.yml",
-            "docker/nats.conf",
-            "docker/scripts/deploy-test.sh",
-            "scripts/deploy.sh",
-            "scripts/deploy-release.mjs",
-            "scripts/lib/deploy-release/state.mjs",
-            "rust/crates/orchestrator/migrations/014_x.sql",
-            "Jenkinsfile",
-            "Makefile",
-            "rust/Makefile",
-            ".dockerignore",
-            "rust/.dockerignore",
-            "Dockerfile",
-            "rust/Dockerfile",
-            "rust/Dockerfile.orchestrator",
-            "rust/Dockerfile.sidecar",
-            "docker/Dockerfile.deploy-runner",
-            "tools/new-image/Dockerfile",
-            "tools/new-image/Dockerfile.dockerignore",
-        ] {
+        for &path in DEPLOY_AND_CONTAINER_INPUTS {
             assert!(blocked(&[path]), "{path} must be sensitive");
         }
-        // Look-alikes: the prefixes anchor at the repository root, the exact names are exact,
-        // and the Dockerfile rule needs the exact basename or the `Dockerfile.` prefix.
-        for path in [
-            "src/app/features/docker/Panel.tsx",
-            "src/app/shared/scripts/run.ts",
-            "docs/scripts.md",
-            "dockerfiles/notes.txt",
-            "rust/crates/orchestrator/src/migrations.rs",
-            "rust/crates/orchestrator/migrations_old/001.sql",
-            "Jenkinsfile.md",
-            "docs/Makefile.md",
-            "rust/Makefile.bak",
-            ".dockerignore.bak",
-            "src/dockerignore.ts",
-            "docs/Dockerfiles.md",
-            "docs/Dockerfile-guide.md",
-            "src/MyDockerfile",
-            "src/app/dockerfile.ts",
-        ] {
+        for &path in ORDINARY_DEPLOY_LOOK_ALIKES {
             assert!(!blocked(&[path]), "{path} must not be sensitive");
+        }
+    }
+
+    #[test]
+    fn prop_tenant_authz_deploy_inputs_require_review_in_any_position() {
+        let repeated_ordinary_paths = ORDINARY_DEPLOY_LOOK_ALIKES.repeat(2);
+        for ordinary_paths in [ORDINARY_DEPLOY_LOOK_ALIKES, repeated_ordinary_paths.as_slice(), &[]] {
+            assert!(!blocked(ordinary_paths), "ordinary paths must stay eligible: {ordinary_paths:?}");
+            for &path in DEPLOY_AND_CONTAINER_INPUTS {
+                for position in 0..=ordinary_paths.len() {
+                    let mut paths = ordinary_paths.to_vec();
+                    paths.insert(position, path);
+                    assert!(blocked(&paths), "{path} at index {position} must require review");
+                    paths.insert(position, path);
+                    assert!(blocked(&paths), "duplicate {path} at index {position} must require review");
+                }
+            }
         }
     }
 

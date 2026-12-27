@@ -399,6 +399,7 @@ for its fixture requirements and results.
 With Rust, Git and the protobuf compiler available, run the checks from `rust/`:
 
 ```bash
+cargo test -p agentforge-api --lib prop_tenant_authz_deploy_inputs_require_review_in_any_position
 cargo test -p agentforge-api \
   --test github_repository_setup_test --test github_app_client_test \
   --test self_fix_bridge_test --test self_fix_merge_test
@@ -406,6 +407,12 @@ cargo test -p agentforge-api \
 cargo test -p agentforge-api \
   --test self_fix_repository_route_test --test self_fix_routes_test
 ```
+
+The path property inserts each deployment file at every position in lists of similar ordinary paths.
+It covers duplicates, empty lists and lists with only ordinary paths.
+We ran the same property against the path policy from both revisions of [#1390](https://github.com/Wisdoverse/Wisdoverse-Forge/pull/1390).
+The parent `0eb27076` missed `docker/compose.yml` at the first position.
+The fix `0063ef14` passed.
 
 These tests do not establish readiness for a real GitHub installation or a
 production deployment. Before pilot use, run the preflight on the selected

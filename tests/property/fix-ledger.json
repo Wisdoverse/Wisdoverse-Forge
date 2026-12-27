@@ -83,7 +83,7 @@
     },
     "0063ef140fcb31e00055b97301b4e6e8763b96a4": {
       "class": "tenant-authz",
-      "property": null
+      "property": "prop_tenant_authz_deploy_inputs_require_review_in_any_position"
     },
     "0eb270762cc6f5a4b11abfd0b029b13ed38f3b0f": {
       "class": "contract-drift",
