@@ -129,6 +129,29 @@ seconds versus 27.3127 for the original (25.4848 seconds slower). The opposite
 orders leave the linked-build effect inconclusive. The pilot measured a single
 target with cached dependencies and has no ordinary full Rust job timing.
 
+## Rust cache retention (F2), December 27, 2026
+
+Five successful ordinary Rust Tests jobs on `main` after [#1536](https://github.com/Wisdoverse/Wisdoverse-Forge/pull/1536)
+had a median duration of 1,256 seconds against the 420-second target.
+The Rust Tests job at `e9423a59` passed before its workflow was cancelled.
+All five jobs missed the same primary cache key and each uploaded about 1.53 GB.
+The median save step took 24 seconds. See the [five-job sample](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1406#issuecomment-8113051408).
+
+A separate snapshot found four Rust cache entries on two PR merge refs, totaling 3,645,512,822 bytes.
+These entries can serve only reruns of their own PRs. See [GitHub cache scope](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache).
+The snapshot measures retained bytes. The cause of the `main` misses and their relation to cache quota remain unknown.
+
+On pull requests, Rust Tests, E2E Smoke, and the five native CLI matrix jobs use restore-only Rust caches.
+Saves remain eligible on `main` pushes and on calls from the manually triggered Release workflow.
+A rerun of the same PR can spend more time rebuilding after a miss.
+The native CLI workflow gets no regular `main` push to seed its caches.
+The timing effect of this policy remains unmeasured.
+
+With read access to GitHub Actions, open a completed PR run that includes CI and CLI Platforms.
+In each affected job, confirm the restore step attempts a lookup.
+Expect the post-job step to omit `Saving cache`.
+On a later `main` push, look for `Saving cache` after a miss in each successful affected job.
+
 ## Hosted shell and database sample, December 1, 2026
 
 [CI run 46704263624](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46704263624) exercised the production client, a debug Rust API, and disposable PostgreSQL 18. The measurement head was `0c7d232e`, based on `9b247816`. The runner used the fixed [browser profile](frontend-quality.md#run-the-measurement) with Chromium 156.0.8078.4 and a seeded account.
@@ -172,6 +195,22 @@ The database statistics window started immediately before the browser workload a
 | PostgreSQL transaction timestamps from `created_at` to `published_at`      |          100 | 1.731 ms |  50.065 ms |
 
 All 100 measured deliveries were acknowledged on both JetStream subjects. Both the measured cohort and its organization had zero unpublished rows. The percentiles exclude eight warmups, one stale retirement, and one delivery through the polling fallback. The [earlier paired run](runtime-validation.md#hosted-measurement-on-2026-12-01) recorded a 6.637 ms committed-marker p99 after the wakeup change. This repeat measured 131.407 ms against the 100 ms F5 target. The two samples show run-to-run variation in commit visibility. Use the monotonic interval to evaluate F5.
+
+## Hosted assignment ABBA trial (F5), December 27, 2026
+
+The [hosted job](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52062086859/job/160977224809)
+used source `7395f396` and ran original, instrumented, instrumented, and original cohorts in that order.
+Each cohort had eight warmups and 100 measured deliveries, with zero pending rows in the cohort and fixture organization.
+The percentiles exclude the warmups, polling fallback, and stale retirement.
+
+| Cohort         | Committed-marker p50 (ms) | Committed-marker p99 (ms) |
+| -------------- | ------------------------: | ------------------------: |
+| Original 1     |                     4.836 |                     6.478 |
+| Instrumented 1 |                     4.880 |                     6.543 |
+| Instrumented 2 |                     5.024 |                     7.205 |
+| Original 2     |                     4.978 |                     6.437 |
+
+The trial did not reproduce the earlier 131.407 ms p99. Its cause remains unknown.
 
 ## Repeat the CI and bundle measurements
 
