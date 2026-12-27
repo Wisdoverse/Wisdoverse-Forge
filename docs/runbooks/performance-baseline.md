@@ -145,7 +145,21 @@ On pull requests, Rust Tests, E2E Smoke, and the five native CLI matrix jobs use
 Saves remain eligible on `main` pushes and on calls from the manually triggered Release workflow.
 A rerun of the same PR can spend more time rebuilding after a miss.
 The native CLI workflow gets no regular `main` push to seed its caches.
-The timing effect of this policy remains unmeasured.
+
+From [#1595](https://github.com/Wisdoverse/Wisdoverse-Forge/pull/1595) through
+`63282a9c`, ten ordinary pushes to `main` produced five successful Rust Tests
+jobs and five cancellations on the first attempt. The [five completed jobs](https://github.com/Wisdoverse/Wisdoverse-Forge/issues/1406#issuecomment-8119673307)
+took 1,414, 945, 1,204, 959 and 755 seconds, measured from job start to finish.
+The first saved its cache. Each of the next four restored the same primary key
+and skipped the upload. The median fell from 1,256 to 959 seconds. The commits
+and runner conditions differed, so the cache policy's contribution is unknown.
+
+The 420-second target remains open. In four jobs, workspace test execution
+plus the later clone image step alone exceeded 420 seconds. The median of
+those five sums was 494 seconds. To repeat the calculation, take the elapsed
+time from the workspace nextest summary in each job, add that job's full
+clone image step duration, then take the median. This excludes the workspace
+test build, Clippy and other steps.
 
 With read access to GitHub Actions, open a completed PR run that includes CI and CLI Platforms.
 In each affected job, confirm the restore step attempts a lookup.
