@@ -46,7 +46,7 @@
     },
     "d805ebb1763198295f46017058e41755a7ee2ed4": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_public_invite_plan_invoice_views"
     },
     "f14b3f821689402948ee608ef161c5063880a042": {
       "class": "parsing-bounds",
