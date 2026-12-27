@@ -64,6 +64,50 @@ including invitation acceptance, plan limits, and invoice totals.
 3. Runtime events are published to NATS.
 4. Rust jobs consume, persist, and rebroadcast those events to connected clients.
 
+#### Check the sidecar WAL handoff
+
+The [WAL model](models/WalHandoff.tla) starts after one successful
+[`Wal::append`](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/wal.rs#L84). It allows two sequential
+attempts. An admitted record retains its file until the broker has accepted at
+least one copy. Removing the file requires a positive acknowledgement for the
+attempt that removes it.
+
+The [live send](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/unix_socket_listener.rs#L262)
+and [drain](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/unix_socket_listener.rs#L342)
+use the same [bounded acknowledgement check](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/unix_socket_listener.rs#L319).
+[`publish_and_wait_for_ack`](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/publisher.rs#L108)
+awaits the JetStream reply before either caller can
+[remove the file](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/wal.rs#L157). Startup and periodic
+drains retry retained records. The
+[disposable broker test](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/unix_socket_listener.rs#L642)
+checks retained bytes and a retry that reaches the stream.
+
+Use Java 21 and set `TLA2TOOLS_JAR` to the absolute path of a local
+`tla2tools-1.7.4.jar` (TLC 2.19). Run from the repository root.
+
+```sh
+cd docs/architecture/models
+run_dir=$(mktemp -d)
+java -XX:+UseParallelGC -Xmx256m -cp "$TLA2TOOLS_JAR" tlc2.TLC -workers 1 \
+  -metadir "$run_dir/current" -config WalHandoff.cfg WalHandoff.tla
+```
+
+Expect 18 distinct states, an empty queue, and no invariant violation. To run
+a control, edit only a temporary copy of the [config](models/WalHandoff.cfg) and
+pass its path to `-config` with a fresh `-metadir`. Setting `Legacy = TRUE`
+reproduces the
+[old local-flush rule](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/6efb0be1d27421aa7a1dad328020f22456aab03b/rust/bins/sidecar/src/unix_socket_listener.rs#L355-L389).
+TLC reports `NoLoss` when the send is
+followed by removal before any stream acceptance. With `Legacy = FALSE`,
+replace the invariant line with `INVARIANT NeverRemoved` to witness healthy
+removal, or with `INVARIANT NoDuplicates` to witness acceptance twice after a
+reply is lost and the retained record is retried. Both probes should fail.
+
+The bounded check assumes stable files and retained stream acceptances. It
+ends at the sidecar-to-stream handoff. Pre-append loss, disk failure, stream
+expiry, overlapping attempts, broker acceptance or replies arriving after an
+attempt ends, eventual delivery, and deployed behavior are outside its scope.
+
 #### Relay event durability (best-effort boundary)
 
 Inside the agent container, the CLI relay hook (`hooks/`) forwards lifecycle and
