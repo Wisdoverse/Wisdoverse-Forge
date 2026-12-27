@@ -188,7 +188,7 @@ jobs:
           FORGE_DEPLOY_IT_NETWORK: ${{ job.services.postgres.network }}
           FORGE_DEPLOY_IT_PGHOST: postgres
         run: npm run test:integration -- --reporter=default --reporter=junit --outputFile=junit-integration.xml
-      - name: Verify deploy-release PostgreSQL coverage
+      - name: Verify PostgreSQL integration coverage
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
@@ -205,6 +205,14 @@ jobs:
               if suite.find(f"./testcase/{status}") is not None:
                   raise SystemExit(f"Deploy-release PostgreSQL suite reported a {status} result.")
           print(f"Verified {cases} deploy-release PostgreSQL cases with no skips or failures.")
+
+          backup = report.findall(
+              "./testsuite[@name='tests/integration/backup-restore.test.ts']"
+              "/testcase[@name='prop_concurrency_timing_backup_publishes_only_complete_restorable_sets']"
+          )
+          if len(backup) != 1 or any(backup[0].find(status) is not None for status in ("skipped", "failure", "error")):
+              raise SystemExit("Expected one passing PostgreSQL backup and restore property.")
+          print("Verified the PostgreSQL backup and restore property.")
           PY
       - name: Upload test results
         if: always()

@@ -146,7 +146,7 @@
     },
     "271a40e30170a5079a65188906d416d1e78ee126": {
       "class": "concurrency-timing",
-      "property": null
+      "property": "prop_concurrency_timing_backup_publishes_only_complete_restorable_sets"
     },
     "4d9480214350593cdcbb132fa2e514bd1ffd89b5": {
       "class": "state-machine",
