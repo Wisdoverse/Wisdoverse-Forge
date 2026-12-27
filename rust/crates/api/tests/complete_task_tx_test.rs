@@ -24,7 +24,8 @@ use agentforge_api::services::orchestration::OrchestrationService;
 use agentforge_api::test_support::tenant_scope_for_ids;
 use agentforge_core::{ErrorKind, TaskStatus, TenantScope};
 use agentforge_jobs::DependencyReconcileWorker;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
+use std::time::Duration;
 use uuid::Uuid;
 
 /// Seed one org + user + agent. The agent is required because
@@ -161,16 +162,37 @@ async fn complete_task_tx_commits_parent_and_children_atomically(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../db/migrations")]
-async fn completion_releases_only_fully_ready_dependency_blocks(pool: PgPool) {
-    assert_dependency_release(&pool, false).await;
+async fn prop_concurrency_timing_prerequisites_release_on_last_visible_completion(pool: PgPool) {
+    for with_parent in [true, false] {
+        for reverse_commit_order in [false, true] {
+            for overlap in [false, true] {
+                tokio::time::timeout(
+                    Duration::from_secs(10),
+                    assert_dependency_release(&pool, with_parent, reverse_commit_order, overlap),
+                )
+                .await
+                .expect("prerequisite completion and reconciliation must finish");
+            }
+        }
+    }
 }
 
-#[sqlx::test(migrations = "../db/migrations")]
-async fn overlapping_prerequisite_completions_release_dependent_once(pool: PgPool) {
-    assert_dependency_release(&pool, true).await;
+async fn finish_prerequisite(pool: &PgPool, scope: &TenantScope, id: Uuid) -> Transaction<'static, Postgres> {
+    let mut tx = pool.begin().await.expect("begin prerequisite completion");
+    OrchestrationTaskRepository::set_result_in_tx(
+        &mut tx,
+        scope,
+        id,
+        0,
+        TaskStatus::Completed,
+        serde_json::json!({ "ok": true }),
+    )
+    .await
+    .expect("complete prerequisite");
+    tx
 }
 
-async fn assert_dependency_release(pool: &PgPool, concurrent: bool) {
+async fn assert_dependency_release(pool: &PgPool, with_parent: bool, reverse_commit_order: bool, overlap: bool) {
     let (org_id, user_id, agent_id) = seed_org_with_agent(pool).await;
     let second_agent = seed_agent(pool, org_id, user_id, "second-test-agent").await;
     let first_id = Uuid::new_v4();
@@ -192,7 +214,9 @@ async fn assert_dependency_release(pool: &PgPool, concurrent: bool) {
         .await
         .expect("seed prerequisite");
     }
-    let dependency_params = serde_json::json!({ "dependency_ids": [first_id, second_id] });
+    let parent_id = with_parent.then_some(first_id);
+    let dependency_ids = if with_parent { vec![second_id] } else { vec![first_id, second_id] };
+    let dependency_params = serde_json::json!({ "dependency_ids": dependency_ids });
     let dependent_id = Uuid::new_v4();
     let approval_id = Uuid::new_v4();
     let canceled_id = Uuid::new_v4();
@@ -203,8 +227,8 @@ async fn assert_dependency_release(pool: &PgPool, concurrent: bool) {
     ] {
         sqlx::query(
             r#"INSERT INTO orchestration_tasks
-                   (id, organization_id, title, status, created_by, params, blocked_reason, requires_approval)
-               VALUES ($1, $2, 'dependent', $3, $4, $5, $6, $7)"#,
+                   (id, organization_id, title, status, created_by, params, blocked_reason, requires_approval, parent_task_id)
+               VALUES ($1, $2, 'dependent', $3, $4, $5, $6, $7, $8)"#,
         )
         .bind(id)
         .bind(org_id)
@@ -213,6 +237,7 @@ async fn assert_dependency_release(pool: &PgPool, concurrent: bool) {
         .bind(&dependency_params)
         .bind(reason)
         .bind(requires_approval)
+        .bind(parent_id)
         .execute(pool)
         .await
         .expect("seed dependent");
@@ -221,44 +246,58 @@ async fn assert_dependency_release(pool: &PgPool, concurrent: bool) {
 
     let repo = OrchestrationTaskRepository::new(pool.clone());
     let blocked = repo.find_by_id(&scope, dependent_id).await.expect("read initial dependency block");
-    let start = tokio::sync::Barrier::new(2);
-    let complete = async |id| {
-        let mut tx = pool.begin().await.expect("begin prerequisite completion");
-        if concurrent {
-            start.wait().await;
+    let assert_still_blocked = async || {
+        let task = repo.find_by_id(&scope, dependent_id).await.expect("read committed dependent");
+        assert_eq!(
+            (task.status.as_str(), task.blocked_reason.as_deref(), task.row_version),
+            ("blocked", Some("waiting_dependency"), blocked.row_version)
+        );
+    };
+    let (first, last) = if reverse_commit_order { (second_id, first_id) } else { (first_id, second_id) };
+
+    let mut first_tx = finish_prerequisite(pool, &scope, first).await;
+    if overlap {
+        let mut last_tx = finish_prerequisite(pool, &scope, last).await;
+        for (tx, id) in [(&mut first_tx, first), (&mut last_tx, last)] {
+            let released = OrchestrationTaskRepository::unblock_children_of_in_tx(tx, &scope, id)
+                .await
+                .expect("look for ready dependents before either commit");
+            assert!(released.is_empty(), "another transaction's result is still uncommitted");
         }
-        OrchestrationTaskRepository::set_result_in_tx(
-            &mut tx,
-            &scope,
-            id,
-            0,
-            TaskStatus::Completed,
-            serde_json::json!({ "ok": true }),
-        )
-        .await
-        .expect("complete prerequisite");
-        let released = OrchestrationTaskRepository::unblock_children_of_in_tx(&mut tx, &scope, id)
-            .await
-            .expect("release eligible dependents");
-        tx.commit().await.expect("commit prerequisite completion");
-        released.into_iter().map(|task| task.id).collect::<Vec<_>>()
-    };
-
-    let released = if concurrent {
-        let (mut first, second) = tokio::join!(complete(first_id), complete(second_id));
-        first.extend(second);
-        first
+        first_tx.commit().await.expect("commit first prerequisite");
+        last_tx.commit().await.expect("commit last prerequisite");
+        assert_still_blocked().await;
+        assert_eq!(DependencyReconcileWorker::tick(pool).await.expect("reconcile committed completions"), 1);
     } else {
-        assert!(complete(first_id).await.is_empty(), "one unfinished sibling must retain the block");
-        assert_eq!(task_status(pool, dependent_id).await, "blocked");
-        let released = complete(second_id).await;
-        assert_eq!(released, vec![dependent_id]);
-        released
-    };
+        let released = OrchestrationTaskRepository::unblock_children_of_in_tx(&mut first_tx, &scope, first)
+            .await
+            .expect("look for ready dependents after the first completion");
+        assert!(released.is_empty(), "one unfinished prerequisite must retain the block");
+        first_tx.commit().await.expect("commit first prerequisite");
+        assert_eq!(DependencyReconcileWorker::tick(pool).await.expect("reconcile after only one completion"), 0);
+        assert_still_blocked().await;
 
-    assert!(released.iter().all(|&id| id == dependent_id));
-    let repaired = DependencyReconcileWorker::tick(pool).await.expect("reconcile committed completions");
-    assert_eq!(released.len() as u64 + repaired, 1);
+        let mut last_tx = finish_prerequisite(pool, &scope, last).await;
+        let released = OrchestrationTaskRepository::unblock_children_of_in_tx(&mut last_tx, &scope, last)
+            .await
+            .expect("release eligible dependents before rollback");
+        assert_eq!(released.iter().map(|task| task.id).collect::<Vec<_>>(), vec![dependent_id]);
+        assert_still_blocked().await;
+        assert_eq!(task_status(pool, last).await, "working");
+        last_tx.rollback().await.expect("roll back last completion");
+        assert_still_blocked().await;
+        assert_eq!(task_status(pool, last).await, "working");
+
+        let mut retry = finish_prerequisite(pool, &scope, last).await;
+        let released = OrchestrationTaskRepository::unblock_children_of_in_tx(&mut retry, &scope, last)
+            .await
+            .expect("release eligible dependents on retry");
+        assert_eq!(released.iter().map(|task| task.id).collect::<Vec<_>>(), vec![dependent_id]);
+        retry.commit().await.expect("commit last prerequisite on retry");
+        assert_eq!(DependencyReconcileWorker::tick(pool).await.expect("reconcile successful retry"), 0);
+    }
+    assert_eq!(task_status(pool, first).await, "completed");
+    assert_eq!(task_status(pool, last).await, "completed");
     let queued = repo.find_by_id(&scope, dependent_id).await.expect("read queued dependent");
     assert_eq!(queued.status, "queued");
     assert_eq!(queued.blocked_reason, None);

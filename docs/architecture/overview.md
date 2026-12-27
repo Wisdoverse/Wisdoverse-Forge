@@ -127,6 +127,11 @@ Lifecycle order therefore follows the signed sequence rather than wall-clock
 timestamps; legacy sidecars are serialized by the same per-Agent database lock
 during a rolling upgrade.
 
+The heartbeat reports pending and dropped WAL entries alongside consecutive
+credential sync failures. A sync failure can mark the heartbeat as degraded
+with an empty WAL. A successful sync clears that count. Pending entries at
+the backlog threshold or any recorded drops can still keep health degraded.
+
 The WAL covers loss only **after** an event reaches the sidecar. It does **not**
 cover the window before the socket is available — if the sidecar is starting,
 restarting, or has been OOM-killed mid-session, a hook event emitted during that
