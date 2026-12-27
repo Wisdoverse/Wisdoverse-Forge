@@ -422,7 +422,7 @@
     },
     "9062eaf1fd2e8efcaedbff64b6b6139fccb16c21": {
       "class": "concurrency-timing",
-      "property": null
+      "property": "prop_concurrency_timing_wal_drain_requires_broker_ack"
     },
     "f5d3bc17f35d123eef80ff75219850639dc5319d": {
       "class": "state-machine",

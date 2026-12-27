@@ -83,11 +83,6 @@ fn build_health_snapshot(wal: &wal::Wal, creds_sync_errors: u64) -> publisher::H
     publisher::HealthSnapshot { degraded, reason, wal_pending: pending, wal_dropped: dropped, creds_sync_errors }
 }
 
-// The WAL drain lives in `unix_socket_listener::drain_wal` so it shares the
-// WAL-first confirmed-handoff contract (publish → bounded flush → ack only on a
-// confirmed handoff) with the live relay path, instead of acknowledging on
-// `publish()` Ok alone (F062).
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     if let Some(command) = info_command(std::env::args().skip(1)) {
@@ -149,11 +144,6 @@ async fn main() -> anyhow::Result<()> {
     // the relay-socket listener starts accepting new events.
     wal_instance.init_pending().await;
 
-    // Replay any events buffered during a previous NATS outage — but only once
-    // NATS is actually connected. Draining while disconnected would re-buffer
-    // every record and (without the confirmed-handoff contract) risk deleting
-    // them before the server confirms; the periodic drain picks them up after
-    // the connection establishes (F062).
     let pending = wal_instance.pending_count().await.unwrap_or(0);
     let startup_connected = nats_client.connection_state() == async_nats::connection::State::Connected;
     if unix_socket_listener::should_drain(startup_connected, pending) {

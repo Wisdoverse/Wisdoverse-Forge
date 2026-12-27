@@ -14,10 +14,7 @@
 //! restores the listener: it binds the socket, decodes each framed event, and
 //! **durably** publishes it through the same HMAC/NATS path native sidecar events
 //! use. Durability is **WAL-first**: the event is written to the WAL before the
-//! publish attempt and only acknowledged (removed) once the NATS server confirms
-//! receipt via `flush()`. An event accepted during a NATS reconnect window thus
-//! survives a sidecar restart/OOM — the periodic drain task (see `main.rs`)
-//! replays anything still pending when NATS returns.
+//! publish attempt and removed once JetStream acknowledges it.
 
 #[cfg(unix)]
 use std::path::Path;
@@ -41,16 +38,7 @@ use crate::wal::Wal;
 #[cfg(any(unix, windows, test))]
 const MAX_FRAME_SIZE: u32 = 10 * 1024 * 1024;
 
-/// Upper bound on the confirm-handoff `flush()` in the WAL-first relay path.
-///
-/// `async_nats::Client::flush()` resolves only once the buffered write reaches
-/// the server; while NATS is unreachable it blocks **indefinitely** (the flush
-/// observer is held until the next successful connection). Without this bound a
-/// single hook event accepted during an outage would wedge its connection task
-/// forever. On timeout we treat the flush as unconfirmed → the WAL record is
-/// KEPT and the periodic drain retries after reconnect. 5s comfortably covers a
-/// healthy round-trip while failing fast during an outage.
-const FLUSH_CONFIRM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const WAL_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Maximum number of connection-handler tasks that may run concurrently.
 ///
@@ -264,41 +252,12 @@ fn wal_record(event_type: &str, data: &serde_json::Value) -> Vec<u8> {
     serde_json::to_vec(&record).unwrap_or_default()
 }
 
-/// What to do with the WAL record after a publish+flush attempt.
 #[derive(Debug, PartialEq, Eq)]
 enum WalAction {
-    /// Server confirmed receipt — remove the buffered record.
     Ack,
-    /// Publish or flush failed — keep the record for the periodic drain to retry.
     Keep,
 }
 
-/// Pure decision for the WAL-first durability contract, factored out so the
-/// keep-vs-ack rule is exhaustively unit-testable without a live NATS server
-/// (the real `async-nats` client buffers publishes and returns `Ok` even while
-/// disconnected, so the failure branches can't be forced through the I/O path).
-///
-/// We only acknowledge — i.e. delete the durable copy — when the publish was
-/// enqueued **and** the subsequent `flush()` confirmed the server received it.
-/// Any failure leaves the record so no relay event is lost across a
-/// reconnect + restart.
-fn durable_publish_outcome(published_ok: bool, flushed_ok: bool) -> WalAction {
-    if published_ok && flushed_ok { WalAction::Ack } else { WalAction::Keep }
-}
-
-/// Durably relay one event with a **WAL-first, confirmed-handoff** contract:
-///
-/// 1. Write the replay-compatible WAL record *first* (before any publish).
-/// 2. `publish()` the event (enqueues it in the async-nats client buffer).
-/// 3. On publish success, `flush()` to confirm the NATS server accepted it.
-/// 4. Only after a confirmed flush, `acknowledge()` (delete) the WAL record.
-///
-/// On any publish or flush failure the WAL record is left in place; the periodic
-/// drain task in `main.rs` retries it once NATS reconnects. This closes the
-/// reconnect-window loss: `publish()` returns `Ok` as soon as the message is
-/// buffered in the client — *before* the server accepts it — so without the
-/// flush+WAL-first ordering an event accepted mid-reconnect would be lost if the
-/// sidecar restarted before the buffer drained.
 #[cfg(any(unix, windows))]
 async fn durably_publish(publisher: &EventPublisher, wal: &Wal, event_type: &str, data: serde_json::Value) {
     let data = match publisher.prepare_hook_event(event_type, data) {
@@ -308,8 +267,6 @@ async fn durably_publish(publisher: &EventPublisher, wal: &Wal, event_type: &str
             return;
         }
     };
-    // 1. Persist before attempting to publish so a crash after enqueue but
-    //    before flush still leaves a replayable copy.
     let record = wal_record(event_type, &data);
     let wal_path = match wal.append(&record).await {
         Ok(Some(path)) => path,
@@ -330,13 +287,11 @@ async fn durably_publish(publisher: &EventPublisher, wal: &Wal, event_type: &str
         }
     };
 
-    // 2-4. Publish, confirm the flush, and acknowledge only on a confirmed
-    //       handoff; otherwise keep the record for the periodic drain to retry.
     match attempt_durable_publish(publisher, event_type, data).await {
         WalAction::Ack => {
-            tracing::debug!(event_type, "Relay event published and flushed");
+            tracing::debug!(event_type, "JetStream acknowledged relay event");
             if let Err(err) = wal.acknowledge(&wal_path).await {
-                tracing::warn!(error = %err, event_type, "Relay event delivered but WAL ack failed — drain will re-send the same event identity");
+                tracing::warn!(error = %err, event_type, "JetStream acknowledged relay event but WAL cleanup failed — drain will re-send the same event identity");
             }
         }
         WalAction::Keep => {
@@ -345,66 +300,55 @@ async fn durably_publish(publisher: &EventPublisher, wal: &Wal, event_type: &str
     }
 }
 
-/// Publish one event and confirm the handoff, returning whether its WAL record
-/// should be [`WalAction::Ack`]'d (deleted) or [`WalAction::Keep`]'d (retried).
-///
-/// Shared by the live relay path ([`durably_publish`]) and the WAL drain
-/// ([`drain_wal`]) so both honour the identical confirmed-handoff rule: a record
-/// is acknowledged only when `publish()` enqueued **and** the bounded `flush()`
-/// confirmed the server received it. `data` is consumed by the publish.
-async fn attempt_durable_publish(publisher: &EventPublisher, event_type: &str, data: serde_json::Value) -> WalAction {
-    // Publish enqueues into the async-nats client buffer (returns Ok even while
-    // disconnected, which is exactly why the flush confirmation below matters).
-    let published_ok = match publisher.publish(event_type, data).await {
-        Ok(()) => true,
-        Err(err) => {
-            tracing::warn!(error = %err, event_type, "Relay publish failed — leaving event in WAL for drain");
-            false
-        }
-    };
+type PublishResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
-    // Flush to confirm the server received the buffered message. Bounded by a
-    // timeout because flush() blocks indefinitely while NATS is unreachable — a
-    // timeout means "unconfirmed", so the WAL record is kept.
-    let flushed_ok = if published_ok {
-        match tokio::time::timeout(FLUSH_CONFIRM_TIMEOUT, publisher.flush()).await {
-            Ok(Ok(())) => true,
-            Ok(Err(err)) => {
-                tracing::warn!(error = %err, event_type, "Relay flush failed — leaving event in WAL for drain");
-                false
-            }
-            Err(_elapsed) => {
-                tracing::warn!(
-                    event_type,
-                    timeout_secs = FLUSH_CONFIRM_TIMEOUT.as_secs(),
-                    "Relay flush timed out (NATS unreachable) — leaving event in WAL for drain"
-                );
-                false
-            }
-        }
-    } else {
-        false
-    };
-
-    durable_publish_outcome(published_ok, flushed_ok)
+trait WalPublisher {
+    fn publish_and_wait_for_ack(
+        &self,
+        event_type: &str,
+        data: serde_json::Value,
+    ) -> impl std::future::Future<Output = PublishResult> + Send;
 }
 
-/// Drain the WAL through `publisher` with the **same** WAL-first confirmed-handoff
-/// contract as [`durably_publish`]: each buffered event is published, the flush
-/// is confirmed, and the record is acknowledged (deleted) only on a confirmed
-/// handoff — otherwise it is left for the next drain.
-///
-/// Shared by the startup replay and the periodic drain in `main.rs`. Previously
-/// the drain acknowledged on `publish()` Ok alone, which re-opened the
-/// reconnect-window loss the WAL exists to prevent: a publish buffered during a
-/// NATS outage was deleted from the WAL and then lost if NATS dropped before the
-/// server confirmed (F062).
+impl WalPublisher for EventPublisher {
+    async fn publish_and_wait_for_ack(&self, event_type: &str, data: serde_json::Value) -> PublishResult {
+        EventPublisher::publish_and_wait_for_ack(self, event_type, data).await
+    }
+}
+
+async fn attempt_durable_publish(
+    publisher: &impl WalPublisher,
+    event_type: &str,
+    data: serde_json::Value,
+) -> WalAction {
+    match tokio::time::timeout(WAL_ACK_TIMEOUT, publisher.publish_and_wait_for_ack(event_type, data)).await {
+        Ok(Ok(())) => WalAction::Ack,
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, event_type, "JetStream publish was not acknowledged — keeping WAL record");
+            WalAction::Keep
+        }
+        Err(_) => {
+            tracing::warn!(
+                event_type,
+                timeout_secs = WAL_ACK_TIMEOUT.as_secs(),
+                "JetStream acknowledgment timed out — keeping WAL record"
+            );
+            WalAction::Keep
+        }
+    }
+}
+
+/// Retry eligible WAL records during startup and periodic drain.
 pub(crate) async fn drain_wal(wal: &Wal, publisher: &EventPublisher) {
+    drain_wal_with_publisher(wal, publisher).await;
+}
+
+async fn drain_wal_with_publisher(wal: &Wal, publisher: &impl WalPublisher) {
     // Skip records younger than the confirm-handoff timeout: the live relay path
     // may still be publishing them, and re-publishing here would duplicate the
     // event (F066). A record the live path failed to confirm ages past this
     // window and is retried on a later drain.
-    let entries = match wal.replay_older_than(FLUSH_CONFIRM_TIMEOUT).await {
+    let entries = match wal.replay_older_than(WAL_ACK_TIMEOUT).await {
         Ok(entries) => entries,
         Err(err) => {
             tracing::warn!(error = %err, "Failed to read WAL for drain");
@@ -559,21 +503,6 @@ mod tests {
         assert_eq!(RELAY_SOCKET_PATH, "/tmp/agentforge-relay.sock");
     }
 
-    #[test]
-    fn durable_publish_outcome_acks_only_on_publish_and_flush() {
-        // The WAL record is removed *only* when the event was both enqueued and
-        // the flush confirmed the server received it. Any failure keeps it so
-        // the periodic drain retries — no relay event is lost on reconnect.
-        assert_eq!(durable_publish_outcome(true, true), WalAction::Ack);
-        assert_eq!(durable_publish_outcome(true, false), WalAction::Keep); // flush failed
-        assert_eq!(durable_publish_outcome(false, true), WalAction::Keep); // publish failed (flush n/a)
-        assert_eq!(durable_publish_outcome(false, false), WalAction::Keep); // both failed
-    }
-
-    /// The WAL-first durability record shape: what `durably_publish()` writes
-    /// before every publish must round-trip through `main.rs`'s drain reader.
-    /// We exercise the WAL leg directly here (the keep-vs-ack decision is
-    /// covered exhaustively by `durable_publish_outcome_acks_only_on_publish_and_flush`).
     #[tokio::test]
     async fn wal_buffering_round_trips_through_drain_shape() {
         let tmp = tempfile::tempdir().unwrap();
@@ -594,15 +523,9 @@ mod tests {
         assert_eq!(parsed["payload"]["data"]["id"], "e1");
     }
 
-    /// WAL-first contract over a real Unix socket against an **unroutable** NATS
-    /// client: `publish()` buffers and returns Ok, but `flush()` can never
-    /// confirm delivery, so the WAL record is KEPT (pending stays 1) and the
-    /// periodic drain will retry it. This is exactly the reconnect-window
-    /// scenario the fix protects: an event accepted while NATS is unreachable is
-    /// never silently dropped.
     #[cfg(unix)]
     #[tokio::test]
-    async fn handle_connection_keeps_wal_record_when_flush_cannot_confirm() {
+    async fn handle_connection_keeps_wal_record_without_broker_ack() {
         use tokio::io::AsyncWriteExt;
 
         let tmp = tempfile::tempdir().unwrap();
@@ -611,7 +534,7 @@ mod tests {
         let client = async_nats::ConnectOptions::new()
             .connection_timeout(std::time::Duration::from_millis(50))
             .retry_on_initial_connect()
-            .connect("nats://127.0.0.1:1") // unroutable: publish buffers, flush never confirms
+            .connect("nats://127.0.0.1:1")
             .await
             .expect("lazy connect builds a client without contacting the server");
         let publisher = Arc::new(EventPublisher::new(
@@ -640,49 +563,81 @@ mod tests {
         drop(client_stream);
 
         assert!(server.await.unwrap().is_ok());
-        // Flush could not confirm against the unroutable server → record stays.
         assert_eq!(wal.pending_count().await.unwrap(), 1);
     }
 
-    /// F062: the WAL **drain** must honour the same confirmed-handoff contract as
-    /// the live relay path. Against an unroutable NATS client `publish()` buffers
-    /// and returns Ok but `flush()` never confirms, so a drained record must be
-    /// KEPT (pending stays 1) — not deleted on publish-Ok alone, which would lose
-    /// the event if NATS dropped before the server confirmed.
     #[tokio::test]
-    async fn drain_wal_keeps_record_when_flush_cannot_confirm() {
+    async fn prop_concurrency_timing_wal_drain_requires_broker_ack() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::sync::Notify;
+
+        #[derive(Default)]
+        struct ControlledPublisher {
+            events: Mutex<Vec<(String, serde_json::Value)>>,
+            publish_started: Notify,
+            release_ack: Notify,
+            confirm: AtomicBool,
+        }
+
+        impl WalPublisher for ControlledPublisher {
+            async fn publish_and_wait_for_ack(&self, event_type: &str, data: serde_json::Value) -> PublishResult {
+                self.events.lock().unwrap().push((event_type.to_owned(), data));
+                self.publish_started.notify_one();
+                self.release_ack.notified().await;
+                if self.confirm.load(Ordering::Relaxed) {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other("test broker did not acknowledge publish").into())
+                }
+            }
+        }
+
         let tmp = tempfile::tempdir().unwrap();
         let wal = Wal::new(Some(tmp.path().to_str().unwrap()));
+        let data = serde_json::json!({"sessionId": "s1", "id": "e1"});
+        let record = wal_record("session_start", &data);
+        let path = wal.append(&record).await.unwrap().expect("WAL has capacity");
+        let timestamp = (chrono::Utc::now() - chrono::Duration::hours(1)).timestamp_nanos_opt().unwrap();
+        let aged = tmp.path().join(format!("{timestamp}.json"));
+        tokio::fs::rename(path, &aged).await.unwrap();
+        assert_eq!(wal.replay_older_than(WAL_ACK_TIMEOUT).await.unwrap(), vec![(aged.clone(), record.clone())]);
 
-        // Seed one buffered event in the drain-compatible record shape.
-        let record = wal_record("session_start", &serde_json::json!({"sessionId": "s1", "id": "e1"}));
-        wal.append(&record).await.unwrap();
-        assert_eq!(wal.pending_count().await.unwrap(), 1, "seeded one WAL record");
-
-        let client = async_nats::ConnectOptions::new()
-            .connection_timeout(std::time::Duration::from_millis(50))
-            .retry_on_initial_connect()
-            .connect("nats://127.0.0.1:1") // unroutable: publish buffers, flush never confirms
+        let publisher = ControlledPublisher::default();
+        for (reply, expected_publishes) in [(None, 1), (Some(false), 2), (Some(true), 3)] {
+            publisher.confirm.store(reply == Some(true), Ordering::Relaxed);
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                tokio::join!(drain_wal_with_publisher(&wal, &publisher), async {
+                    publisher.publish_started.notified().await;
+                    assert_eq!(
+                        *publisher.events.lock().unwrap(),
+                        vec![("session_start".into(), data.clone()); expected_publishes]
+                    );
+                    assert_eq!(tokio::fs::read(&aged).await.unwrap(), record);
+                    assert_eq!((wal.pending_cached(), wal.pending_count().await.unwrap()), (1, 1));
+                    if reply.is_some() {
+                        publisher.release_ack.notify_one();
+                    }
+                });
+            })
             .await
-            .expect("lazy connect builds a client without contacting the server");
-        let publisher = EventPublisher::new(
-            client,
-            "00000000-0000-0000-0000-000000000001".to_string(),
-            "test-secret",
-            Some("claude".to_string()),
-            agentforge_core::RuntimeKind::Cli,
-        );
+            .expect("drain must attempt the aged event");
 
-        drain_wal(&wal, &publisher).await;
+            if reply == Some(true) {
+                assert!(!tokio::fs::try_exists(&aged).await.unwrap());
+                assert_eq!((wal.pending_cached(), wal.pending_count().await.unwrap()), (0, 0));
+            } else {
+                assert_eq!(tokio::fs::read(&aged).await.unwrap(), record);
+                assert_eq!((wal.pending_cached(), wal.pending_count().await.unwrap()), (1, 1));
+            }
+        }
 
-        assert_eq!(
-            wal.pending_count().await.unwrap(),
-            1,
-            "drain must keep the record when the flush cannot confirm delivery"
-        );
+        drain_wal_with_publisher(&wal, &publisher).await;
+        assert_eq!(publisher.events.lock().unwrap().len(), 3);
+        assert_eq!((wal.pending_cached(), wal.pending_count().await.unwrap()), (0, 0));
     }
 
-    #[cfg(feature = "nats-test")]
+    #[cfg(all(feature = "nats-test", any(unix, windows)))]
     #[tokio::test]
     async fn prop_idempotency_dedup_wal_drain_defers_live_records() -> anyhow::Result<()> {
         let url = std::env::var("NATS_TEST_URL").expect("set NATS_TEST_URL to a disposable JetStream broker");
@@ -692,6 +647,20 @@ mod tests {
         let stream_name = format!("WAL_DRAIN_{}", id.simple());
         let subject = format!("events.ingest.cli.{id}");
         let barrier = format!("test.wal-drain.{id}");
+        let publisher =
+            EventPublisher::new(client, id.to_string(), "test-secret", None, agentforge_core::RuntimeKind::Cli);
+        let tmp = tempfile::tempdir()?;
+        let wal = Wal::new(Some(tmp.path().to_str().unwrap()));
+        let data = serde_json::json!({"sessionId": "s1", "id": "missing-stream"});
+        let record = wal_record("session_start", &data);
+        let path = wal.append(&record).await?.expect("WAL has capacity");
+        let timestamp = (chrono::Utc::now() - chrono::Duration::hours(1)).timestamp_nanos_opt().unwrap();
+        let aged = tmp.path().join(format!("{timestamp}.json"));
+        tokio::fs::rename(path, &aged).await?;
+        drain_wal(&wal, &publisher).await;
+        assert_eq!((wal.pending_cached(), wal.pending_count().await?), (1, 1));
+        assert_eq!(tokio::fs::read(&aged).await?, record);
+
         let stream = js
             .create_stream(async_nats::jetstream::stream::Config {
                 name: stream_name.clone(),
@@ -700,9 +669,24 @@ mod tests {
                 ..Default::default()
             })
             .await?;
-        let publisher =
-            EventPublisher::new(client, id.to_string(), "test-secret", None, agentforge_core::RuntimeKind::Cli);
-        let mut next_sequence = 1;
+        drain_wal(&wal, &publisher).await;
+        assert_eq!((wal.pending_cached(), wal.pending_count().await?), (0, 0));
+        assert!(!tokio::fs::try_exists(&aged).await?);
+        drain_wal(&wal, &publisher).await;
+        let marker = js.publish(barrier.clone(), Default::default()).await?.await?.sequence;
+        assert_eq!(marker, 2, "one accepted event before the marker");
+        let message = stream.get_raw_message(1).await?;
+        let event: serde_json::Value = serde_json::from_slice(&message.payload)?;
+        assert_eq!(event["payload"], serde_json::json!({"event_type": "session_start", "data": data}));
+        let live = serde_json::json!({"sessionId": "s1", "id": "live-path"});
+        durably_publish(&publisher, &wal, "tool_result", live.clone()).await;
+        assert_eq!((wal.pending_cached(), wal.pending_count().await?), (0, 0));
+        let message = stream.get_raw_message(marker + 1).await?;
+        let event: serde_json::Value = serde_json::from_slice(&message.payload)?;
+        assert_eq!(event["payload"], serde_json::json!({"event_type": "tool_result", "data": live}));
+        let next_marker = js.publish(barrier.clone(), Default::default()).await?.await?.sequence;
+        assert_eq!(next_marker, marker + 2);
+        let mut next_sequence = next_marker + 1;
 
         const RECORDS: u64 = 4;
         for mask in 0..(1 << RECORDS) {
@@ -752,7 +736,7 @@ mod tests {
     /// End-to-end frame I/O over a real Unix socket: a client writes a framed
     /// event, the listener accepts it, decodes it, and `handle_connection`
     /// completes without panicking. (WAL retention under the WAL-first contract
-    /// is asserted by `handle_connection_keeps_wal_record_when_flush_cannot_confirm`.)
+    /// is asserted by `handle_connection_keeps_wal_record_without_broker_ack`.)
     #[cfg(unix)]
     #[tokio::test]
     async fn handle_connection_processes_valid_frame() {
