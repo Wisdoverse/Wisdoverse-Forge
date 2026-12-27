@@ -14,6 +14,9 @@ lean -j1 -DwarningAsError=true Schema.lean
 lean -j1 -DwarningAsError=true TaskWrites.lean
 lean -j1 -DwarningAsError=true Delivery.lean
 lean -j1 -DwarningAsError=true TaskStatus.lean
+lean -j1 -DwarningAsError=true Browser.lean
+lean -j1 -DwarningAsError=true Subjects.lean
+lean -j1 -DwarningAsError=true Review.lean
 lean -j1 -DwarningAsError=true Bounds.lean
 lean -j1 -DwarningAsError=true Catalog.lean
 lean -j1 -DwarningAsError=true Scope.lean
@@ -158,6 +161,43 @@ to the [initial lane](../../../../rust/crates/core/src/orchestration_view.rs)
 under both write policies, across all 16 combinations of missing input, approval,
 parent and dependency flags. Run the [database tests](../../../../rust/crates/api/tests/orchestration_blocked_reasons_test/retry.rs)
 to check stored metadata, conflicting writes and dispatch.
+
+## Browser forms and imports
+
+[Browser.lean](Browser.lean) checks a single submission of the
+[Task](../../../../src/app/features/board/TaskFormModal.tsx) and
+[Agent](../../../../src/app/features/agents/CreateAgentModal.tsx) forms against
+the [shared names](../../../../tests/support/fixtures/modal-name-cases.ts).
+An empty Task title and a whitespace-only title both block creation but
+reach different error paths. [Creating an Agent](../../../../src/app/entities/agent/model/agents.store.ts)
+can succeed while the separate Container CLI start fails. In that case the
+dialog stays open. Use the UI tests for focus, rendering and actual requests.
+
+For resolved imports, each cross-layer edge accepted by the
+[boundary check](../../../../scripts/check-fsd-boundaries.mjs) decreases layer
+rank. A path with such an edge cannot form a cycle. Same-layer paths can
+still cycle. File discovery, import extraction and resolution need the checker.
+
+## Agent subject templates
+
+[Subjects.lean](Subjects.lean) compares all four lists from the
+[permission builder](../../../../rust/crates/api/src/services/auth_callout/perms.rs)
+with the expected templates for each runtime kind. It checks which workload
+entries carry the Agent ID and kind, which legacy entries stay available and
+which entries are shared. IDs are distinct typed values. The proof covers
+the template structure. UUID formatting and broker enforcement need separate tests.
+
+## Review decisions
+
+[Review.lean](Review.lean) starts after the [verdict checks](../../../../rust/crates/orchestrator/src/review/verdict.rs).
+Approval completes the task and preserves prior comments. Rejection changes
+both statuses and adds one comment with its actor and text and no file or line.
+If the task update fails, the original rows and comments remain unchanged.
+
+This assumes an atomic [transaction](../../../../rust/crates/orchestrator/src/review/store.rs)
+and successful remaining operations. The append describes the new comment,
+with no guarantee about SQL read order. The [database tests](../../../../rust/crates/orchestrator/tests/review_verdict_tx.rs)
+exercise rollback. Concurrent edits and post-commit audit remain separate.
 
 ## Integer limits
 
