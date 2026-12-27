@@ -367,6 +367,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prop_human_review_signal_updates_only_the_selected_workflow_node() {
+        let local_ids = ["node-a", "node-b", "node-c"];
+        for members in 1..(1 << local_ids.len()) {
+            let nodes: Vec<_> = local_ids
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| members & (1 << index) != 0)
+                .map(|(_, id)| test_node(id, "wf-1"))
+                .collect();
+            for target in local_ids {
+                for (decision, expected_status, expected_error) in [
+                    (Decision::Approve, NodeStatus::Completed, None),
+                    (Decision::Reject, NodeStatus::Failed, Some("needs changes")),
+                ] {
+                    let (service, store) = service_with(nodes.clone());
+                    let signal = SignalRequest {
+                        node_id: Some(target.to_string()),
+                        decision: Some(decision),
+                        comment: Some("needs changes".to_string()),
+                    };
+                    let result = service.signal_workflow("wf-1", "org-a", signal).await;
+                    let mut expected = nodes.clone();
+                    if let Some(selected) = expected.iter_mut().find(|node| node.id == target) {
+                        result.expect("local review node must accept its decision");
+                        selected.status = expected_status;
+                        selected.error = expected_error.map(str::to_string);
+                    } else {
+                        assert!(matches!(result, Err(WorkflowError::NotFound)), "{target}: {result:?}");
+                    }
+                    let actual = store.get_nodes("wf-1").await.unwrap();
+                    assert_eq!(
+                        serde_json::to_value(actual).unwrap(),
+                        serde_json::to_value(expected).unwrap(),
+                        "membership {members:b}, target {target}, decision {decision:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn rerun_from_failed_resets_nodes_to_pending() {
         // A failed workflow carries completed/failed node state from the prior
         // run; re-running must reset every node to pending so the DB/UI agree

@@ -154,6 +154,9 @@ this pre-socket window. (See issue #893 / F067.)
 4. Workflow activities call the Rust API internal MCP endpoint to create sessions, send prompts, and poll status.
 5. The orchestrator updates workflow state and exposes run, status, cancel, signal, and history APIs.
 
+A human review signal applies its decision to the selected node in the workflow.
+If the workflow does not contain that node, the service returns `NotFound` and leaves the node list intact.
+
 ## Deployment Topologies
 
 | Topology                    | Description                                                                               | Typical Command Path                   |
