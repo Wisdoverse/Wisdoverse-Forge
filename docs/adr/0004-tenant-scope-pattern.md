@@ -140,57 +140,52 @@ refresh runs the same query and re-issues only the axes that are still readable,
 so the reconnect gets a narrower scope instead of being refused. See the
 [threat model](../security/threat-model.md#websocket).
 
-### Retention write inventory
-
-The [retention write inventory](../../rust/crates/api/tests/fixtures/retention-write-inventory.tsv)
-covers the three instance-wide deletes in
-`rust/crates/api/src/repositories/retention.rs`. Its first row records the
-`production-module` SHA-256 of the Rust tokens after removing top-level test-only
-items. Each later row records the owning method and binding, operation, table,
-SHA-256 of the full let statement's Rust tokens, and reason for running across
-organizations.
-
-Run `cargo test -p agentforge-api --test route_ddd_boundary_test retention_`
-from `rust/`. When the test reports drift, review the entire production module,
-including any new helper calls or indirect writes, before updating fingerprints.
-The test pairs each top-level let binding in an impl method with one row.
-Reviewers verify the operation, table, and reason from the source. If a change
-introduces a write outside that shape or multiple targets at one binding,
-extend the inventory and guard before accepting the new module fingerprint.
-
-### Plugin write inventory
-
-The [plugin write inventory](../../rust/crates/api/tests/fixtures/plugin-write-inventory.tsv)
-covers the plugin table update and delete and the Agent override delete and
-conflict update in `rust/crates/api/src/repositories/plugin.rs`. It records the
-plain plugin creation INSERT separately because it creates a row without an
-update or conflict branch.
-
-From `rust/`, run
-`cargo test -p agentforge-api --test route_ddd_boundary_test plugin_inventory_`.
-Both tests should pass. The guard checks the operation and table in the
-module's direct SQLx literals and pins the write methods, including their
-binds, as well as the complete production module. When changing a query or
-its callers, review its organization authority and recorded reason before
-refreshing either fingerprint. The guard detects source drift. PostgreSQL
-behavior and the authority behind the bindings require separate verification.
-
-### Identity, resource, project and workspace inventory
+### Repository scope inventory
 
 The [scope inventory](../../rust/crates/api/tests/fixtures/repository-scope-inventory.tsv)
-covers the twelve production files in `identity/`, `resource/`, `project.rs`
-and `workspace.rs`. Its 85 direct SQLx sites include 25 mutations, 13 plain
-inserts, one insert with `ON CONFLICT DO NOTHING`, 43 reads and three
-savepoint commands. The retention, plugin and scope inventories together
-cover 14 of 73 production repository files in this revision.
+covers 73 production repository files, including modules with no direct SQL.
+It records 571 operation and target rows from 569 SQLx query and builder sites,
+including 178 UPDATE, DELETE and conflict-update targets. The quarantine
+statement updates tasks and runs and deletes outbox entries. Each target has
+its own record. The inventory pins the production tokens of each module
+and records the operation, target, fingerprint, class and review reason
+at each site.
 
-From `rust/`, run
-`cargo test -p agentforge-api --test route_ddd_boundary_test repository_scope_inventory_`.
+The plugin rows record organization-scoped updates, deletes and override
+upserts. The plain plugin creation INSERT records the authenticated
+organization written into the new row. The three retention deletes have
+instance-wide lifecycle authority from the server retention schedule. The
+analytics purge keeps browser observations with a recent matching session
+start. The inventory records that query against the retention method and
+pins its materialized CTE, target and binds.
+
+The inbox repository delegates to the database crate. Agent work admission
+and task dependency release also delegate to other crates. These totals count
+API repository sites.
+
+With the repository's Rust toolchain installed, run
+`cargo test -p agentforge-api --test route_ddd_boundary_test inventory` from
+`rust/`. The command should pass the scope, plugin and retention inventory tests.
+
 Use the SQL call's ordinal within its method or free function to review each
-site. The guard checks direct SQL literal shapes and pins the owner including
-its binds. Before refreshing a module fingerprint, review its statements,
-helpers and callers. Check actual bind provenance and confirm the operation,
-target and disposition, including writes inside CTEs.
+site. Multi-target statements append the target ordinal after a period.
+The guard checks reviewed literal and CTE shapes. It fingerprints SQL
+owners and their binds, the declarations of referenced local literal
+constants, and the named dependencies of the approved formats and builders.
+Adding a format, builder or interpolation caller requires review of its SQL
+and dependency records. Before renewing a fingerprint, check the operation,
+all targets, actual bind provenance and the source of every SQL fragment.
+
+SQL construction and write authority are independent checks. A statement
+can have a pinned SQL shape while depending on a platform admin or worker to
+select its target. The clone attempt lifecycle uses stored attempt IDs and
+operation-specific state checks. The project mirror binds the stored
+attempt's project and organization and updates only a live project.
+The queued task read ranks the organization's queued tasks by Agent lane,
+then returns positions for the requested task IDs. The analytics snapshot
+refresh has deployment-wide authority and is recorded separately from its
+metadata updates. This finite source inventory leaves caller completeness,
+database behavior and repository hardening under separate verification.
 
 Actor membership permits organization updates where the authenticated user
 currently has an owner or admin role in the target organization.
@@ -203,6 +198,10 @@ These entries record existing behavior and leave repository-level hardening
 open under #1358. PostgreSQL tests are required to establish foreign and
 absent outcomes, unchanged unrelated rows and authorized persistence.
 Invite redemption transaction consistency is a separate behavior question.
+
+The `parent-checked` entries for skill–Agent links and task review checks
+record organization checks on the INSERT input. Organization authority over
+the existing conflict row remains open under #1358.
 
 ## Consequences
 

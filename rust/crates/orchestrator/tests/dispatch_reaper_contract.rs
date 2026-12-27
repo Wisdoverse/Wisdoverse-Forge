@@ -11,6 +11,8 @@
 //! - Multi-org sweep: the reaper is global (not tenant-scoped)
 
 use agentforge_orchestrator::dispatch_reaper::DispatchReaperWorker;
+use agentforge_orchestrator::task::{PgTaskStore, Store, TaskError};
+use sqlx::PgPool;
 
 #[sqlx::test(migrations = "./migrations")]
 async fn reaps_only_stale_non_terminal_dispatches(pool: sqlx::PgPool) {
@@ -228,93 +230,137 @@ async fn tick_drains_backlog_larger_than_one_batch(pool: sqlx::PgPool) {
     assert_eq!(remaining, 0, "no stuck dispatch may be left behind after a single tick");
 }
 
-/// F039: reaping a stuck dispatch must close the loop on the owning task. A
-/// task parked in `assigned` (its dispatch never started) is reset to `pending`
-/// so it is re-dispatchable, in the same atomic pass that fails the dispatch.
-/// A `working` task (agent actively on it) and tasks whose dispatch was NOT
-/// reaped must be left untouched.
+const LIFECYCLE_ORG: &str = "org-lifecycle";
+
+async fn seed_dispatch_owner(pool: &PgPool) -> String {
+    sqlx::query_scalar(
+        "INSERT INTO participants (type, display_name, agent_session_id, org_id)
+         VALUES ('agent', 'Dispatch Agent', 'owner-session', $1) RETURNING id::text",
+    )
+    .bind(LIFECYCLE_ORG)
+    .fetch_one(pool)
+    .await
+    .expect("seed dispatch owner")
+}
+
+async fn seed_dispatch_case(pool: &PgPool, owner: &str, state: &str, status: &str, age: i32) -> (String, String) {
+    let task: String = sqlx::query_scalar(
+        "INSERT INTO tasks (title, state, created_by, assigned_to, org_id)
+         VALUES ('Dispatch work', $1, $2::uuid, $2::uuid, $3) RETURNING id::text",
+    )
+    .bind(state)
+    .bind(owner)
+    .bind(LIFECYCLE_ORG)
+    .fetch_one(pool)
+    .await
+    .expect("seed owning task");
+    let dispatch = sqlx::query_scalar(
+        "INSERT INTO task_dispatches (task_id, org_id, status, last_error, session_id, updated_at)
+         VALUES ($1, $2, $3, CASE WHEN $3 = 'failed' THEN 'spawn_failed' END,
+                 CASE WHEN $3 = 'started' THEN 'started-session' END, NOW() - make_interval(mins => $4))
+         RETURNING id::text",
+    )
+    .bind(&task)
+    .bind(LIFECYCLE_ORG)
+    .bind(status)
+    .bind(age)
+    .fetch_one(pool)
+    .await
+    .expect("seed dispatch case");
+    (task, dispatch)
+}
+
+async fn lifecycle_snapshot(pool: &PgPool) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT row_to_json(t)::text, row_to_json(d)::text
+         FROM tasks t JOIN task_dispatches d ON t.id::text = d.task_id AND t.org_id = d.org_id
+         WHERE t.org_id = $1 ORDER BY t.id",
+    )
+    .bind(LIFECYCLE_ORG)
+    .fetch_all(pool)
+    .await
+    .expect("read all task and dispatch fields")
+}
+
 #[sqlx::test(migrations = "./migrations")]
-async fn reaped_dispatch_resets_owning_assigned_task_to_pending(pool: sqlx::PgPool) {
-    let participant_id = "22222222-2222-2222-2222-222222222222";
-    // assigned task with a stale dispatch — should be reset to pending.
-    let assigned_task = "11111111-1111-1111-1111-111111111111";
-    // working task with a stale dispatch — must NOT be reset (agent is on it).
-    let working_task = "33333333-3333-3333-3333-333333333333";
-    // assigned task whose dispatch is fresh — must NOT be reset (not reaped).
-    let fresh_task = "44444444-4444-4444-4444-444444444444";
+async fn prop_state_machine_dispatch_timeout_reconciles_only_assigned_tasks(pool: PgPool) {
+    let owner = seed_dispatch_owner(&pool).await;
+    let store = PgTaskStore::new(pool.clone());
+    let mut cases = Vec::new();
+    for status in ["queued", "starting", "started", "failed"] {
+        for age in [59, 61] {
+            for task_state in ["assigned", "working"] {
+                let (task, _) = seed_dispatch_case(&pool, &owner, task_state, status, age).await;
+                cases.push((status, age, task_state, task));
+            }
+        }
+    }
 
-    sqlx::query(
-        "INSERT INTO participants (id, type, display_name, agent_session_id, org_id)
-         VALUES ($1::uuid, 'agent', 'Recon Agent', 'sess-recon', 'org-recon')",
-    )
-    .bind(participant_id)
-    .execute(&pool)
-    .await
-    .expect("seed participant");
+    let outcome = DispatchReaperWorker::tick(&pool, 3600).await.expect("reap dispatches");
+    assert_eq!(outcome.dispatches_reaped, 4);
+    for (status, age, task_state, task) in cases {
+        let scenario = (status, age, task_state);
+        let reaped = matches!(status, "queued" | "starting") && age == 61;
+        let reset = reaped && task_state == "assigned";
+        let dispatch = store.get_dispatch(&task, LIFECYCLE_ORG).await.expect("load dispatch");
+        let error = if reaped { Some("dispatch_timeout") } else { (status == "failed").then_some("spawn_failed") };
+        assert_eq!(dispatch.status, if reaped { "failed" } else { status }, "{scenario:?}");
+        assert_eq!(dispatch.last_error.as_deref(), error, "{scenario:?}");
+        assert_eq!(dispatch.session_id.as_deref(), (status == "started").then_some("started-session"), "{scenario:?}");
+        assert_eq!(dispatch.attempt, 1, "{scenario:?}");
 
-    for (tid, state) in [(assigned_task, "assigned"), (working_task, "working"), (fresh_task, "assigned")] {
-        sqlx::query(
-            "INSERT INTO tasks (id, title, state, created_by, org_id)
-             VALUES ($1::uuid, 'Recon Task', $2, $3::uuid, 'org-recon')",
+        let (state, assigned_to, title, timestamp_changed): (String, String, String, bool) = sqlx::query_as(
+            "SELECT state, assigned_to::text, title, updated_at > created_at FROM tasks WHERE id = $1::uuid",
         )
-        .bind(tid)
-        .bind(state)
-        .bind(participant_id)
-        .execute(&pool)
+        .bind(&task)
+        .fetch_one(&pool)
         .await
-        .expect("seed task");
+        .expect("load task");
+        assert_eq!(state, if reset { "pending" } else { task_state }, "{scenario:?}");
+        assert_eq!(
+            (assigned_to, title, timestamp_changed),
+            (owner.clone(), "Dispatch work".to_string(), reset),
+            "{scenario:?}"
+        );
     }
+    assert_eq!(outcome.tasks_reconciled, 2);
 
-    // Stale dispatches for the assigned + working tasks (both reaped); fresh
-    // dispatch for fresh_task (not reaped).
-    for (tid, age) in [(assigned_task, "2 hours"), (working_task, "2 hours")] {
-        sqlx::query(&format!(
-            "INSERT INTO task_dispatches (task_id, org_id, status, updated_at)
-             VALUES ($1, 'org-recon', 'starting', NOW() - INTERVAL '{age}')"
-        ))
-        .bind(tid)
-        .execute(&pool)
-        .await
-        .expect("seed stale dispatch");
+    let snapshot = lifecycle_snapshot(&pool).await;
+    let again = DispatchReaperWorker::tick(&pool, 3600).await.expect("repeat reap");
+    assert_eq!((again.dispatches_reaped, again.tasks_reconciled), (0, 0));
+    assert_eq!(lifecycle_snapshot(&pool).await, snapshot);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn prop_state_machine_timed_out_dispatch_rejects_late_start(pool: PgPool) {
+    let owner = seed_dispatch_owner(&pool).await;
+    let store = PgTaskStore::new(pool.clone());
+    let mut expired = Vec::new();
+    for status in ["queued", "starting"] {
+        for task_state in ["assigned", "working"] {
+            expired.push(seed_dispatch_case(&pool, &owner, task_state, status, 61).await);
+        }
     }
-    sqlx::query(
-        "INSERT INTO task_dispatches (task_id, org_id, status, updated_at)
-         VALUES ($1, 'org-recon', 'starting', NOW())",
-    )
-    .bind(fresh_task)
-    .execute(&pool)
-    .await
-    .expect("seed fresh dispatch");
+    let (fresh_task, fresh) = seed_dispatch_case(&pool, &owner, "assigned", "starting", 59).await;
+    let outcome = DispatchReaperWorker::tick(&pool, 3600).await.expect("reap dispatches");
+    assert_eq!(outcome.dispatches_reaped, 4);
 
-    let outcome = DispatchReaperWorker::tick(&pool, 3600).await.expect("tick should succeed");
-    assert_eq!(outcome.dispatches_reaped, 2, "the two stale dispatches (assigned + working) are reaped");
-    assert_eq!(outcome.tasks_reconciled, 1, "only the assigned task is reset to pending");
-
-    let assigned_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id = $1::uuid")
-        .bind(assigned_task)
-        .fetch_one(&pool)
+    store
+        .update_dispatch(&fresh, LIFECYCLE_ORG, "started", None, Some("fresh-session"))
         .await
-        .expect("fetch assigned task");
-    assert_eq!(assigned_state, "pending", "orphaned assigned task must return to pending");
+        .expect("a fresh dispatch can still finish");
+    let fresh = store.get_dispatch(&fresh_task, LIFECYCLE_ORG).await.expect("load fresh dispatch");
+    assert_eq!((fresh.status.as_str(), fresh.session_id.as_deref()), ("started", Some("fresh-session")));
 
-    let working_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id = $1::uuid")
-        .bind(working_task)
-        .fetch_one(&pool)
-        .await
-        .expect("fetch working task");
-    assert_eq!(working_state, "working", "a working task must not be reset by the reaper");
-
-    let fresh_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id = $1::uuid")
-        .bind(fresh_task)
-        .fetch_one(&pool)
-        .await
-        .expect("fetch fresh task");
-    assert_eq!(fresh_state, "assigned", "a task whose dispatch was not reaped must be left alone");
-
-    let dispatch_status: String = sqlx::query_scalar("SELECT status FROM task_dispatches WHERE task_id = $1")
-        .bind(assigned_task)
-        .fetch_one(&pool)
-        .await
-        .expect("fetch dispatch");
-    assert_eq!(dispatch_status, "failed", "the stale dispatch is failed");
+    let snapshot = lifecycle_snapshot(&pool).await;
+    for (task, id) in expired {
+        let result = store.update_dispatch(&id, LIFECYCLE_ORG, "started", None, Some("late-session")).await;
+        assert!(matches!(result, Err(TaskError::NotFound)), "unexpected late start result: {result:?}");
+        let dispatch = store.get_dispatch(&task, LIFECYCLE_ORG).await.expect("load expired dispatch");
+        assert_eq!(
+            (dispatch.status.as_str(), dispatch.last_error.as_deref(), dispatch.session_id.as_deref()),
+            ("failed", Some("dispatch_timeout"), None)
+        );
+    }
+    assert_eq!(lifecycle_snapshot(&pool).await, snapshot);
 }

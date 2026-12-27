@@ -308,6 +308,11 @@ on its next check. The default window is seven days. See
 [`SELF_FIX_REVIEW_DEADLINE_SECS`](configuration.md#project-git-clone-variables)
 for the allowed range.
 
+The reaper updates expired self-fix tasks that are still in review. A task
+without a recorded review opening time stays in its current state. When an
+in-review task has already reached its merge retry limit, choosing **Finish
+this fix** moves it to **Needs changes** without starting another merge.
+
 ## What success looks like
 
 After a successful finish, the PR is merged on GitHub, the task's review status
@@ -347,6 +352,18 @@ origin and a disposable PostgreSQL database. It covers non-`main` branches,
 branch-name encoding, permission/configuration failures, default-branch changes,
 clone cleanup and the existing merge guards. The HTTP test checks unauthenticated
 access and a revoked platform admin against the real router.
+
+From `rust/`, use the repository Rust toolchain and a disposable PostgreSQL 18
+server. Set `DATABASE_URL` to that server with a role that can create and drop
+SQLx test databases, then run:
+
+```sh
+cargo test --locked -p agentforge-api --test github_repository_setup_test --test maintenance_reconcile_head_test --test maintenance_merge_gate_test
+```
+
+Expect the suites to pass. The local provider fixtures exercise a changing
+default branch and revision, one audit record per adopted head, and a rejected
+review that leaves the attempt count unchanged.
 
 The UI tests cover malformed responses, safe error messages, bounded requests,
 partial verification permissions, role revocation and late responses from a

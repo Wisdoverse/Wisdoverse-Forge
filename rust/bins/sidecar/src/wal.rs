@@ -139,8 +139,8 @@ impl Wal {
     /// timestamp encoded in each file name (`<nanos>.json`).
     ///
     /// The periodic and startup drain use this so they never re-publish a record
-    /// the live relay path is still actively publishing — that path's
-    /// publish + flush is bounded by `FLUSH_CONFIRM_TIMEOUT`, so a file younger
+    /// the live relay path is still actively publishing — the broker acknowledgment
+    /// wait is bounded by `WAL_ACK_TIMEOUT`, so a file younger
     /// than that may still be in flight and is left for a later drain. This
     /// closes the live-vs-drain duplicate window (F066) without a per-file lock
     /// or inflight rename. A file whose name is not a parseable timestamp is

@@ -1,6 +1,0 @@
-production-module	dd523106e7c5f6408adee3e1d217fb6c8e3723a0ebcf6028b36b5c2825581282
-PluginRepository::create	INSERT	plugins	plain-insert	d2b062422cfa2c0fa853faaabe0c63c9072941134003e7837bc2042dac7820b4	The plain creation INSERT writes the authenticated scope's organization into the new plugin row.
-PluginRepository::delete	DELETE	plugins	tenant-scoped	c97d68f419769cf7fc9f4e6dcf5b3a606d65db20907cfec16cae4bdd977a629e	The plugin ID and the authenticated scope's organization select the plugin to delete.
-PluginRepository::remove_for_agent	DELETE	agent_plugins	tenant-scoped	07f4ac3e575a1ca9a05dd3bd08f33f275f236438f319312bfffe303de2081334	The Agent and plugin IDs select the override and the owning Agent join checks the authenticated scope's organization.
-PluginRepository::set_for_agent	INSERT ON CONFLICT DO UPDATE	agent_plugins	tenant-scoped	4a380067e5309c424b5363f775714a49ab45fe19ea6bb6b71d2ebefecc4b1897	The selected Agent belongs to the authenticated organization and the plugin is visible to that organization or global. The conflict branch updates only the selected pair.
-PluginRepository::update	UPDATE	plugins	tenant-scoped	e51724de7afede2fa8397832e8257a0c0ddd87eaf173d007f0d71e2d544b9fdf	The plugin ID and the authenticated scope's organization select the plugin to update.

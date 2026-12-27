@@ -114,6 +114,23 @@ Expect one passing test. A separate PostgreSQL connection checks that the lock
 is held before the lifecycle transaction finishes and can be acquired after it
 finishes. PostgreSQL also reports that the holder transaction committed.
 
+### Runtime recovery tests
+
+Set `DATABASE_URL` to a disposable PostgreSQL 18 instance with a role that can
+create and drop SQLx test databases. With the repository Rust toolchain, run
+these commands from `rust/`.
+
+```sh
+cargo test --locked -p agentforge-orchestrator --test dispatch_reaper_contract
+cargo test --locked -p agentforge-orchestrator --test workflow_reconcile_contract
+cargo test --locked -p agentforge-jobs --lib queue::tests::prop_concurrency_timing_abandoned_claims_preserve_retry_budget -- --exact
+```
+
+Expect the tests to pass. Timed-out dispatches return assigned tasks to pending,
+a recovered workflow execution clears its missing mark, and an abandoned job
+claim preserves its retry budget. The workflow tests use controlled execution
+observations and a local runtime to restart nodes.
+
 ### API migration source checks
 
 From the repository checkout, run these checks with the Rust toolchain installed. The checks run without PostgreSQL.

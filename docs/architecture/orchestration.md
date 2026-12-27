@@ -32,6 +32,30 @@ In the current default path:
 4. Workflow activities call the Rust API internal MCP endpoint to create sessions, prompt agents, and poll results.
 5. Workflow run, status, cancel, signal, and history endpoints are fully owned by the Rust orchestrator.
 
+### Workflow reconciler error backoff
+
+Both failed leader tick paths in [the workflow reconciler](../../rust/crates/orchestrator/src/workflow_reconciler.rs)
+use `next_error_backoff`. For any previous `u32` streak, `saturating_add(1)`
+advances it by one or leaves it at `u32::MAX`. For a streak of zero,
+`backoff_ticks` returns zero. For streaks of 1 through 3, the shift distance is
+0 through 2, yielding 1, 2, and 4 skipped ticks. For streaks of 4 through 32,
+the shift yields at least 8 and the cap returns 8. From 33 onward,
+`checked_shl` returns `None` and the fallback also caps to 8. This proves the
+arithmetic contract for every input. Successful leader ticks reset the streak,
+and skipped ticks do not advance it.
+
+With [the shipped 60-second interval](../../rust/crates/orchestrator/src/workflow_reconciler.rs),
+reaching the overflow boundary from a fresh streak would take about 73,500
+years of consecutive failed attempts, including the scheduled skips.
+
+With the Rust toolchain installed, run the regression from the repository root.
+Expect one passing test covering the schedule and the counter boundary.
+
+```sh
+cd rust
+cargo test --locked -p agentforge-orchestrator --lib workflow_reconciler::tests::prop_workflow_reconciler_error_backoff_saturates -- --exact
+```
+
 ## Internal Structure
 
 The orchestrator is organized around repository, service, transport, and runtime layers inside `rust/crates/orchestrator/`.

@@ -457,31 +457,53 @@ mod tests {
         assert_eq!(status, "dead", "at max -> dead-lettered");
     }
 
-    /// F044 + F046: a stale lock released by the reaper must NOT burn an
-    /// attempt. A job whose worker crashed (released back to `pending` by
-    /// `release_stale_locks`) is re-claimed and still has all its retries.
     #[sqlx::test(migrations = "../db/migrations")]
-    async fn stale_lock_release_does_not_burn_attempt(pool: PgPool) {
-        let id = enqueue(&pool, "q", serde_json::json!({}), 0, None, None, 2).await.unwrap().unwrap();
+    async fn prop_concurrency_timing_abandoned_claims_preserve_retry_budget(pool: PgPool) {
+        let queue = "self_fix_pr";
+        for max_attempts in 1..=3 {
+            for abandonments in 0..=2 {
+                let id =
+                    enqueue(&pool, queue, serde_json::json!({"task_id": Uuid::now_v7()}), 0, None, None, max_attempts)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                for failures in 0..max_attempts {
+                    sqlx::query("UPDATE job_queue SET run_at = now() - interval '1 minute' WHERE id = $1")
+                        .bind(id)
+                        .execute(&pool)
+                        .await
+                        .unwrap();
 
-        // Worker claims the job, then "crashes" (never calls fail/complete).
-        dequeue(&pool, "q", "worker-1").await.unwrap().expect("claim");
-        // Age the lock so the reaper considers it stale.
-        sqlx::query("UPDATE job_queue SET locked_at = now() - interval '1 hour' WHERE id = $1")
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
+                    for _ in 0..abandonments {
+                        let job =
+                            dequeue(&pool, queue, "stopped-worker").await.unwrap().expect("claim before abandonment");
+                        assert_eq!((job.id, job.attempts), (id, failures));
+                        assert_eq!(release_stale_locks(&pool, 60).await.unwrap(), 0, "fresh claim survives");
+                        sqlx::query("UPDATE job_queue SET locked_at = now() - interval '1 hour' WHERE id = $1")
+                            .bind(id)
+                            .execute(&pool)
+                            .await
+                            .unwrap();
+                        assert_eq!(release_stale_locks(&pool, 60).await.unwrap(), 1);
+                        let row: (i32, String, bool) = sqlx::query_as(
+                            "SELECT attempts, status, locked_by IS NULL AND locked_at IS NULL FROM job_queue WHERE id = $1",
+                        ).bind(id).fetch_one(&pool).await.unwrap();
+                        assert_eq!(row, (failures, "pending".to_string(), true));
+                        assert_eq!(release_stale_locks(&pool, 60).await.unwrap(), 0, "already released");
+                    }
 
-        let released = release_stale_locks(&pool, 60).await.unwrap();
-        assert_eq!(released, 1, "the stale lock should be released back to pending");
-
-        let (attempts, status) = attempts_and_status(&pool, id).await;
-        assert_eq!(attempts, 0, "a crash-released job must keep all its attempts");
-        assert_eq!(status, "pending");
-
-        // Re-claimed job still gets its full retry budget.
-        let job = dequeue(&pool, "q", "worker-2").await.unwrap().expect("re-claim after release");
-        assert_eq!(job.attempts, 0, "re-claim must not have consumed an attempt");
+                    let live = dequeue(&pool, queue, "live-worker").await.unwrap().expect("claim for handler");
+                    assert_eq!((live.id, live.attempts), (id, failures));
+                    let error = format!("handler failure {}", failures + 1);
+                    assert!(fail_claimed(&pool, &live, &error).await.unwrap());
+                    let row: (i32, String, Option<String>, bool) = sqlx::query_as(
+                        "SELECT attempts, status, error_message, locked_by IS NULL AND locked_at IS NULL FROM job_queue WHERE id = $1",
+                    ).bind(id).fetch_one(&pool).await.unwrap();
+                    let expected = if failures + 1 == max_attempts { "dead" } else { "pending" };
+                    assert_eq!(row, (failures + 1, expected.to_string(), Some(error), true));
+                }
+                assert!(dequeue(&pool, queue, "live-worker").await.unwrap().is_none(), "dead job cannot be claimed");
+            }
+        }
     }
 }

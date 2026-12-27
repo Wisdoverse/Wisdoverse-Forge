@@ -1,4 +1,0 @@
-production-module	261f690c439e63fc19b011cff476e1ff56decb3856a3d0079e226b5b12cb6f45
-RetentionRepository::purge_finished_runs.removed	DELETE	task_runs	0c3a93ad4c959a9df967cd190908d9ac3fd96d0cd82413278c605e006081e50a	The server retention schedule removes run attempts whose terminal task was last updated before the configured cutoff.
-RetentionRepository::purge_telemetry.analytics	DELETE	analytics_events	39939cf6f5e0bd3f988467eb8080946cbb20d7dc4f9c1dd7340157291bb50ef5	The server retention schedule removes expired analytics and keeps browser session observations with a recent matching start.
-RetentionRepository::purge_telemetry.events	DELETE	events	5a2b361b2b5cff0ef415dc37e1bbf01fb26e59a258af4dc2c87a26dfe58b878a	The server retention schedule removes events older than the configured telemetry age.

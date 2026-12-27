@@ -11,8 +11,8 @@ use sqlx::{PgPool, Row};
 use tokio::sync::Mutex;
 
 use agentforge_orchestrator::workflow::{
-    ExecutionObservation, ExecutionState, MemoryWorkflowRuntime, PgWorkflowStore, Result as WfResult, SignalRequest,
-    Store, Workflow, WorkflowError, WorkflowNode, WorkflowRuntime, WorkflowService, WorkflowStatus,
+    ExecutionObservation, ExecutionState, MemoryWorkflowRuntime, NodeStatus, PgWorkflowStore, Result as WfResult,
+    SignalRequest, Store, Workflow, WorkflowError, WorkflowNode, WorkflowRuntime, WorkflowService, WorkflowStatus,
 };
 use agentforge_orchestrator::workflow_reconciler::{RECONCILE_BATCH, RuntimeConnector, WorkflowReconcilerWorker};
 use futures::future::BoxFuture;
@@ -499,4 +499,114 @@ async fn fenced_status_write_cannot_overwrite_a_rerun(pool: PgPool) {
     let current = load(&pool, &id).await;
     assert!(store.set_status_if_unchanged(&current, WorkflowStatus::Cancelled).await.unwrap());
     assert_eq!(load(&pool, &id).await.status, WorkflowStatus::Cancelled);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn prop_state_machine_missing_execution_respects_grace_and_recovery(pool: PgPool) {
+    let participant = seed_participant(&pool).await;
+    let runtime = Arc::new(FakeTemporal::answering(Some(ExecutionObservation::Missing)));
+    let reconciler = worker(&pool, runtime.clone(), false);
+    let mut cases = Vec::new();
+    for (name, age, recovered) in [
+        ("recent-missing", 1, false),
+        ("old-missing", 11, false),
+        ("recent-recovered", 1, true),
+        ("old-recovered", 11, true),
+    ] {
+        let id = seed_running(&pool, &participant, name).await;
+        let original = load(&pool, &id).await;
+        cases.push((name, age, recovered, id, original));
+    }
+
+    let first = reconciler.tick().await.expect("record first missing observations");
+    assert_eq!((first.examined, first.missing, first.lost), (4, 4, 0));
+    let mut marked = Vec::new();
+    for (name, age, recovered, id, original) in cases {
+        let observed = load(&pool, &id).await;
+        assert_eq!(observed.status, WorkflowStatus::Running, "{name}");
+        assert!(observed.execution_missing_since.is_some(), "{name}");
+        assert_eq!(observed.state_version, original.state_version, "{name}");
+        assert!(observed.status_cause.is_none(), "{name}");
+        set_missing_since(&pool, &id, age).await;
+        if recovered {
+            runtime.answers.lock().await.insert(format!("orchestrator-{name}"), Some(ExecutionObservation::Running));
+        }
+        marked.push((name, age, recovered, load(&pool, &id).await));
+    }
+
+    let checked = reconciler.tick().await.expect("reconcile after observations diverge");
+    assert_eq!((checked.examined, checked.running, checked.missing, checked.lost), (4, 2, 1, 1));
+    for (name, age, recovered, before) in marked {
+        let after = load(&pool, &before.id).await;
+        let lost = !recovered && age == 11;
+        assert_eq!(after.status, if lost { WorkflowStatus::Failed } else { WorkflowStatus::Running }, "{name}");
+        assert_eq!(
+            after.execution_observation.as_deref(),
+            Some(if recovered { "running" } else { "missing" }),
+            "{name}"
+        );
+        assert_eq!(
+            after.execution_missing_since,
+            if recovered { None } else { before.execution_missing_since },
+            "{name}"
+        );
+        assert_eq!(after.status_cause.as_deref(), lost.then_some("execution_lost"), "{name}");
+        assert_eq!(after.reconciled_at.is_some(), lost, "{name}");
+        assert_eq!(after.state_version, before.state_version + i64::from(lost), "{name}");
+        assert_eq!(after.temporal_run_id, before.temporal_run_id, "{name}");
+        if !lost {
+            assert_eq!(after.updated_at, before.updated_at, "{name}");
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn prop_state_machine_failed_rerun_clears_prior_node_state(pool: PgPool) {
+    let participant = seed_participant(&pool).await;
+    let id = seed_running(&pool, &participant, "restart-with-dependencies").await;
+    let store: Arc<dyn Store> = Arc::new(PgWorkflowStore::new(pool.clone()));
+    store.update_status(&id, ORG, WorkflowStatus::Failed).await.expect("mark the prior run failed");
+    let review: String = sqlx::query_scalar(
+        "INSERT INTO workflow_nodes (workflow_id, name, type, status, started_at, completed_at)
+         VALUES ($1::uuid, 'review', 'human_review', 'completed', NOW(), NOW()) RETURNING id::text",
+    )
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed review node");
+    for (position, state) in [(1, "completed"), (2, "failed"), (3, "skipped")] {
+        let node: String = sqlx::query_scalar(
+            r#"INSERT INTO workflow_nodes (workflow_id, name, type, position, status, started_at, completed_at, error, output, config)
+             VALUES ($1::uuid, 'gate-' || $2::int::text, 'gate', $2, $3, NOW(), NOW(),
+                     'prior diagnostic', '{"prior":true}', '{"label":"keep"}') RETURNING id::text"#,
+        )
+        .bind(&id)
+        .bind(position)
+        .bind(state)
+        .fetch_one(&pool)
+        .await
+        .expect("seed dependent gate");
+        sqlx::query("INSERT INTO workflow_node_dependencies (node_id, depends_on) VALUES ($1::uuid, $2::uuid)")
+            .bind(node)
+            .bind(&review)
+            .execute(&pool)
+            .await
+            .expect("seed gate dependency");
+    }
+    let previous = store.get_nodes(&id).await.expect("nodes from the failed run");
+    let service = WorkflowService::new(store.clone(), Arc::new(MemoryWorkflowRuntime::new(store.clone())));
+    let restarted = service.start_workflow(&id, ORG).await.expect("restart failed workflow");
+    let nodes = store.get_nodes(&id).await.expect("load restarted nodes");
+    assert_eq!(nodes.len(), previous.len());
+    assert_eq!(nodes[0].status, NodeStatus::Running);
+    for (before, after) in previous.iter().zip(nodes.iter()) {
+        assert_eq!((&after.id, &after.name, after.position), (&before.id, &before.name, before.position));
+        assert_eq!((&after.config, &after.depends_on), (&before.config, &before.depends_on));
+        if after.id != review {
+            assert_eq!(after.status, NodeStatus::Pending, "{}", after.name);
+            assert!(after.started_at.is_none() && after.completed_at.is_none(), "{}", after.name);
+            assert!(after.error.is_none() && after.output.is_none(), "{}", after.name);
+        }
+    }
+    assert_eq!(restarted.status, WorkflowStatus::Running);
 }

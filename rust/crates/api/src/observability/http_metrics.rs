@@ -340,74 +340,52 @@ mod tests {
         assert!(!raw, "path label must be the route template, not the raw URI");
     }
 
-    /// Panic accounting: a handler that `panic!()`s, wrapped (in production
-    /// order) with `catch_panic_layer` INSIDE the metrics layer, must surface a
-    /// 500 to the metrics layer's `next.run().await` so it is counted as
-    /// `http_requests_total{status="500"}`.
-    ///
-    /// If the metrics layer were inside CatchPanic the unwind would tear through
-    /// its own `next.run().await` and the 500 would never be recorded — the bug
-    /// `crate::router::create_router`'s layer ordering fixes. This test pins the
-    /// ordering: metrics is applied LAST (outermost) so it wraps CatchPanic.
     #[test]
-    fn counts_panic_induced_500() {
-        async fn panic_handler() -> &'static str {
-            panic!("boom from handler");
-        }
-
-        // Use the SAME helper `create_router` uses to apply the CatchPanic +
-        // metrics layers, so this test pins the production ordering (#891/F080).
-        // Re-listing `.layer()` calls here would let `create_router` drift while
-        // this stayed green.
-        let app = crate::router::apply_panic_and_metrics_layers(Router::new().route("/panic", get(panic_handler)));
-
-        let (status, snapshot) = run_request_capturing_on(app, "/panic");
-        // CatchPanic converted the panic into a synthesized 500 Response.
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        let snapshot = snapshot.into_vec();
-
-        // The synthesized 500 must have flowed back through the metrics layer
-        // and been counted — proving the layer is OUTSIDE CatchPanic.
-        assert!(
-            counter_present(&snapshot, "GET", "/panic", "500"),
-            "panic-induced 500 must be counted as http_requests_total{{status=\"500\"}}; got: {:?}",
-            snapshot
-                .iter()
-                .filter(|(k, _, _, _)| k.key().name() == "http_requests_total")
-                .map(|(k, _, _, _)| k.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect::<Vec<_>>())
-                .collect::<Vec<_>>()
-        );
-    }
-
-    /// Companion to [`counts_panic_induced_500`]: an explicit
-    /// `StatusCode::INTERNAL_SERVER_ERROR` response (no panic) is also recorded
-    /// as `status="500"`. Together they cover both the synthesized and the
-    /// returned 500 paths.
-    #[test]
-    fn counts_explicit_500_response() {
-        async fn err_handler() -> StatusCode {
+    fn prop_contract_drift_http_500_measurements_include_panics() {
+        async fn handler(axum::extract::Path(case): axum::extract::Path<String>) -> StatusCode {
+            if case == "panic" {
+                panic!("intentional test panic");
+            }
             StatusCode::INTERNAL_SERVER_ERROR
         }
 
-        let app = Router::new().route("/err", get(err_handler)).layer(axum::middleware::from_fn(track_http_metrics));
+        let template = "/failures/{case}";
+        let app = crate::router::apply_outer_layers(Router::new().route(template, get(handler)), false, None);
+        let labels = [Label::new("method", "GET"), Label::new("path", template)];
+        let duration =
+            CompositeKey::new(MetricKind::Histogram, Key::from_parts("http_request_duration_seconds", labels.to_vec()));
+        let counter = CompositeKey::new(
+            MetricKind::Counter,
+            Key::from_parts("http_requests_total", [labels.as_slice(), &[Label::new("status", "500")]].concat()),
+        );
 
-        let (status, snapshot) = run_request_capturing_on(app, "/err");
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        let snapshot = snapshot.into_vec();
-        assert!(counter_present(&snapshot, "GET", "/err", "500"), "explicit 500 must be counted with status=\"500\"");
+        for uri in ["/failures/returned", "/failures/panic"] {
+            let (status, snapshot) = run_request_capturing_on(app.clone(), uri);
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+            let metrics: std::collections::HashMap<_, _> =
+                snapshot.into_vec().into_iter().map(|(key, _, _, value)| (key, value)).collect();
+            assert_eq!(metrics.len(), 2, "{uri}");
+            assert_eq!(metrics.get(&counter), Some(&DebugValue::Counter(1)), "{uri}");
+            assert!(
+                matches!(metrics.get(&duration), Some(DebugValue::Histogram(samples)) if samples.len() == 1),
+                "{uri}"
+            );
+        }
     }
 
     #[test]
-    fn counts_each_response_and_duration_by_method_and_template() {
+    fn prop_contract_drift_http_request_measurements() {
         use std::collections::HashMap;
 
         async fn task(axum::extract::Path(id): axum::extract::Path<u32>) -> StatusCode {
             if id == 3 { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK }
         }
 
-        let app = Router::new()
-            .nest("/api/v1", Router::new().route("/tasks/{id}", get(task).post(task)))
-            .layer(axum::middleware::from_fn(track_http_metrics));
+        let app = crate::router::apply_outer_layers(
+            Router::new().nest("/api/v1", Router::new().route("/tasks/{id}", get(task).post(task))),
+            false,
+            None,
+        );
         let recorder = DebuggingRecorder::new();
         let snapshotter = recorder.snapshotter();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -415,8 +393,8 @@ mod tests {
         metrics::with_local_recorder(&recorder, || {
             rt.block_on(async {
                 for (method, uri, status) in [
-                    ("GET", "/api/v1/tasks/1", StatusCode::OK),
-                    ("GET", "/api/v1/tasks/2", StatusCode::OK),
+                    ("GET", "/api/v1/tasks/1?view=compact", StatusCode::OK),
+                    ("GET", "/api/v1/tasks/2?view=full", StatusCode::OK),
                     ("GET", "/api/v1/tasks/3", StatusCode::SERVICE_UNAVAILABLE),
                     ("POST", "/api/v1/tasks/4", StatusCode::OK),
                 ] {

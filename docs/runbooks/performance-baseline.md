@@ -82,6 +82,53 @@ seconds, respectively. Timing also varied in other steps, including the
 workspace test step. One pair per cache condition gives no stable estimate
 of job savings. The 420-second main-branch median target remains open.
 
+## Rust test threads and SQLx migrator trials (F2), December 26, 2026
+
+Keep the existing Rust CI settings. For the six-thread trial, open the paired
+Rust jobs below with read access to GitHub Actions. Both cold jobs used frozen
+source `889c9a96`, matching four-core Linux runners, toolchains and service
+images. The candidate added only `--test-threads 6`. Job times exclude queue
+time.
+
+| Cold job                                 | Nextest execution (s) | Full Rust job (s) | Workspace outcomes       |
+| ---------------------------------------- | --------------------: | ----------------: | ------------------------ |
+| [Control][f2-threads-cold-control]       |               377.653 |             1,630 | 3,173 passed, 18 ignored |
+| [Six threads][f2-threads-cold-candidate] |               368.204 |             1,595 | 3,173 passed, 18 ignored |
+
+[f2-threads-cold-control]: https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51907584133/job/160492959765
+[f2-threads-cold-candidate]: https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51907583865/job/160494204131
+
+Both cold jobs matched case by case, including workspace JUnit outcomes,
+doctests and documented opt-in suites. In this pair the six-thread arm ran
+nextest 9.449 seconds faster and the whole Rust job 35 seconds faster. The
+unchanged clone-image integration step alone took 262 seconds in the control
+and 229 seconds in the candidate.
+The [warm control][f2-threads-warm-control] and
+[warm candidate][f2-threads-warm-candidate] both stopped at the immutable-cache
+guard before restoration, tests or timing. Both logs reported
+`F2 seed tuple changed or the trial ref contains an exact-key cache`.
+The original seed and exact branch caches were absent at the follow-up check.
+
+[f2-threads-warm-control]: https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51917501863/job/160528019978
+[f2-threads-warm-candidate]: https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/51917501550/job/160525751584
+
+Adoption requires both nextest execution and full Rust job time to improve in
+matched cold and warm pairs. Within each pair, verify the run, head, branch
+and attempt, the successful CI graph, matching runner, toolchain and fixtures,
+and identical case and opt-in outcomes. Both warm arms must restore the same
+verified immutable seed. One pair per cache condition is directional, and
+differences consistent with runner or cache transfer noise are inconclusive.
+Record this warm comparison as inconclusive without reseeding or retrying.
+
+In the separate local `agentforge-api::project_clone_worker` pilot, both the
+original and single shared SQLx migrator passed the same 30 cases on fresh
+PostgreSQL 18.7 databases. With the original built first, compiling and linking the test target
+took 49.1039 seconds for the original and 28.1270 for the shared migrator
+(20.9769 seconds faster). With the shared migrator built first, it took 52.7975
+seconds versus 27.3127 for the original (25.4848 seconds slower). The opposite
+orders leave the linked-build effect inconclusive. The pilot measured a single
+target with cached dependencies and has no ordinary full Rust job timing.
+
 ## Hosted shell and database sample, December 1, 2026
 
 [CI run 46704263624](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46704263624) exercised the production client, a debug Rust API, and disposable PostgreSQL 18. The measurement head was `0c7d232e`, based on `9b247816`. The runner used the fixed [browser profile](frontend-quality.md#run-the-measurement) with Chromium 156.0.8078.4 and a seeded account.

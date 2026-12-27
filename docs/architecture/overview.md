@@ -65,9 +65,10 @@ API proxies object access; browser clients do not connect to RustFS directly.
 Inside the agent container, the CLI relay hook (`hooks/`) forwards lifecycle and
 telemetry events to the sidecar over a Unix domain socket. The sidecar then
 durably relays each event to NATS using a write-ahead log (WAL): the event is
-persisted before the publish and the WAL record is deleted only after the NATS
-server confirms receipt, so events survive a NATS reconnect or a sidecar restart
-once they have reached the sidecar.
+persisted before the publish. The sidecar deletes a record only after
+JetStream acknowledges the publish on the event ingest stream. An error or
+acknowledgment timeout leaves the record available for retry. The event
+consumer deduplicates replayed lifecycle events when it persists them.
 
 Before WAL admission, the sidecar assigns a stable event ID and a crash-durable,
 per-container-generation sequence to lifecycle events. The platform verifies
@@ -77,6 +78,11 @@ Lifecycle order therefore follows the signed sequence rather than wall-clock
 timestamps; legacy sidecars are serialized by the same per-Agent database lock
 during a rolling upgrade.
 
+The heartbeat reports pending and dropped WAL entries alongside consecutive
+credential sync failures. A sync failure can mark the heartbeat as degraded
+with an empty WAL. A successful sync clears that count. Pending entries at
+the backlog threshold or any recorded drops can still keep health degraded.
+
 The WAL covers loss only **after** an event reaches the sidecar. It does **not**
 cover the window before the socket is available — if the sidecar is starting,
 restarting, or has been OOM-killed mid-session, a hook event emitted during that
@@ -85,11 +91,6 @@ stderr line as a trace. The agent entrypoint waits for sidecar readiness before
 running the CLI, which covers the cold-start case; the residual gap is a
 mid-session sidecar crash/restart. Operators should not assume the WAL closes
 this pre-socket window. (See issue #893 / F067.)
-
-The heartbeat reports pending and dropped WAL entries alongside consecutive
-credential sync failures. A sync failure can mark the heartbeat as degraded
-with an empty WAL. A successful sync clears that count. Pending entries at
-the backlog threshold or any recorded drops can still keep health degraded.
 
 ### 3. Workflow Execution Flow
 
