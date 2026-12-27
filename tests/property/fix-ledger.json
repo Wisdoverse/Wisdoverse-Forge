@@ -38,7 +38,7 @@
     },
     "7b046a6ed9f1da0971858ba83b7fa34bbbcd9cb9": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_whoami_uses_current_identity_columns"
     },
     "99bff94ca54d2960ac28beb72453ac2b456df8d0": {
       "class": "concurrency-timing",
@@ -746,7 +746,7 @@
     },
     "58155449fb5adbb04afdd32d8d83860696ec0e79": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_jaq_preserves_stream_output"
     },
     "bb74b12d89acddef617555226ebfd23b94f6941e": {
       "class": null,
