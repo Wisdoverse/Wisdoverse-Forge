@@ -9,6 +9,9 @@ lean --version
 lean -j1 -DwarningAsError=true WalHandoff.lean
 lean -j1 -DwarningAsError=true TaskStatus.lean
 lean -j1 -DwarningAsError=true Bounds.lean
+lean -j1 -DwarningAsError=true Transport.lean
+lean -j1 -DwarningAsError=true Framing.lean
+lean -j1 -DwarningAsError=true Feed.lean
 ```
 
 Expect version 4.37.1 and a zero exit code. If a check fails, compare the first failed
@@ -82,3 +85,40 @@ The coverage result models integer hundredths of a percentage point. It excludes
 empty groups, zero totals and floating-point rounding. For example, `@vitest/istanbul-lib-coverage` 2.1.1
 reports 71.47% for 7,147,000,004,191 hits out of 10,000,000,005,864. The exact
 ratio falls just below the floor. Keep the actual coverage run as the CI check.
+
+## HTTP retries and provider responses
+
+[Transport.lean](Transport.lean) checks when the
+[Platform CLI](../../../../rust/crates/cli/src/client/http.rs) retries a response.
+Only GET and DELETE can retry. Each retry spends one unit from either the
+three retries for 429 or the two shared by 502 and 503. Five retries are
+possible on a single GET, even though neither counter alone reaches five.
+
+For upstream HTTP failures, the model partitions numeric statuses and
+compares [prompt](../../../../rust/crates/api/src/domain/prompt.rs) and
+[knowledge](../../../../rust/crates/orchestrator/src/knowledge/handler.rs)
+responses. A 429 with a parsed delay is the only case that returns
+`Retry-After`. The output is between one and 300 seconds inclusive.
+Keep the HTTP tests for header parsing, response encoding and transport errors.
+
+## Stream boundaries and browser attention
+
+[Framing.lean](Framing.lean) checks the [SSE reader](../../../../rust/crates/llm/src/sse_framer.rs).
+For any partition of a byte list into successful chunks, removing carriage
+returns and framing produces the same output. Two line feeds terminate a
+frame. Both count toward the 4 MiB limit. With a full buffer, the next
+non-carriage-return byte stops the stream with one error. The proof assumes a
+deterministic complete-frame decoder. Test UTF-8 conversion and payload parsing
+with the reader itself.
+
+[Feed.lean](Feed.lean) checks the [attention list](../../../../src/app/entities/feed/model/feed.store.ts).
+Appends retain the newest 100 items. Interleaving appends, removals and resets
+preserves the bound and survivor order. With unique IDs, dismissal removes
+exactly one matching item. This assumes fresh IDs, exact counter increments
+and no counter reset while earlier IDs remain in use.
+
+The [WebSocket handler](../../../../src/app/hooks/useWsDispatch.ts) model covers
+six event kinds. Both permission spellings and blocked events request attention.
+Text and token streams create neither activity nor attention. The projection
+uses decoded flat fields and allows separate clock readings for activity and
+attention. The decoder and browser rendering remain outside the proof.
