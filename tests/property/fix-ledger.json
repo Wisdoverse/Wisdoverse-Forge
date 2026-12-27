@@ -1029,7 +1029,7 @@
     },
     "976c7b08297f14c86e7d1f5ca3001bb7aa8c1fe3": {
       "class": "parsing-bounds",
-      "property": null
+      "property": "prop_parsing_bounds_pending_email_is_one_text_node"
     },
     "36710d4f6dc68a6fadf29458ee6d1ad6bf7973fa": {
       "class": "ui-state",

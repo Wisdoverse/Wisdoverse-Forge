@@ -791,6 +791,39 @@ describe('AuthPage beginner guidance', () => {
     expect(bodyText()).not.toContain('Check the password rules, then try again')
   })
 
+  describe.each([
+    'dev@example.com',
+    'dev+updates@example.com',
+    'dev.ops_team-work@example.com',
+    'dev&ops@example.com',
+  ])('pending verification for %s', (email) => {
+    test('prop_parsing_bounds_pending_email_is_one_text_node', async () => {
+      const authManager = createAuthManager({ register: vi.fn().mockResolvedValue({ ok: true }) })
+      const page = new AuthPage(authManager)
+
+      await page.show()
+      document.querySelector<HTMLButtonElement>('[data-tab="register"]')?.click()
+      for (const [id, value] of Object.entries({
+        'register-email': email,
+        'register-password': 'LongPassword123!',
+        'register-confirm': 'LongPassword123!',
+      })) {
+        const input = document.getElementById(id) as HTMLInputElement
+        input.value = value
+      }
+      document.querySelector<HTMLFormElement>('#register-form')?.requestSubmit()
+      await flushAsyncWork()
+
+      const target = document.querySelector('#verify-email-target')
+      expect(target?.childNodes).toHaveLength(1)
+      expect(target?.firstChild?.nodeType).toBe(Node.TEXT_NODE)
+      expect(target?.firstChild?.nodeValue).toBe(email)
+
+      document.querySelector<HTMLButtonElement>('#resend-btn')?.click()
+      expect(authManager.resendVerification).toHaveBeenCalledExactlyOnceWith(email)
+    })
+  })
+
   test('shows a visible recovery step when verification resend fails', async () => {
     const page = new AuthPage(
       createAuthManager({
