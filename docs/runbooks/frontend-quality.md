@@ -331,9 +331,10 @@ Each command should report one passing test.
 ## Browser copy guard expectations
 
 The copy guard suite went from 17,647 to 16,257 lines by collecting 412
-expected diagnostics in 102 same-rule, same-file groups. Use `findingsAt` for
-these groups with explicit line numbers in expected order. Keep the fixture
-and the `exact` or `contains` comparison in each case.
+expected diagnostics in 102 same-rule, same-file groups. A follow-up reduced
+it to 15,070 lines by using `findingsAt` for 108 single-diagnostic arrays and
+81 consecutive groups within mixed arrays. List line numbers in expected
+order. Keep the fixture and the `exact` or `contains` comparison in each case.
 
 With Node.js 24.15.0 or later, install dependencies with `npm ci`. Then run
 this command from the repository root. The suite should report 633 passing cases.
