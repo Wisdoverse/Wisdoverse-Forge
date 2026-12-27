@@ -71,6 +71,10 @@ queue rejects a send, then accepts a send after a drain.
 
 #### Check the sidecar WAL handoff
 
+For any finite number of sequential attempts, the [Lean proof](models/lean/README.md)
+checks when the sidecar can remove a buffered record. The two-attempt TLA+
+model below also gives short traces you can inspect.
+
 The [WAL model](models/WalHandoff.tla) starts after one successful
 [`Wal::append`](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/46f70bc904498c39cc896f080bca06e3286a5d9d/rust/bins/sidecar/src/wal.rs#L84). It allows two sequential
 attempts. An admitted record retains its file until the broker has accepted at
