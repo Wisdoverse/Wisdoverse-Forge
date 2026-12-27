@@ -992,7 +992,7 @@
     },
     "7930017f023372595d2000b7811298b4fb15200b": {
       "class": "parsing-bounds",
-      "property": null
+      "property": "prop_parsing_bounds_bootstrap_public_values"
     },
     "67b65ebe904eb9f197cb01ddbf0e517b3dcdbb3e": {
       "class": "contract-drift",

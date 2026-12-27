@@ -36,6 +36,7 @@ make bootstrap-local
 
 It creates `docker/.env` when missing and fills the local secrets required by
 the default Compose stack.
+Both bootstrap targets keep existing custom settings such as the NATS server name.
 
 With `ENVIRONMENT=production`, the API requires a nonblank `LLM_ENCRYPTION_KEY` at startup.
 The API accepts an unset or blank value in development.
