@@ -246,19 +246,72 @@ impl DockerClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bollard::{API_DEFAULT_VERSION, Docker};
+    use serde_json::json;
+
+    fn approved_start_inspection() -> serde_json::Value {
+        json!({"HostConfig": {
+            "Privileged": false, "Memory": 67108864, "PidsLimit": 16, "NetworkMode": "bridge",
+            "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges"]
+        }, "Mounts": [], "Config": {"Env": ["PRIVATE_TEST_VALUE=sentinel"]}})
+    }
+
+    async fn start_fixture(inspections: Vec<(u16, String)>) -> Vec<(Result<(), PlatformError>, Vec<String>)> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio::sync::{mpsc, oneshot};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (shutdown, mut stopped) = oneshot::channel();
+        let (record, mut requests) = mpsc::unbounded_channel();
+        let count = inspections.len();
+        let mut inspections = inspections.into_iter();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = tokio::select! {
+                    _ = &mut stopped => break,
+                    accepted = listener.accept() => accepted.unwrap(),
+                };
+                let mut header = Vec::new();
+                while !header.windows(4).any(|part| part == b"\r\n\r\n") {
+                    let mut buffer = [0; 4096];
+                    let read = stream.read(&mut buffer).await.unwrap();
+                    assert!(read > 0 && header.len() < 16384);
+                    header.extend_from_slice(&buffer[..read]);
+                }
+                let request = String::from_utf8(header).unwrap().lines().next().unwrap().to_owned();
+                let response = if request.contains("/json") {
+                    let (status, body) = inspections.next().expect("unexpected extra Docker inspection");
+                    format!(
+                        "HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else {
+                    assert!(request.contains("/start"));
+                    "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned()
+                };
+                record.send(request).unwrap();
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let docker = DockerClient::from_bollard(
+            Docker::connect_with_http(&format!("http://{address}"), 5, API_DEFAULT_VERSION).unwrap(),
+        );
+        let mut attempts = Vec::with_capacity(count);
+        for _ in 0..count {
+            let result = docker.start_container("runtime-fixture").await;
+            attempts.push((result, std::iter::from_fn(|| requests.try_recv().ok()).collect()));
+        }
+        shutdown.send(()).unwrap();
+        server.await.unwrap();
+        assert!(requests.is_empty());
+        attempts
+    }
 
     #[tokio::test]
     async fn start_requires_verified_runtime_security_before_sending_start() {
-        use bollard::{API_DEFAULT_VERSION, Docker};
-        use serde_json::json;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-        use tokio::sync::oneshot;
-
-        let valid = json!({"HostConfig": {
-            "Privileged": false, "Memory": 67108864, "PidsLimit": 16, "NetworkMode": "bridge",
-            "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges"]
-        }, "Mounts": [], "Config": {"Env": ["PRIVATE_TEST_VALUE=sentinel"]}});
+        let valid = approved_start_inspection();
         let mut unsafe_config = valid.clone();
         unsafe_config["HostConfig"]["CapAdd"] = json!(["SYS_ADMIN"]);
         for (status, body, allowed) in [
@@ -267,50 +320,43 @@ mod tests {
             (200, json!({}).to_string(), false),
             (503, json!({"message": "private daemon detail"}).to_string(), false),
         ] {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let (shutdown, mut stopped) = oneshot::channel();
-            let server = tokio::spawn(async move {
-                let mut requests = Vec::new();
-                loop {
-                    let (mut stream, _) = tokio::select! {
-                        _ = &mut stopped => break,
-                        accepted = listener.accept() => accepted.unwrap(),
-                    };
-                    let mut header = Vec::new();
-                    while !header.windows(4).any(|part| part == b"\r\n\r\n") {
-                        let mut buffer = [0; 4096];
-                        let read = stream.read(&mut buffer).await.unwrap();
-                        assert!(read > 0 && header.len() < 16384);
-                        header.extend_from_slice(&buffer[..read]);
-                    }
-                    let request = String::from_utf8(header).unwrap().lines().next().unwrap().to_owned();
-                    let response = if request.contains("/json") {
-                        format!(
-                            "HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                    } else {
-                        assert!(request.contains("/start"));
-                        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned()
-                    };
-                    requests.push(request);
-                    stream.write_all(response.as_bytes()).await.unwrap();
-                }
-                requests
-            });
-            let docker = DockerClient::from_bollard(
-                Docker::connect_with_http(&format!("http://{address}"), 5, API_DEFAULT_VERSION).unwrap(),
-            );
-            let result = docker.start_container("runtime-fixture").await;
-            shutdown.send(()).unwrap();
-            let requests = server.await.unwrap();
+            let (result, requests) = start_fixture(vec![(status, body)]).await.pop().unwrap();
             assert_eq!(result.is_ok(), allowed);
             assert_eq!(requests.len(), if allowed { 2 } else { 1 });
             assert!(requests[0].contains("/containers/runtime-fixture/json"));
             if let Err(PlatformError::SecurityViolation(message)) = result {
                 assert!(!message.contains("PRIVATE_TEST_VALUE"));
                 assert!(!message.contains("sentinel"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn prop_state_machine_docker_start_requires_fresh_inspection() {
+        use bollard::errors::Error::DockerResponseServerError;
+
+        let approved = approved_start_inspection().to_string();
+        let unavailable = json!({"message": "inspection temporarily unavailable"}).to_string();
+        let expected_requests =
+            ["GET /containers/runtime-fixture/json HTTP/1.1", "POST /containers/runtime-fixture/start HTTP/1.1"];
+        for length in 1..=3 {
+            for schedule in 0..(1 << length) {
+                let available: Vec<_> = (0..length).map(|step| schedule & (1 << step) != 0).collect();
+                let inspections = available
+                    .iter()
+                    .map(|&ok| if ok { (200, approved.clone()) } else { (503, unavailable.clone()) })
+                    .collect();
+                let attempts = start_fixture(inspections).await;
+                assert_eq!(attempts.len(), available.len());
+                for (step, ((result, requests), &ok)) in attempts.into_iter().zip(&available).enumerate() {
+                    let expected = &expected_requests[..if ok { 2 } else { 1 }];
+                    assert_eq!(requests.as_slice(), expected, "schedule {available:?}, attempt {step}");
+                    match (ok, result) {
+                        (true, Ok(()))
+                        | (false, Err(PlatformError::Docker(DockerResponseServerError { status_code: 503, .. }))) => {}
+                        (_, result) => panic!("schedule {available:?}, attempt {step}: unexpected result {result:?}"),
+                    }
+                }
             }
         }
     }

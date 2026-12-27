@@ -64,6 +64,9 @@ including invitation acceptance, plan limits, and invoice totals.
 3. Runtime events are published to NATS.
 4. Rust jobs consume, persist, and rebroadcast those events to connected clients.
 
+A loopback test verifies fresh Docker inspection for one to three sequential start
+attempts on the same container, with approved responses or temporary HTTP 503 errors.
+
 #### Check the sidecar WAL handoff
 
 The [WAL model](models/WalHandoff.tla) starts after one successful
