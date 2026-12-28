@@ -383,7 +383,7 @@ export function createExecutor(cfg, log) {
             : `docker exited ${r.status}`
       return { exists: null, driver: null, error: cls }
     }
-    let v = {}
+    let v
     try {
       v = JSON.parse(r.stdout.trim() || '{}')
     } catch {
@@ -866,7 +866,7 @@ export function createExecutor(cfg, log) {
       return s.bavail * s.bsize
     }
     const prev = record(st.current)
-    let prevConfig = null
+    let prevConfig
     try {
       prevConfig = JSON.parse(fs.readFileSync(prev.config, 'utf8'))
     } catch {

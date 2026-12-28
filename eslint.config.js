@@ -1,6 +1,6 @@
 import eslint from '@eslint/js'
 import tseslint from 'typescript-eslint'
-import importPlugin from 'eslint-plugin-import'
+import { importX } from 'eslint-plugin-import-x'
 import prettier from 'eslint-config-prettier'
 
 const nodeScriptGlobals = {
@@ -43,10 +43,10 @@ export default tseslint.config(
   ...tseslint.configs.stylistic,
   {
     plugins: {
-      import: importPlugin,
+      import: importX,
     },
     settings: {
-      'import/resolver': {
+      'import-x/resolver': {
         typescript: {
           alwaysTryTypes: true,
           project: './tsconfig.json',
