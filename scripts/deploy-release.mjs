@@ -405,7 +405,7 @@ function statusNotes(ctx, revision) {
   if (revision) {
     const recorded = Object.values(state.records).some((r) => r.revision === revision)
     notes.push(`revision ${revision}: ${recorded ? 'recorded' : 'not recorded'}`)
-    let staged = null
+    let staged
     try {
       staged = exec.readStaged()
     } catch {
