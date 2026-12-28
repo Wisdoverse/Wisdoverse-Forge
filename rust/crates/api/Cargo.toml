@@ -59,7 +59,7 @@ test-support = ["agentforge-llm/test-support"]
 [dev-dependencies]
 tempfile = "3"
 agentforge-platform = { workspace = true, features = ["test-support"] }
-syn = { version = "2", features = ["full", "visit"] }
+syn = { version = "3", features = ["full", "visit"] }
 # span-locations: line numbers for literals found by the status-literal guard.
 proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"
