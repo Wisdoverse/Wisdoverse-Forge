@@ -276,7 +276,77 @@ cargo nextest run --profile ci --test-threads 2 --no-fail-fast \
 ```
 
 Expect two passes per run. Read `testsuites/@time` in each JUnit report for elapsed nextest execution, which excludes builds.
-Each shared-host trial measures only this test binary. The effect on hosted Rust Tests jobs remains unmeasured.
+Each shared-host trial measures only this test binary.
+
+The hosted Rust Tests job at merged `main` commit `e3544412` took 908 seconds, with 3,209 passes and 18 ignored cases.
+`revoked_websocket_reconnect_is_denied_and_open_connection_closes` took 1.481 seconds. `team_removal_closes_websocket_and_refresh_reconnects_without_team` took 1.317 seconds.
+The five-job rolling median was 1,134 seconds against the 420-second target. [GitHub Actions job](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52223611830/job/161495407074)
+
+## Local PostgreSQL fixture timing (F2), December 28, 2026
+
+Keep per-test migrations as the default. A pre-migrated template reduced wall time for `project_clone_worker` and changed the initial database state.
+The trial prebuilt the 30 cases at `fdf4ce71` with Rust 1.99.0 on a shared Linux host.
+Both arms used the same binary, PostgreSQL 18.7 on tmpfs, SQLx 0.8.6, and cargo-nextest 0.9.80 with four test threads.
+
+Two diagnostic runs attributed 339.453 of 530.824 seconds (63.9%) and 419.432 of 630.061 seconds (66.6%) of summed case time to SQLx migration execution.
+Case times overlap at four threads. The respective wall times were 139.874 and 167.655 seconds.
+SQLx records `_sqlx_migrations.execution_time` in nanoseconds through migration commit. The interval excludes the update that records the elapsed value.
+Each diagnostic found all 114 migration rows marked successful in each of the 30 databases.
+
+Each arm used a fresh disposable PostgreSQL container. The template arm migrated its own `template1` before nextest.
+The template total includes preparation. Both totals exclude builds, container startup, and post-run checks.
+The five pairs ran sequentially in alternating order. The table excludes one warmup per arm.
+
+| Pair | First arm | Baseline total (s) | Template total (s) | Included template prep (s) |
+| ---- | --------- | -----------------: | -----------------: | -------------------------: |
+| 1    | Baseline  |            128.255 |             37.086 |                      6.675 |
+| 2    | Template  |            124.255 |             39.041 |                      6.208 |
+| 3    | Baseline  |            100.141 |             32.912 |                      5.270 |
+| 4    | Template  |            150.424 |             37.158 |                      4.464 |
+| 5    | Baseline  |            175.513 |             67.910 |                     10.251 |
+
+Median wall time fell from 128.255 to 37.158 seconds, a difference of 91.097 seconds.
+The median paired reduction was 91.169 seconds. The median of the five baseline-to-template ratios was 3.183, with a range of 2.584 to 4.048.
+Baseline times ranged from 100.141 to 175.513 seconds. Template times ranged from 32.912 to 67.910 seconds.
+All 12 runs passed the same 30 cases. Each run created 30 distinct SQLx databases and left no test databases or SQLx registry entries.
+
+Two extra databases in each warmup exposed a behavior change.
+The observed timestamps were `context_usage_analytics_refreshes.last_refreshed_at` from migration 058 and `task_start_measurement.coverage_since` from migration 106.
+Both timestamps differed across the baseline databases and matched across the template copies.
+
+Under `rust/crates`, 25 cases disable automatic migrations with `#[sqlx::test(migrations = false)]`.
+In a separate check, each arm used one new database in its own fresh disposable container.
+The check ran only the first SQL statement of `legacy_table_without_ledger_survives_migration_027`.
+The statement created `public.team_invites` on the blank database and returned `42P07` on the template copy, where the table already existed.
+
+Hosted CI and production timings for the PostgreSQL fixture remain unmeasured.
+
+### Rerun the PostgreSQL timing
+
+Use an isolated checkout at `fdf4ce71`. Install Rust 1.99.0, the workspace build prerequisites, and cargo-nextest 0.9.80.
+Start a disposable local PostgreSQL 18.7 server with a blank template.
+Set `DATABASE_URL` to the control database as its owner with permission to create and drop test databases.
+Run these commands from `rust/`.
+
+```sh
+mkdir -p target
+cargo +1.99.0 metadata --locked --format-version 1 \
+  --filter-platform "$(rustc +1.99.0 -vV | sed -n 's/^host: //p')" > target/clone-cargo.json
+SQLX_OFFLINE=true cargo +1.99.0 nextest list --locked -p agentforge-api --test project_clone_worker \
+  --list-type binaries-only --message-format json > target/clone-binaries.json
+cargo +1.99.0 nextest run --profile ci --test-threads 4 --no-fail-fast --no-tests=fail \
+  --cargo-metadata target/clone-cargo.json --binaries-metadata target/clone-binaries.json
+```
+
+For a diagnostic build, record the case name, database identity, successful migration count, and summed `execution_time` before `seed` inserts rows.
+Deduplicate repeated seed calls before comparing migration time with summed nextest case time.
+For paired timing, start a fresh Docker container with tmpfs storage for each arm.
+Reuse the saved metadata and uninstrumented binary in every arm.
+Use a private test-only fixture to prepare `template1` only on the fresh disposable server for the template arm.
+Verify the disposable server's identity through the fixture connection before you run the same SQLx migrator.
+Start the wall timer after container setup, before template preparation in the template arm.
+Stop the timer when nextest exits.
+Expect 30 passes and 30 distinct database creations per arm. Verify that the database inventory and SQLx registry are clean after each run.
 
 ## Hosted shell and database sample, December 1, 2026
 
