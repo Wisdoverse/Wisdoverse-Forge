@@ -216,6 +216,46 @@ async fn workflows_validate_dag_and_temporal_guard() {
     assert_eq!(body, serde_json::json!({"ok": false, "error": "temporal not configured"}));
 }
 
+#[tokio::test]
+async fn prop_parsing_bounds_workflow_create_node_count() {
+    let app = AppState::test_workflow_internal_token("secret-token", "org-test", "cli-user").router();
+    let cases = [
+        (0, StatusCode::CREATED),
+        (1, StatusCode::CREATED),
+        (255, StatusCode::CREATED),
+        (256, StatusCode::CREATED),
+        (257, StatusCode::BAD_REQUEST),
+        (258, StatusCode::BAD_REQUEST),
+        (512, StatusCode::BAD_REQUEST),
+    ];
+
+    for (node_count, expected_status) in cases {
+        let nodes: Vec<_> = (0..node_count)
+            .map(|index| serde_json::json!({"name": format!("node-{index}"), "type": "agent_task"}))
+            .collect();
+        let payload = serde_json::json!({"name": "Workflow size boundary", "nodes": nodes});
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/workflows")
+            .header(header::AUTHORIZATION, "Bearer secret-token")
+            .header("X-Org-ID", "org-test")
+            .header("X-User-ID", "cli-user")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(payload.to_string()))
+            .unwrap();
+
+        let response = app.clone().oneshot(req).await.expect("request should succeed");
+        assert_eq!(response.status(), expected_status, "{node_count} workflow nodes");
+        let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024).await.expect("body");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        if expected_status == StatusCode::CREATED {
+            assert_eq!(body["nodes"].as_array().expect("nodes").len(), node_count);
+        } else {
+            assert_eq!(body, serde_json::json!({"ok": false, "error": "workflow node count exceeds limit"}));
+        }
+    }
+}
+
 mod audit_mapping {
     use agentforge_orchestrator::audit::AuditAction;
     use agentforge_orchestrator::workflow::Decision;
