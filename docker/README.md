@@ -127,6 +127,20 @@ use fixture values and temporary files.
 | `redis`, `nats`         | Coordination and event transport       |
 | `caddy`                 | Reverse proxy and automatic HTTPS      |
 
+## Check development image selection
+
+From `rust/` with the Rust build prerequisites installed, run the focused test.
+
+```sh
+cargo test --locked -p agentforge-api --lib domain::dev_environment::tests::prop_parsing_bounds_dev_image_registry_selection -- --exact
+```
+
+Expect one passing test. It checks all four subsets of two example namespaces
+in [`DEV_ENV_ALLOWED_IMAGE_REGISTRIES`](../docs/guides/configuration.md) and
+seven built-in image forms. Reordering, repeating or adding a trailing slash
+to those prefixes leaves the selections unchanged. The test uses in-memory
+settings and pulls no images.
+
 ## Check MCP container creation defaults
 
 From `rust/`, use the repository Rust toolchain to run the focused test.
