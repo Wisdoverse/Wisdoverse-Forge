@@ -7,9 +7,13 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use futures::StreamExt;
 use tower::ServiceExt;
 
-use agentforge_api::test_support::{seed_cli_agent, seed_provider_agent, test_app_with_mock_provider};
+use agentforge_api::create_router;
+use agentforge_api::test_support::{
+    app_state_with_mock_provider, seed_cli_agent, seed_provider_agent, test_app_with_mock_provider,
+};
 
 mod common;
 
@@ -45,6 +49,107 @@ async fn post_prompt_provider_branch_emits_sse_frames(pool: sqlx::PgPool) {
     assert!(body_str.contains("event: delta"), "missing delta frame");
     assert!(body_str.contains("hi from mock"), "missing mock reply text in delta payload");
     assert!(body_str.contains("event: message_stop"), "missing message_stop frame");
+}
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn prop_state_machine_prompt_disconnect_preserves_replacement_stream(pool: sqlx::PgPool) {
+    let seed = seed_provider_agent(&pool, "mock", "claude-sonnet-4-6").await;
+    let app = test_app_with_mock_provider(pool, "mock", "hi from mock").await;
+    let prompt_uri = format!("/api/v1/agents/{}/prompt", seed.agent_id.as_uuid());
+    let post = |suffix: &str, body: Body| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("{prompt_uri}{suffix}"))
+                .header("content-type", "application/json")
+                .header("authorization", auth_header(&seed.jwt))
+                .body(body)
+                .unwrap(),
+        )
+    };
+
+    for (disconnect_first, order) in [(true, "disconnect before replacement"), (false, "replacement before disconnect")]
+    {
+        let original = post("", Body::from(r#"{"content":"original"}"#)).await.unwrap();
+        assert_eq!(original.status(), StatusCode::OK);
+        let mut original_body = original.into_body().into_data_stream();
+        let start = original_body.next().await.unwrap().unwrap();
+        assert!(start.starts_with(b"event: message_start\n"));
+
+        let interrupt = post("/interrupt", Body::empty()).await.unwrap();
+        assert_eq!(interrupt.status(), StatusCode::OK);
+
+        let replacement_request = post("", Body::from(r#"{"content":"replacement"}"#));
+        let replacement = if disconnect_first {
+            drop(original_body);
+            replacement_request.await
+        } else {
+            let response = replacement_request.await;
+            drop(original_body);
+            response
+        }
+        .unwrap();
+        assert_eq!(replacement.status(), StatusCode::OK, "{order}");
+
+        let overlap = post("", Body::from(r#"{"content":"overlap"}"#)).await.unwrap();
+        assert_eq!(
+            overlap.status(),
+            StatusCode::CONFLICT,
+            "{order}: replacement lost ownership after the original disconnected"
+        );
+        let error = axum::body::to_bytes(overlap.into_body(), usize::MAX).await.unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&error).unwrap();
+        assert_eq!(error["error"]["code"], "CONFLICT", "{order}");
+        assert_eq!(error["error"]["message"], "conflict: agent_busy", "{order}");
+
+        let body = axum::body::to_bytes(replacement.into_body(), usize::MAX).await.unwrap();
+        let body = std::str::from_utf8(&body).unwrap();
+        assert!(body.contains("hi from mock"), "{order}: missing replacement reply: {body}");
+        assert!(body.contains("event: message_stop"), "{order}: missing replacement message_stop: {body}");
+        assert!(body.contains(r#""finish_reason":"stop""#), "{order}: replacement did not finish normally: {body}");
+    }
+
+    let reuse = post("", Body::from(r#"{"content":"reuse"}"#)).await.unwrap();
+    assert_eq!(reuse.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn prompt_disconnect_releases_agent_after_mutex_poisoning(pool: sqlx::PgPool) {
+    let seed = seed_provider_agent(&pool, "mock", "claude-sonnet-4-6").await;
+    let state = app_state_with_mock_provider(pool, "mock", "hi from mock").await;
+    let inflight_prompts = state.inflight_prompts.clone();
+    let app = create_router(state);
+    let prompt_uri = format!("/api/v1/agents/{}/prompt", seed.agent_id.as_uuid());
+    let post = |body: &'static str| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(&prompt_uri)
+                .header("content-type", "application/json")
+                .header("authorization", auth_header(&seed.jwt))
+                .body(Body::from(body))
+                .unwrap(),
+        )
+    };
+
+    let original = post(r#"{"content":"original"}"#).await.unwrap();
+    assert_eq!(original.status(), StatusCode::OK);
+    assert!(
+        std::panic::catch_unwind(|| {
+            let _guard = inflight_prompts.lock().unwrap();
+            panic!("poison the test fixture's prompt mutex");
+        })
+        .is_err()
+    );
+    drop(original);
+
+    let reuse = post(r#"{"content":"reuse"}"#).await.unwrap();
+    assert_eq!(reuse.status(), StatusCode::OK, "disconnected prompt left the Agent busy after mutex poisoning");
+    let body = axum::body::to_bytes(reuse.into_body(), usize::MAX).await.unwrap();
+    let body = std::str::from_utf8(&body).unwrap();
+    assert!(body.contains("hi from mock"), "missing reply after disconnect: {body}");
+    assert!(body.contains("event: message_stop"), "missing message_stop after disconnect: {body}");
+    assert!(body.contains(r#""finish_reason":"stop""#), "prompt did not finish normally: {body}");
 }
 
 #[sqlx::test(migrations = "../db/migrations")]
