@@ -811,7 +811,7 @@
     },
     "c8c6bdcbec057613eda9e56d1194ed527da9fc40": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_container_cli_installs_harness_and_skills"
     },
     "535368088a879cef19b2f9a6ca2fbfd3a5e9f5ce": {
       "class": "parsing-bounds",
@@ -823,7 +823,7 @@
     },
     "a0fc115374effd54cd9b2e9111e540a7ccceed64": {
       "class": "contract-drift",
-      "property": null
+      "property": "prop_contract_drift_container_runtime_selects_dedicated_broker"
     },
     "e4857258b898329639625c96e25cc11983614ac2": {
       "class": "ui-state",
@@ -1000,7 +1000,7 @@
     },
     "8587881f162205a0efa5b0d4c31b722fea549df0": {
       "class": "parsing-bounds",
-      "property": null
+      "property": "prop_parsing_bounds_selfhost_empty_optional_settings"
     },
     "dba70a78501e842c3190234102cb5ce8ae6faeac": {
       "class": null,
