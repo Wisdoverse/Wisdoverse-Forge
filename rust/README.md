@@ -100,6 +100,21 @@ The history budgets for an unknown model and `llama3.2` are 2,252 and 4,505 esti
 An exact fit keeps the last two messages in order. One token over keeps only the
 last message, even when an older message would fit.
 
+### Provider prompt stream cleanup
+
+Install the repository Rust toolchain. Set `DATABASE_URL` to a disposable PostgreSQL 18 instance.
+Use a role that can create and drop SQLx test databases. Run this command from `rust/`.
+
+```sh
+cargo test --locked -p agentforge-api --test provider_prompt_e2e prompt_disconnect_ -- --test-threads=1
+```
+
+Expect two passing tests. Both use the API router, PostgreSQL, and a mock provider.
+The first test disconnects an interrupted stream before or after a replacement starts for the same Agent.
+In both cases, an overlapping prompt receives HTTP 409 and the replacement reply finishes normally.
+The second test drops an unread response after a panic poisons the prompt mutex.
+The same Agent then accepts a new prompt and completes the reply.
+
 ### Agent lifecycle lock test
 
 Set `DATABASE_URL` to a disposable PostgreSQL 18 instance with a role that can

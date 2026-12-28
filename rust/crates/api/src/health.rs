@@ -94,10 +94,9 @@ pub struct AppState {
     /// `POST /agents/:id/prompt/interrupt` — which fires the oneshot on their
     /// behalf — and then submit the new prompt once the entry is cleared.
     ///
-    /// Cleanup: the route installs an `InflightGuard` that removes the entry
-    /// synchronously on stream drop (normal completion, client disconnect,
-    /// or server-side interrupt). Held under `std::sync::Mutex` rather than
-    /// `tokio::sync::Mutex` so `Drop` can do the cleanup without spawning.
+    /// The stream guard removes a closed sender synchronously when the body drops.
+    /// A live replacement keeps its entry. The `std::sync::Mutex` lets the guard
+    /// do this work in `Drop`.
     pub inflight_prompts: Arc<std::sync::Mutex<HashMap<AgentId, tokio::sync::oneshot::Sender<()>>>>,
     /// Read-only snapshot of the CLI agent-image auto-updater's latest per-tool
     /// state, served by `GET /admin/cli-images`. Always present (built in
