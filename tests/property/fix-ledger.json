@@ -798,7 +798,7 @@
     },
     "7a96d76351b191de434c42b3a3db49aba39c78f9": {
       "class": "other-behavioural",
-      "property": null
+      "property": "prop_other_behavioural_terminal_diagnostics_pair_warn_and_public_frame"
     },
     "a9067fe197659f757cfdff83af1285d7c1e95656": {
       "class": "contract-drift",

@@ -53,6 +53,11 @@ API proxies object access; browser clients do not connect to RustFS directly.
 2. The API validates auth, persists state to PostgreSQL, and uses Redis or NATS when those integrations are enabled.
 3. Realtime clients connect to `/ws` on the Rust API for live event delivery.
 
+When Docker is unavailable, the attach target is rejected, or terminal attach,
+input, or output fails, the gateway warning and browser error frame carry the
+same agent ID. The gateway warning records the rejection reason, container ID,
+or error details where available. The browser receives a short public message.
+
 The database entities for team invitations, billing plans, and invoices
 expose their public fields in JSON. Tests check the full field names and values,
 including invitation acceptance, plan limits, and invoice totals.
