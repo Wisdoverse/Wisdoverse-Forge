@@ -74,6 +74,9 @@ queue rejects a send, then accepts a send after a drain.
 3. Runtime events are published to NATS.
 4. Rust jobs consume, persist, and rebroadcast those events to connected clients.
 
+A loopback test verifies fresh Docker inspection for one to three sequential start
+attempts on the same container, with approved responses or temporary HTTP 503 errors.
+
 The [shared event types](../../shared/types/agent-forge-event.schema.ts) support
 adapters that compile against a Forge source checkout.
 The [relay hook](../../hooks/agentforge-relay-hook.cjs) builds the live hook payload.
