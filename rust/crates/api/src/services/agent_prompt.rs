@@ -11,7 +11,7 @@ use agentforge_infra::{NatsClient, ObjectStorageClient};
 use agentforge_llm::LlmProviderFactory;
 use agentforge_llm::provider::ContentBlock;
 use base64::Engine;
-use futures::{StreamExt, stream::BoxStream};
+use futures::stream::{BoxStream, poll_fn};
 use sqlx::PgPool;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -236,10 +236,12 @@ impl AgentPromptService {
             map.insert(agent_id, cancel_tx);
         }
 
-        let guard = Arc::new(InflightPromptGuard { map: self.inflight_prompts.clone(), agent_id });
-        Ok(Box::pin(frames.map(move |frame| {
-            let _hold = guard.clone();
-            frame
+        let guard = InflightPromptGuard { map: self.inflight_prompts.clone(), agent_id };
+        // Drop the frames and their cancel receiver before the guard inspects the sender.
+        let mut stream = (frames, guard);
+        Ok(Box::pin(poll_fn(move |cx| {
+            let (frames, _guard) = &mut stream;
+            frames.as_mut().poll_next(cx)
         })))
     }
 }
@@ -251,7 +253,8 @@ struct InflightPromptGuard {
 
 impl Drop for InflightPromptGuard {
     fn drop(&mut self) {
-        if let Ok(mut map) = self.map.lock() {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if map.get(&self.agent_id).is_some_and(oneshot::Sender::is_closed) {
             map.remove(&self.agent_id);
         }
     }
