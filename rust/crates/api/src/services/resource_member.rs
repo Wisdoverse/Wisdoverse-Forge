@@ -122,10 +122,7 @@ impl ResourceMemberService {
         if !invite.email.eq_ignore_ascii_case(&user.email) {
             return Err(TeamInvitePolicy::email_mismatch().into());
         }
-        self.invites
-            .grant_memberships(invite.organization_id.as_uuid(), invite.team_id, user.id.as_uuid(), &invite.role)
-            .await?;
-        self.invites.mark_accepted(invite.id).await?;
+        self.invites.claim_and_grant(&invite, user.id.as_uuid()).await?;
         Ok(crate::domain::resource::redeem_team_invite_response(invite.organization_id.as_uuid(), invite.team_id))
     }
 

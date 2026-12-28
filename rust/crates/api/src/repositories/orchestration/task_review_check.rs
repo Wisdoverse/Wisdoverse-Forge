@@ -69,6 +69,7 @@ impl TaskReviewCheckRepository {
                  )
                ON CONFLICT (task_id, user_id, check_key) DO UPDATE
                   SET done = EXCLUDED.done, updated_at = NOW()
+                WHERE task_review_checks.organization_id = EXCLUDED.organization_id
                RETURNING check_key, done, updated_at"#,
         )
         .bind(scope.org_id().as_uuid())
@@ -130,11 +131,18 @@ mod task_review_check_tests {
             .execute(pool)
             .await
             .expect("seed workspace");
-        sqlx::query("INSERT INTO users (id, email, display_name) VALUES ($1, 'reviewer@example.com', 'Reviewer')")
+        sqlx::query("INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Reviewer')")
             .bind(user_id)
+            .bind(format!("reviewer-{user_id}@example.com"))
             .execute(pool)
             .await
             .expect("seed user");
+        sqlx::query("INSERT INTO organization_members (organization_id, user_id, role) VALUES ($1, $2, 'owner')")
+            .bind(org_id)
+            .bind(user_id)
+            .execute(pool)
+            .await
+            .expect("seed membership");
         sqlx::query(
             "INSERT INTO orchestration_tasks (id, organization_id, title, status, priority, created_by)
              VALUES ($1, $2, 'Review task', 'completed', 'normal', $3)",
@@ -145,6 +153,55 @@ mod task_review_check_tests {
         .execute(pool)
         .await
         .expect("seed task");
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn scoped_check_updates_preserve_identity_and_creation_time(pool: PgPool) {
+        let org_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+        seed(&pool, org_id, user_id, task_id).await;
+        let scope = tenant_scope_for_ids(org_id, user_id);
+        let repo = TaskReviewCheckRepository::new(pool.clone());
+        let key = "result_matches_brief";
+        let initial = repo.set_check(&scope, task_id, scope.user_id(), key, true).await.unwrap().unwrap();
+        assert!(initial.done);
+
+        let other_org = Uuid::new_v4();
+        let other_user = Uuid::new_v4();
+        let other_task = Uuid::new_v4();
+        seed(&pool, other_org, other_user, other_task).await;
+        let other_scope = tenant_scope_for_ids(other_org, other_user);
+        repo.set_check(&other_scope, other_task, other_scope.user_id(), key, false).await.unwrap().unwrap();
+
+        let stored = |task_id| {
+            sqlx::query_as::<_, (Uuid, Uuid, DateTime<Utc>, DateTime<Utc>, bool)>(
+                "SELECT id, organization_id, created_at, updated_at, done
+                 FROM task_review_checks WHERE task_id = $1",
+            )
+            .bind(task_id)
+            .fetch_all(&pool)
+        };
+        let other_before = stored(other_task).await.unwrap();
+        assert_eq!(other_before.len(), 1);
+        let first = stored(task_id).await.unwrap();
+        assert_eq!(first.len(), 1);
+        let (id, organization, created_at, updated_at, done) = first[0];
+        assert_eq!((organization, updated_at, done), (org_id, initial.updated_at, true));
+
+        let mut previous = initial;
+        for done in [false, false] {
+            let check = repo.set_check(&scope, task_id, scope.user_id(), key, done).await.unwrap().unwrap();
+            assert_eq!(check.done, done);
+            assert!(check.updated_at >= previous.updated_at);
+            assert_eq!(stored(task_id).await.unwrap(), [(id, org_id, created_at, check.updated_at, done)]);
+            previous = check;
+        }
+
+        assert!(repo.set_check(&scope, Uuid::new_v4(), scope.user_id(), key, true).await.unwrap().is_none());
+        assert!(repo.set_check(&scope, other_task, scope.user_id(), key, true).await.unwrap().is_none());
+        assert_eq!(stored(task_id).await.unwrap(), [(id, org_id, created_at, previous.updated_at, false)]);
+        assert_eq!(stored(other_task).await.unwrap(), other_before);
     }
 
     #[sqlx::test(migrations = "../db/migrations")]

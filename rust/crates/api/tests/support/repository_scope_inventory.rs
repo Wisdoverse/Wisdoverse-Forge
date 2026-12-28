@@ -88,7 +88,6 @@ fn verify_record(module: &str, key: &str, query: &QuerySite, record: &str) -> Re
             matches!(*disposition, "creation" | "repository-prechecked-creation" | "caller-authorized-creation")
         }
         "INSERT ON CONFLICT DO NOTHING" => matches!(*disposition, "creation" | "caller-authorized-creation"),
-        "INSERT ON CONFLICT DO UPDATE" if *disposition == "parent-checked" => true,
         "UPDATE" | "DELETE" | "INSERT ON CONFLICT DO UPDATE" => matches!(
             *disposition,
             "tenant-scoped"

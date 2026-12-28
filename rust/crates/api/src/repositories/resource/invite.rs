@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::domain::resource::ResourceRepositoryPolicy;
+use crate::domain::resource::{ResourceRepositoryPolicy, TeamInvitePolicy};
 
 /// Database access layer for `team_invites`.
 pub struct TeamInviteRepository {
@@ -38,6 +38,7 @@ impl TeamInviteRepository {
                DO UPDATE SET role = EXCLUDED.role, token_hash = EXCLUDED.token_hash,
                              created_by = EXCLUDED.created_by, expires_at = EXCLUDED.expires_at,
                              accepted_at = NULL
+               WHERE team_invites.organization_id = EXCLUDED.organization_id
                RETURNING *"#,
         )
         .bind(scope.org_id().as_uuid())
@@ -63,32 +64,51 @@ impl TeamInviteRepository {
         .map_err(agentforge_core::AppError::from)
     }
 
-    /// Grant org + team memberships for a redeemed invite (idempotent — the
-    /// redeemer may already be an org member from another flow).
-    pub async fn grant_memberships(&self, org_id: Uuid, team_id: Uuid, user_id: Uuid, role: &str) -> AppResult<()> {
-        sqlx::query("INSERT INTO organization_members (organization_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING")
-            .bind(org_id)
-            .bind(user_id)
-            .execute(&self.pool)
-            .await
-            .map_err(agentforge_core::AppError::from)?;
-        sqlx::query("INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, $3) ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role")
-            .bind(team_id)
-            .bind(user_id)
-            .bind(role)
-            .execute(&self.pool)
-            .await
-            .map_err(agentforge_core::AppError::from)?;
-        Ok(())
-    }
+    /// Claim a validated invite and grant both memberships in one transaction.
+    pub async fn claim_and_grant(&self, invite: &TeamInvite, user_id: Uuid) -> AppResult<()> {
+        let mut tx = self.pool.begin().await?;
+        let role = sqlx::query_scalar::<_, String>(
+            r#"UPDATE team_invites SET accepted_at = NOW()
+               WHERE id = $1 AND organization_id = $2 AND team_id = $3
+                 AND token_hash = $4 AND email = $5
+                 AND accepted_at IS NULL AND expires_at > NOW()
+               RETURNING role"#,
+        )
+        .bind(invite.id)
+        .bind(invite.organization_id.as_uuid())
+        .bind(invite.team_id)
+        .bind(&invite.token_hash)
+        .bind(&invite.email)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(TeamInvitePolicy::invalid_or_expired)?;
 
-    /// Mark a pending invite as accepted.
-    pub async fn mark_accepted(&self, invite_id: Uuid) -> AppResult<()> {
-        sqlx::query("UPDATE team_invites SET accepted_at = NOW() WHERE id = $1 AND accepted_at IS NULL")
-            .bind(invite_id)
-            .execute(&self.pool)
-            .await
-            .map_err(agentforge_core::AppError::from)?;
+        sqlx::query(
+            "INSERT INTO organization_members (organization_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING",
+        )
+        .bind(invite.organization_id.as_uuid())
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+
+        let grant = sqlx::query(
+            r#"INSERT INTO team_members (team_id, user_id, role)
+               SELECT t.id, $2, $3 FROM teams t
+               WHERE t.id = $1 AND t.organization_id = $4 AND t.deleted_at IS NULL
+               FOR SHARE OF t
+               ON CONFLICT (team_id, user_id) DO UPDATE SET role = EXCLUDED.role"#,
+        )
+        .bind(invite.team_id)
+        .bind(user_id)
+        .bind(role)
+        .bind(invite.organization_id.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+        if grant.rows_affected() != 1 {
+            return Err(TeamInvitePolicy::invalid_or_expired().into());
+        }
+
+        tx.commit().await?;
         Ok(())
     }
 }

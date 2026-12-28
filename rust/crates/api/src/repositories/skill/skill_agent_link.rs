@@ -71,6 +71,7 @@ impl SkillAgentLinkRepository {
                    AND EXISTS (SELECT 1 FROM agents a WHERE a.id = $4 AND a.organization_id = $2)
                ON CONFLICT (skill_id, agent_id) DO UPDATE
                      SET attached_by = COALESCE($5, skill_agent_links.attached_by)
+                   WHERE skill_agent_links.organization_id = EXCLUDED.organization_id
                RETURNING $4 AS agent_id,
                          (SELECT name FROM agents WHERE id = $4) AS agent_name,
                          created_at AS attached_at"#,
@@ -148,11 +149,18 @@ mod skill_agent_link_tests {
             .execute(pool)
             .await
             .expect("seed org");
-        sqlx::query("INSERT INTO users (id, email) VALUES ($1, 'linker@example.com')")
+        sqlx::query("INSERT INTO users (id, email) VALUES ($1, $2)")
             .bind(user_id)
+            .bind(format!("linker-{user_id}@example.com"))
             .execute(pool)
             .await
             .expect("seed user");
+        sqlx::query("INSERT INTO organization_members (organization_id, user_id, role) VALUES ($1, $2, 'owner')")
+            .bind(org_id)
+            .bind(user_id)
+            .execute(pool)
+            .await
+            .expect("seed membership");
         sqlx::query("INSERT INTO workspaces (id, organization_id, name) VALUES ($1, $1, 'Default')")
             .bind(org_id)
             .execute(pool)
@@ -177,6 +185,53 @@ mod skill_agent_link_tests {
         .execute(pool)
         .await
         .expect("seed agent");
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn scoped_reattach_preserves_link_identity_and_creation_time(pool: PgPool) {
+        let org_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let skill_id = Uuid::new_v4();
+        let agent_id = Uuid::new_v4();
+        seed(&pool, org_id, user_id, skill_id, agent_id).await;
+        let scope = tenant_scope_for_ids(org_id, user_id);
+        let repo = SkillAgentLinkRepository::new(pool.clone());
+        let attached = repo.attach(&scope, skill_id, agent_id, None).await.unwrap().unwrap();
+
+        let other_org = Uuid::new_v4();
+        let other_user = Uuid::new_v4();
+        let other_skill = Uuid::new_v4();
+        let other_agent = Uuid::new_v4();
+        seed(&pool, other_org, other_user, other_skill, other_agent).await;
+        let other_scope = tenant_scope_for_ids(other_org, other_user);
+        repo.attach(&other_scope, other_skill, other_agent, Some(other_user)).await.unwrap().unwrap();
+
+        let stored = |skill_id, agent_id| {
+            sqlx::query_as::<_, (Uuid, Uuid, DateTime<Utc>, Option<Uuid>)>(
+                "SELECT id, organization_id, created_at, attached_by
+                 FROM skill_agent_links WHERE skill_id = $1 AND agent_id = $2",
+            )
+            .bind(skill_id)
+            .bind(agent_id)
+            .fetch_all(&pool)
+        };
+        let other_before = stored(other_skill, other_agent).await.unwrap();
+        assert_eq!(other_before.len(), 1);
+        let initial = stored(skill_id, agent_id).await.unwrap();
+        assert_eq!(initial.len(), 1);
+        let (id, organization, created_at, actor) = initial[0];
+        assert_eq!((organization, created_at, actor), (org_id, attached.attached_at, None));
+
+        for actor in [Some(user_id), Some(user_id), None] {
+            let link = repo.attach(&scope, skill_id, agent_id, actor).await.unwrap().unwrap();
+            assert_eq!(link.attached_at, created_at);
+            assert_eq!(stored(skill_id, agent_id).await.unwrap(), [(id, org_id, created_at, Some(user_id))]);
+        }
+
+        assert!(repo.attach(&scope, skill_id, Uuid::new_v4(), None).await.unwrap().is_none());
+        assert!(repo.attach(&scope, other_skill, other_agent, Some(user_id)).await.unwrap().is_none());
+        assert_eq!(stored(skill_id, agent_id).await.unwrap(), [(id, org_id, created_at, Some(user_id))]);
+        assert_eq!(stored(other_skill, other_agent).await.unwrap(), other_before);
     }
 
     #[sqlx::test(migrations = "../db/migrations")]

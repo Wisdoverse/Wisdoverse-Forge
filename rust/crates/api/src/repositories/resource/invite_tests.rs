@@ -19,7 +19,7 @@ async fn seed_org_team_user(pool: &sqlx::PgPool) -> (uuid::Uuid, uuid::Uuid, uui
         .expect("seed org");
     sqlx::query("INSERT INTO users (id, email) VALUES ($1, $2)")
         .bind(user)
-        .bind("owner@example.com")
+        .bind(format!("owner-{user}@example.com"))
         .execute(pool)
         .await
         .expect("seed user");
@@ -82,8 +82,7 @@ async fn invite_missing_user_creates_pending_and_redeem_grants_memberships(pool:
         .await
         .expect("fetch invitee");
     let result = service.redeem_team_invite(token, &invitee_row).await.expect("redeem");
-    assert!(result["orgId"].as_str().is_some(), "orgId serializes as a string");
-    assert!(result["teamId"].is_string());
+    assert_eq!(result, serde_json::json!({ "ok": true, "orgId": org, "teamId": team }));
 
     let org_role: String =
         sqlx::query_scalar("SELECT role FROM organization_members WHERE organization_id = $1 AND user_id = $2")
@@ -190,4 +189,56 @@ async fn pending_invite_requires_team_manager(pool: sqlx::PgPool) {
     assert!(result.is_err(), "ordinary members must not create pending team invites");
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM team_invites").fetch_one(&pool).await.unwrap();
     assert_eq!(count, 0);
+}
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn verified_invite_snapshot_has_one_claim_winner_after_reissue(pool: sqlx::PgPool) {
+    use crate::repositories::resource::invite::TeamInviteRepository;
+
+    let (org, team, manager) = seed_org_team_user(&pool).await;
+    let scope = tenant_scope_for_ids(org, manager);
+    let account = Uuid::new_v4();
+    let email = "redeemer@example.com";
+    sqlx::query("INSERT INTO users (id, email) VALUES ($1, $2)")
+        .bind(account)
+        .bind(email)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let repo = TeamInviteRepository::new(pool.clone());
+    let expiry = chrono::Utc::now() + chrono::Duration::hours(1);
+    let before = repo.upsert_pending(&scope, team, email, "member", "prior-fixture", expiry).await.unwrap();
+    let after = repo.upsert_pending(&scope, team, email, "maintainer", "latest-fixture", expiry).await.unwrap();
+    assert_eq!(before.id, after.id);
+
+    let (other_org, other_team, other_manager) = seed_org_team_user(&pool).await;
+    let other_scope = tenant_scope_for_ids(other_org, other_manager);
+    let unrelated =
+        repo.upsert_pending(&other_scope, other_team, email, "member", "other-fixture", expiry).await.unwrap();
+    let snapshot = |id| {
+        sqlx::query_scalar::<_, serde_json::Value>("SELECT to_jsonb(team_invites) FROM team_invites WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+    };
+    let other_before = snapshot(unrelated.id).await.unwrap();
+    let after_reissue = snapshot(after.id).await.unwrap();
+    for target in [other_team, Uuid::new_v4()] {
+        let refusal = repo.upsert_pending(&scope, target, email, "maintainer", "unused-fixture", expiry).await;
+        assert_eq!(refusal.unwrap_err().kind.to_string(), format!("not found: team {target}"));
+    }
+    assert_eq!(snapshot(after.id).await.unwrap(), after_reissue);
+    assert_eq!(snapshot(unrelated.id).await.unwrap(), other_before);
+    assert!(repo.claim_and_grant(&before, account).await.is_err());
+
+    let (first, second) = tokio::join!(repo.claim_and_grant(&after, account), repo.claim_and_grant(&after, account));
+    assert_ne!(first.is_ok(), second.is_ok());
+    let role: String = sqlx::query_scalar("SELECT role FROM team_members WHERE team_id = $1 AND user_id = $2")
+        .bind(team)
+        .bind(account)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(role, "maintainer");
+    assert_eq!(snapshot(unrelated.id).await.unwrap(), other_before);
 }
