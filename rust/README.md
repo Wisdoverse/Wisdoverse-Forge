@@ -299,6 +299,9 @@ Confirm that `Cargo.lock` has identical bytes.
 
 The Rust Tests job runs the workspace with the pinned nextest CI profile.
 It publishes JUnit results and a test inventory, then runs the workspace doctests with Cargo.
+The workspace summary requires one passing JUnit result per non-ignored inventory
+case, matched by binary ID and test name. Only completed results count toward
+that match. Extra or duplicate completed results fail the check.
 The separate service steps enforce pass counts for sidecar JetStream, known-agent
 authentication, clone image, and Redis presence. The clone image and Redis presence
 steps use filtered nextest with the same workspace build settings and run only
