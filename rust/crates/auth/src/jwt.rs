@@ -13,14 +13,15 @@ use crate::claims::{Claims, TokenPurpose};
 /// Holds pre-computed encoding/decoding keys to avoid repeated key derivation.
 /// The algorithm is an internal detail — callers use `create_token` / `verify_token`.
 pub struct JwtManager {
-    encoding_key: EncodingKey,
-    decoding_key: DecodingKey,
+    encoding_key: jsonwebtoken::errors::Result<EncodingKey>,
+    decoding_key: jsonwebtoken::errors::Result<DecodingKey>,
     algorithm: Algorithm,
     expiry_seconds: u64,
 }
 
 impl JwtManager {
     /// Create a new `JwtManager` with the given HMAC secret and token lifetime.
+    /// Invalid keys are reported when issuing or verifying a token.
     ///
     /// # Arguments
     /// - `secret` — HMAC signing key (should be >= 32 bytes).
@@ -88,7 +89,8 @@ impl JwtManager {
             team_id,
             project_id,
         );
-        encode(&Header::new(self.algorithm), &claims, &self.encoding_key)
+        let key = self.encoding_key.as_ref().map_err(Clone::clone)?;
+        encode(&Header::new(self.algorithm), &claims, key)
     }
 
     /// Create a session-renewal token that cannot authorize API requests.
@@ -120,7 +122,8 @@ impl JwtManager {
             project_id,
         );
         claims.purpose = TokenPurpose::Refresh;
-        encode(&Header::new(self.algorithm), &claims, &self.encoding_key)
+        let key = self.encoding_key.as_ref().map_err(Clone::clone)?;
+        encode(&Header::new(self.algorithm), &claims, key)
     }
 
     /// Verify a JWT token and return its claims.
@@ -138,7 +141,8 @@ impl JwtManager {
     fn verify_purpose(&self, token: &str, purpose: TokenPurpose) -> Result<Claims, jsonwebtoken::errors::Error> {
         let mut validation = Validation::new(self.algorithm);
         validation.validate_exp = true;
-        let data = decode::<Claims>(token, &self.decoding_key, &validation)?;
+        let key = self.decoding_key.as_ref().map_err(Clone::clone)?;
+        let data = decode::<Claims>(token, key, &validation)?;
         if data.claims.purpose != purpose {
             return Err(jsonwebtoken::errors::ErrorKind::InvalidToken.into());
         }
@@ -178,8 +182,8 @@ mod tests {
             "sub": user_id, "org": org_id, "role": "member",
             "iat": chrono::Utc::now().timestamp(), "exp": chrono::Utc::now().timestamp() + 3600,
         });
-        let untyped =
-            encode(&Header::new(Algorithm::HS256), &legacy, &EncodingKey::from_secret(TEST_SECRET.as_bytes())).unwrap();
+        let key = EncodingKey::from_secret(TEST_SECRET.as_bytes()).unwrap();
+        let untyped = encode(&Header::new(Algorithm::HS256), &legacy, &key).unwrap();
         assert!(mgr.verify_token(&untyped).is_err());
         assert!(mgr.verify_refresh_token(&untyped).is_err());
     }
@@ -198,6 +202,23 @@ mod tests {
         assert_eq!(claims.role, "admin");
         assert!(claims.exp > claims.iat);
         assert_eq!(claims.exp - claims.iat, 3600);
+    }
+
+    #[test]
+    fn empty_secret_rejects_token_operations() {
+        use jsonwebtoken::errors::ErrorKind;
+
+        let mgr = JwtManager::new("", 3600);
+        let user_id = Uuid::now_v7();
+        let org_id = Uuid::now_v7();
+        let valid_token = make_manager().create_token(user_id, org_id, "member").unwrap();
+
+        assert_eq!(mgr.create_token(user_id, org_id, "member").unwrap_err().kind(), &ErrorKind::InvalidKeyFormat);
+        assert_eq!(
+            mgr.create_refresh_token(user_id, org_id, "member", 3600).unwrap_err().kind(),
+            &ErrorKind::InvalidKeyFormat
+        );
+        assert_eq!(mgr.verify_token(&valid_token).unwrap_err().kind(), &ErrorKind::InvalidKeyFormat);
     }
 
     #[test]
@@ -220,8 +241,8 @@ mod tests {
             999_999_000,
         );
 
-        let token =
-            encode(&Header::new(Algorithm::HS256), &claims, &EncodingKey::from_secret(TEST_SECRET.as_bytes())).unwrap();
+        let key = EncodingKey::from_secret(TEST_SECRET.as_bytes()).unwrap();
+        let token = encode(&Header::new(Algorithm::HS256), &claims, &key).unwrap();
 
         let result = mgr.verify_token(&token);
         assert!(result.is_err());
