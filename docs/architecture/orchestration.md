@@ -32,6 +32,10 @@ In the current default path:
 4. Workflow activities call the Rust API internal MCP endpoint to create sessions, prompt agents, and poll results.
 5. Workflow run, status, cancel, signal, and history endpoints are fully owned by the Rust orchestrator.
 
+`POST /api/v1/workflows` accepts up to 256 valid nodes and returns them in the response.
+For more than 256 nodes, the orchestrator returns HTTP `400` with `workflow node count exceeds limit`.
+The [workflow contract test](../../rust/crates/orchestrator/tests/workflow_contract.rs) covers both sides of the limit through the API with in-memory storage.
+
 ### Workflow reconciler error backoff
 
 Both failed leader tick paths in [the workflow reconciler](../../rust/crates/orchestrator/src/workflow_reconciler.rs)
