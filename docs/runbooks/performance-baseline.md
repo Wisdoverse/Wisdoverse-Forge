@@ -166,6 +166,118 @@ In each affected job, confirm the restore step attempts a lookup.
 Expect the post-job step to omit `Saving cache`.
 On a later `main` push, look for `Saving cache` after a miss in each successful affected job.
 
+## Rust Tests baseline through `1cf259b8` (F2), December 27, 2026
+
+Eleven distinct first-attempt CI runs on ordinary `main` pushes from `18d45899` through `1cf259b8` yielded five successful Rust Tests jobs.
+The sample excludes six cancellations. All five jobs used the `ubuntu-latest` runner label.
+The median job duration was **1,134 seconds** against the 420-second target.
+The oldest two jobs also appear in the cache retention sample above.
+
+| Rust Tests job                                                                                          | Revision   | Job (s) | Workspace nextest (s) | Clone image step (s) | OpenSSH `dpkg-buildpackage` interval (s) |
+| ------------------------------------------------------------------------------------------------------- | ---------- | ------: | --------------------: | -------------------: | ---------------------------------------: |
+| [52097844212](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52097844212/job/161092401485) | `18d45899` |     959 |               290.019 |                  204 |                                   148.79 |
+| [52100602757](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52100602757/job/161102418291) | `63282a9c` |     755 |               172.589 |                  159 |                                   120.59 |
+| [52110842682](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52110842682/job/161133720885) | `65694c0f` |   1,134 |               379.141 |                  231 |                                   178.08 |
+| [52116254138](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52116254138/job/161150830113) | `1df63f58` |   1,134 |               383.805 |                  233 |                                   180.21 |
+| [52119841792](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52119841792/job/161162274081) | `1cf259b8` |   1,176 |               391.680 |                  239 |                                   182.31 |
+| Median                                                                                                  | 5 jobs     |   1,134 |               379.141 |                  231 |                                   178.08 |
+
+With GitHub Actions read access, substitute each linked run ID for `RUN_ID`.
+Use the job and `Run clone image integration tests` step timestamps to calculate elapsed seconds.
+The job timestamps exclude runner queue time.
+
+```sh
+gh api 'repos/Wisdoverse/Wisdoverse-Forge/actions/runs/RUN_ID/attempts/1/jobs?per_page=100' --jq '.jobs[] | select(.name == "Rust Tests") | {head_sha,conclusion,labels,started_at,completed_at,steps:[.steps[] | select(.name == "Run clone image integration tests")]}'
+gh run download RUN_ID -n rust-nextest-results -D RUN_ID
+```
+
+Read `testsuites/@time` in `rust-nextest-junit.xml` for workspace nextest seconds.
+In each clone step log, find the `openssh-builder 4/4` stage.
+Subtract the BuildKit elapsed value at `dpkg-buildpackage: info: source package openssh` from the value at `dpkg-buildpackage: info: binary-only upload`.
+All five workspace runs reported 3,199 passes and 18 ignored cases. Each clone step reported two passes.
+
+The two `agentforge-api::websocket_authz_test` cases took 25.83 to 27.28 seconds each across the five JUnit reports.
+Read `testcase/@time` for `revoked_websocket_reconnect_is_denied_and_open_connection_closes` and `team_removal_closes_websocket_and_refresh_reconnects_without_team`.
+Both cases wait for the established socket to close after membership removal. The gateway checks membership every 25 seconds.
+That interval gives #1411 a specific fixture wait to shorten. Case execution overlaps, and the sample leaves job savings and the causes of job variation unknown.
+
+The next [successful main job at `fdf4ce71`](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52208565913/job/161452634966) took 981 seconds before this fixture change.
+The five most recent successful first attempts through that commit took 755, 1,134, 1,134, 1,176 and 981 seconds, in order.
+The rolling median remained 1,134 seconds. This window excludes 13 cancellations.
+
+### Local WebSocket fixture timing
+
+In five local pairs on `1cf259b8` with Tokio 1.54.2, median nextest execution fell from 39.690 seconds to 10.563 seconds, a difference of 29.127 seconds.
+The paired median reduction was 28.897 seconds.
+Each run passed the same two cases with two test threads, so case times overlap.
+
+| Pair   | First run | `1cf259b8` (s) | Fixture change (s) |
+| ------ | --------- | -------------: | -----------------: |
+| 1      | Baseline  |         34.518 |              9.810 |
+| 2      | Candidate |         38.848 |              9.141 |
+| 3      | Baseline  |         41.270 |             12.373 |
+| 4      | Candidate |         42.552 |             10.563 |
+| 5      | Baseline  |         39.690 |             12.430 |
+| Median |           |         39.690 |             10.563 |
+
+Both variants ran on a shared Linux host with Rust 1.99.0, debug information disabled, and cargo-nextest 0.9.80.
+SQLx created disposable test databases on PostgreSQL 18.7 backed by tmpfs.
+The candidate changed only `websocket_authz_test.rs`. Each variant reused its own prebuilt binary with the same build settings.
+Timed pairs exclude warmups, setup probes, and controls.
+
+The gateway still checks membership every 25 seconds.
+After the reconnect denial, the fixture advances the Tokio clock by 25 seconds and allows seven real seconds for the established socket to close.
+A one-second advance made both cases fail at the close deadline.
+A separate control advanced a full interval while membership was current. Both sockets stayed open for two real seconds and closed after membership removal.
+
+#### Replay with Tokio 1.55.0
+
+The replay used `a3350f78784b0ff76b5538458279b85b27adef03` with the same local setup and newly built binaries.
+The fixture diff was identical to the earlier trial. Both cases passed in all ten measured runs.
+
+| Pair   | First run | Baseline (s) | Fixture change (s) |
+| ------ | --------- | -----------: | -----------------: |
+| 1      | Baseline  |       34.687 |             10.943 |
+| 2      | Candidate |       34.771 |             15.022 |
+| 3      | Baseline  |       37.996 |             12.061 |
+| 4      | Candidate |       37.810 |             13.914 |
+| 5      | Baseline  |       40.487 |             16.536 |
+| Median |           |       37.810 |             13.914 |
+
+Every replay pair improved. The difference between medians was 23.896 seconds, larger than the 5.800-second baseline range and the 5.593-second candidate range.
+Both cases again failed at the close deadline with a one-second advance.
+With membership intact, both sockets again stayed open across a full interval and two real seconds, then closed after membership removal.
+
+#### Rerun the timing
+
+Install Rust and cargo-nextest. Set `DATABASE_URL` to a disposable PostgreSQL server where SQLx can create and remove test databases.
+For each trial, use two worktrees at the same revision. Apply only the `websocket_authz_test.rs` diff to the candidate worktree.
+Run the build commands from `rust/` in each worktree. Give each worktree its own target directory so each metadata file points to a separate binary.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/target"
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+mkdir -p target
+cargo metadata --format-version 1 --locked \
+  --filter-platform "$(rustc -vV | sed -n 's/^host: //p')" > target/websocket-cargo.json
+cargo nextest list --profile ci --test websocket_authz_test -p agentforge-api \
+  --locked --list-type binaries-only --message-format json > target/websocket-binaries.json
+```
+
+Run the prebuilt binary once per variant as a warmup and discard its timing.
+Then run the two variants sequentially in the order shown for each pair.
+Set `report` to a unique filename for each run.
+
+```sh
+report=pair1-baseline.xml
+cargo nextest run --profile ci --test-threads 2 --no-fail-fast \
+  --cargo-metadata target/websocket-cargo.json --binaries-metadata target/websocket-binaries.json &&
+  cp target/nextest/ci/junit.xml "$report"
+```
+
+Expect two passes per run. Read `testsuites/@time` in each JUnit report for elapsed nextest execution, which excludes builds.
+Each shared-host trial measures only this test binary. The effect on hosted Rust Tests jobs remains unmeasured.
+
 ## Hosted shell and database sample, December 1, 2026
 
 [CI run 46704263624](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/46704263624) exercised the production client, a debug Rust API, and disposable PostgreSQL 18. The measurement head was `0c7d232e`, based on `9b247816`. The runner used the fixed [browser profile](frontend-quality.md#run-the-measurement) with Chromium 156.0.8078.4 and a seeded account.

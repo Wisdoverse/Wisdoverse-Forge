@@ -2,8 +2,15 @@
 
 use agentforge_api::test_support::app_state_with_mock_provider;
 use sqlx::PgPool;
+use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use uuid::Uuid;
+
+async fn advance_authorization_interval() {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(25)).await;
+    tokio::time::resume();
+}
 
 #[sqlx::test(migrations = "../db/migrations")]
 async fn revoked_websocket_reconnect_is_denied_and_open_connection_closes(pool: PgPool) {
@@ -48,8 +55,7 @@ async fn revoked_websocket_reconnect_is_denied_and_open_connection_closes(pool: 
     // Wait for the initial degraded-NATS frame, proving the upgraded handler
     // has finished its initial authorization check before withdrawing access.
     let mut initial = [0u8; 1024];
-    let received =
-        tokio::time::timeout(std::time::Duration::from_secs(5), connection.read(&mut initial)).await.unwrap().unwrap();
+    let received = tokio::time::timeout(Duration::from_secs(5), connection.read(&mut initial)).await.unwrap().unwrap();
     assert!(received > 0);
     sqlx::query("DELETE FROM organization_members WHERE organization_id = $1 AND user_id = $2")
         .bind(org)
@@ -59,8 +65,9 @@ async fn revoked_websocket_reconnect_is_denied_and_open_connection_closes(pool: 
         .unwrap();
     let denied = upgrade().send().await.unwrap();
     assert_eq!(denied.status(), reqwest::StatusCode::UNAUTHORIZED);
+    advance_authorization_interval().await;
     let mut remaining = Vec::new();
-    tokio::time::timeout(std::time::Duration::from_secs(32), connection.read_to_end(&mut remaining))
+    tokio::time::timeout(Duration::from_secs(7), connection.read_to_end(&mut remaining))
         .await
         .expect("withdrawn membership must close an established WebSocket")
         .unwrap();
@@ -119,8 +126,7 @@ async fn team_removal_closes_websocket_and_refresh_reconnects_without_team(pool:
     assert_eq!(response.status(), reqwest::StatusCode::SWITCHING_PROTOCOLS);
     let mut connection = response.upgrade().await.unwrap();
     let mut initial = [0u8; 1024];
-    let received =
-        tokio::time::timeout(std::time::Duration::from_secs(5), connection.read(&mut initial)).await.unwrap().unwrap();
+    let received = tokio::time::timeout(Duration::from_secs(5), connection.read(&mut initial)).await.unwrap().unwrap();
     assert!(received > 0);
 
     sqlx::query("DELETE FROM team_members WHERE team_id = $1 AND user_id = $2")
@@ -130,8 +136,9 @@ async fn team_removal_closes_websocket_and_refresh_reconnects_without_team(pool:
         .await
         .unwrap();
     assert_eq!(upgrade(address, &token).await.status(), reqwest::StatusCode::UNAUTHORIZED);
+    advance_authorization_interval().await;
     let mut remaining = Vec::new();
-    tokio::time::timeout(std::time::Duration::from_secs(32), connection.read_to_end(&mut remaining))
+    tokio::time::timeout(Duration::from_secs(7), connection.read_to_end(&mut remaining))
         .await
         .expect("losing the team must close the established WebSocket within one check")
         .unwrap();
