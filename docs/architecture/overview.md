@@ -154,6 +154,11 @@ running the CLI, which covers the cold-start case; the residual gap is a
 mid-session sidecar crash/restart. Operators should not assume the WAL closes
 this pre-socket window. (See issue #893 / F067.)
 
+On Unix, the sidecar creates the relay socket with owner-only `0700` permissions
+and then refines it to `0600`. The process umask is restored after the bind,
+including on bind failure. The socket creation test checks these modes and
+restoration using private temporary directories with fresh and stale socket paths.
+
 ### 3. Workflow Execution Flow
 
 1. Clients call the Rust orchestrator on `:4010` for `/api/v1/workflows/**`.

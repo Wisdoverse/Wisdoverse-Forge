@@ -60,23 +60,11 @@ const MAX_CONCURRENT_RELAY_CONNECTIONS: usize = 256;
 #[cfg(any(unix, windows, test))]
 pub const RELAY_SOCKET_PATH: &str = "/tmp/agentforge-relay.sock";
 
-/// Bind the relay Unix socket **owner-only**, closing the TOCTOU window where the
-/// socket node would otherwise be briefly group/other-accessible between `bind()`
-/// (which honours the process umask — typically 0o022 → a 0o755 node) and the
-/// `chmod` to 0o600 (F065).
-///
-/// We tighten the umask to `0o077` only across the `bind`, so the node is created
-/// `0o700` (never world-accessible) and is then refined to the exact `0o600`
-/// owner-rw intent. The prior umask is restored immediately.
-/// Serializes the process-global `umask` mutation in [`bind_relay_socket_owner_only`]
-/// so overlapping callers (notably parallel tests) cannot restore each other's
-/// mask. In production the bind happens once, before any task is spawned, so
-/// this lock is uncontended.
 #[cfg(unix)]
 static UMASK_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(unix)]
-fn bind_relay_socket_owner_only(path: &Path) -> std::io::Result<UnixListener> {
+fn bind_relay_socket_with_owner_umask(path: &Path) -> std::io::Result<UnixListener> {
     // Hold the guard across the umask mutation + bind so a concurrent caller
     // cannot interleave and restore the wrong mask.
     let umask_guard = UMASK_GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -89,7 +77,12 @@ fn bind_relay_socket_owner_only(path: &Path) -> std::io::Result<UnixListener> {
     let bind_result = UnixListener::bind(path);
     unsafe { libc::umask(prev_umask) };
     drop(umask_guard);
-    let listener = bind_result?;
+    bind_result
+}
+
+#[cfg(unix)]
+fn bind_relay_socket_owner_only(path: &Path) -> std::io::Result<UnixListener> {
+    let listener = bind_relay_socket_with_owner_umask(path)?;
 
     // Refine to the exact owner-only rw intent. Best-effort: with the umask above
     // the node is already 0o700, so a chmod failure leaves it owner-only (not a
@@ -458,42 +451,40 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn relay_socket_is_owner_only_after_bind() {
+    async fn prop_concurrency_timing_relay_socket_is_owner_only_from_bind() {
+        use std::io::ErrorKind;
         use std::os::unix::fs::PermissionsExt;
 
-        let tmp = tempfile::tempdir().unwrap();
-        let sock = tmp.path().join("relay.sock");
-        // tokio's UnixListener::bind needs a runtime context (provided by tokio::test).
-        let _listener = bind_relay_socket_owner_only(&sock).expect("bind owner-only");
+        let tmp = tempfile::Builder::new().permissions(std::fs::Permissions::from_mode(0o700)).tempdir().unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(tmp.path()) & 0o077, 0, "private fixture directory");
 
-        // The socket node must be exactly owner-rw (0o600) — never group/other
-        // accessible, even for the instant between bind and chmod (the umask
-        // makes the bind-time node 0o700, then chmod refines to 0o600).
-        let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "relay socket must be owner-only, got {mode:o}");
-    }
+        let directory_mode = |name| {
+            let _guard = UMASK_GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let path = tmp.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            mode(&path)
+        };
+        let ambient_mode = directory_mode("before");
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn umask_makes_bind_owner_only_before_chmod() {
-        // The TOCTOU fix itself: with umask 0o077 the socket node is created
-        // 0o700 (owner-only) *at bind*, before the refining chmod — so it is
-        // never group/other-accessible even for an instant. Without the umask,
-        // bind honours the ambient umask (typically 0o022 → a 0o755 node), which
-        // is exactly the world-traversable window this closes.
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let sock = tmp.path().join("raw.sock");
+        let stale = tmp.path().join("stale.sock");
+        let listener = bind_relay_socket_with_owner_umask(&stale).expect("bind before chmod");
+        assert_eq!(mode(&stale), 0o700, "mode at bind");
+        assert_eq!(directory_mode("after-bind"), ambient_mode, "umask after bind");
+        drop(listener);
 
-        // Serialize with `bind_relay_socket_owner_only`'s umask mutation so the
-        // two umask-changing tests cannot interleave and restore the wrong mask.
-        let _umask_guard = UMASK_GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let prev = unsafe { libc::umask(0o077 as libc::mode_t) };
-        let _listener = UnixListener::bind(&sock).unwrap();
-        unsafe { libc::umask(prev) };
+        let fresh = tmp.path().join("fresh.sock");
+        for (socket, observation) in [(&fresh, "after-fresh"), (&stale, "after-stale")] {
+            let _listener = bind_relay_listener(socket.to_str().unwrap()).expect("bind relay listener");
+            assert_eq!(mode(socket), 0o600, "final mode {observation}");
+            assert_eq!(directory_mode(observation), ambient_mode, "umask {observation}");
+        }
 
-        let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700, "umask 0o077 must make the bind-time node owner-only, got {mode:o}");
+        let missing = tmp.path().join("missing/relay.sock");
+        let error = bind_relay_listener(missing.to_str().unwrap()).unwrap_err();
+        let error = error.downcast_ref::<std::io::Error>().expect("listener forwards the bind error");
+        assert_eq!(error.kind(), ErrorKind::NotFound);
+        assert_eq!(directory_mode("after-error"), ambient_mode, "umask after bind error");
     }
 
     #[test]
