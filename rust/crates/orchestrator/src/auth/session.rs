@@ -62,8 +62,8 @@ impl SessionManager {
     pub fn new(signing_key: Vec<u8>) -> anyhow::Result<Self> {
         ensure!(signing_key.len() >= 32, "JWT signing key must be at least 32 bytes");
         Ok(Self {
-            encoding_key: EncodingKey::from_secret(&signing_key),
-            decoding_key: DecodingKey::from_secret(&signing_key),
+            encoding_key: EncodingKey::from_secret(&signing_key)?,
+            decoding_key: DecodingKey::from_secret(&signing_key)?,
             refresh_tokens: Mutex::new(HashMap::new()),
         })
     }
