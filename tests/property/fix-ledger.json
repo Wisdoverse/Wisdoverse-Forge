@@ -398,7 +398,7 @@
     },
     "84d9473e9eb5374666eb5c4f66c7cbaa86dc0a93": {
       "class": "concurrency-timing",
-      "property": null
+      "property": "prop_concurrency_timing_inference_start_and_idle_deadlines"
     },
     "b9dea362bc31a6673a85a628db00884fdf2bbf07": {
       "class": "parsing-bounds",
@@ -434,7 +434,7 @@
     },
     "0085589172076d833d7c8c92808c95df7b524095": {
       "class": "concurrency-timing",
-      "property": null
+      "property": "prop_concurrency_timing_agent_task_deadline_precedes_poll"
     },
     "7f3e3af091d79032f332f69cb769d2b33e4ad6a4": {
       "class": "migration-schema",
