@@ -365,6 +365,14 @@ this command from the repository root. The suite should report 633 passing cases
 npm run test:unit -- tests/unit/shared/check-beginner-ux-copy.test.ts
 ```
 
+## FSD boundary checker assertions
+
+The FSD suite went from 1,146 to 1,065 lines by sharing 24 single-error
+assertions. All 65 cases passed on Node.js 24.23.0. Comparison with
+`1cf259b8` confirmed identical case names, fixture files, inventory inputs,
+checker reports, and assertion expectations. All 206 V8 execution counts
+for the checker matched.
+
 ## Local validation (2026-10-10)
 
 This result used source commit `238c172f217f4576c5a572c08603117aee53a5e0`.
