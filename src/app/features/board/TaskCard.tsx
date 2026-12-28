@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import { useDraggable } from '@dnd-kit/core'
 import { Brain, Clock3, Send, WandSparkles } from 'lucide-react'
 import { cn } from '@app/shared/lib/utils'
@@ -446,10 +447,7 @@ function isInteractiveCardTarget(target: EventTarget | null): boolean {
 }
 
 /** Human hint for a wait prediction: the queue basis plus how to affect it. */
-export function waitEstimateHint(
-  estimate: TaskWaitEstimate,
-  t: (key: string, values?: Record<string, unknown>) => string
-): string {
+export function waitEstimateHint(estimate: TaskWaitEstimate, t: TFunction): string {
   const basis = t(estimate.typicalSeconds > 0 ? 'waitEstimate.basis' : 'waitEstimate.noHistory', {
     position: estimate.position,
     typicalMin: Math.max(1, Math.round(estimate.typicalSeconds / 60)),
