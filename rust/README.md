@@ -246,14 +246,20 @@ cargo test --locked -p agentforge-api --lib services::agent_prompt::tests::prop_
 ```
 
 Expect one passing test. A thread panics while it holds the prompt mutex.
-The test observes a cancellation signal for each stream registered before or after the panic.
+The test registers one stream before the panic and one after the panic.
+The test observes a cancellation signal for each stream.
 Both streams use the same Agent and prompt mutex.
 The test uses pending streams and makes no provider requests.
 
-To replay the prompt mutex change from #941, append the same test module to `crates/api/src/services/agent_prompt.rs` in clean worktrees at `f8ca7843` and `0460e37e`.
-Use a separate Cargo target directory for each worktree.
-The parent panicked on the first interrupt. Both streams received cancellation signals on the fix.
-Restoring only the old lock handling in `register_inflight_stream` made the second registration panic.
+For the replay of the prompt mutex change from #941, use clean worktrees at `f8ca7843` and `0460e37e`.
+
+1. From `rust/` in each worktree, append the same test module to `crates/api/src/services/agent_prompt.rs`.
+2. Use a separate Cargo target directory for each worktree.
+3. From `rust/` in each worktree, run the command above.
+
+On the parent revision, the first interrupt caused a panic.
+On the fixed revision, both streams received cancellation signals.
+When we restored only the old lock handling in `register_inflight_stream`, the second registration panicked.
 
 ### Clone image integration tests
 
