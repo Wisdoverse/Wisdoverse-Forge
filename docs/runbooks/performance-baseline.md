@@ -166,6 +166,51 @@ In each affected job, confirm the restore step attempts a lookup.
 Expect the post-job step to omit `Saving cache`.
 On a later `main` push, look for `Saving cache` after a miss in each successful affected job.
 
+## Sidecar WAL acknowledgement timing (F2), December 29, 2026
+
+The [missing acknowledgement case](../../rust/bins/sidecar/src/unix_socket_listener.rs) took a median of 5.009 seconds in the last five successful first attempts of Rust Tests on main through `c317811e`.
+In five local pairs, advancing the test clock saved a median of 5.007 seconds in this case and 4.682 seconds across the sidecar suite.
+Each saving is the median of the five differences in elapsed time. The effect on the hosted job remains unmeasured.
+
+| Pair   | First     | Baseline case (s) | Candidate case (s) | Baseline suite (s) | Candidate suite (s) |
+| ------ | --------- | ----------------: | -----------------: | -----------------: | ------------------: |
+| 1      | Baseline  |             5.056 |              0.049 |             11.330 |               6.755 |
+| 2      | Candidate |             5.056 |              0.029 |             11.015 |               6.333 |
+| 3      | Baseline  |             5.050 |              0.092 |             10.646 |               6.085 |
+| 4      | Candidate |             5.046 |              0.085 |             11.720 |               6.261 |
+| 5      | Baseline  |             5.044 |              0.025 |             11.556 |               6.692 |
+| Median |           |             5.050 |              0.049 |             11.330 |               6.333 |
+
+Both binaries listed the same 96 tests. Each suite run passed the same 93 tests and left three for a separate JetStream run.
+The candidate passed 30 more runs of the single case.
+In a separate control, extending the inner wait to 30 seconds made the unchanged ten-second watchdog fail.
+
+The controlled publisher waits for a signal before acknowledging an aged write-ahead log (WAL) record.
+The test reads the pending file and checks both pending counts, then advances the current Tokio clock five seconds for the missing reply.
+A rejection must also keep the record. Only a positive reply may remove it.
+The two tests that send real socket frames still use their original clocks.
+
+An earlier run exhausted disk space in the second suite pair. We discarded that series and repeated both measurements from warmup on tmpfs.
+
+To reproduce the timing, use Linux with Rust 1.99.0 and jq.
+Set `TMPDIR` to a writable directory on tmpfs.
+Use separate clean worktrees and target directories for `c317811e` and this revision.
+In each `rust/` directory, build once with these settings.
+
+```sh
+export CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+binary=$(cargo test --locked -p agentforge-sidecar --no-run --message-format json |
+  jq -er 'select(.reason=="compiler-artifact" and .target.name=="agentforge-sidecar" and .profile.test and .executable!=null) | .executable')
+cd bins/sidecar
+time "$binary" --test-threads=2 --exact unix_socket_listener::tests::prop_concurrency_timing_wal_drain_requires_broker_ack
+time "$binary" --test-threads=2
+```
+
+Expect one passing case, then 93 passes and three broker tests marked ignored at this revision.
+Run the [JetStream tests](../../rust/README.md#jetstream-integration-tests) separately with a disposable broker.
+For each measurement, warm both binaries once, then alternate which runs first over five pairs.
+Time each process from launch to exit. Exclude compilation.
+
 ## Rust Tests baseline through `1cf259b8` (F2), December 27, 2026
 
 Eleven distinct first-attempt CI runs on ordinary `main` pushes from `18d45899` through `1cf259b8` yielded five successful Rust Tests jobs.

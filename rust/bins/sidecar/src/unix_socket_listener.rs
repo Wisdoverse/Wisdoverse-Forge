@@ -557,7 +557,7 @@ mod tests {
         assert_eq!(wal.pending_count().await.unwrap(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn prop_concurrency_timing_wal_drain_requires_broker_ack() {
         use std::sync::Mutex;
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -608,6 +608,10 @@ mod tests {
                     assert_eq!((wal.pending_cached(), wal.pending_count().await.unwrap()), (1, 1));
                     if reply.is_some() {
                         publisher.release_ack.notify_one();
+                    } else {
+                        tokio::time::pause();
+                        tokio::time::advance(std::time::Duration::from_secs(5)).await;
+                        tokio::time::resume();
                     }
                 });
             })
