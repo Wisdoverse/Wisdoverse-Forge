@@ -739,6 +739,41 @@ LIMIT 20;
 
 Record the PostgreSQL major version, statistics window, fixture, and request count with the ranking. Compare only equivalent workloads. Select the slowest measured path for the next change.
 
+## Rust scope check timing (F2), December 29, 2026
+
+The two full-tree [scope checks](../../rust/crates/auth/tests/scope_construction_allowlist_test.rs) took a median of 8.522 and 8.104 seconds in the five qualifying main jobs through `c317811e`.
+The [script](../../scripts/check-scope-construction.sh) now reads the allowlist once and reuses the tab separator.
+It still parses each production file and matches whole paths or function names.
+
+Each local pair ran both scripts on the same `c317811e` tree.
+The shorter list comes from `guard_sees_real_request_constructors_when_not_allowlisted`.
+That case expects exit 1 and diagnostics. The default list expects exit 0.
+Exit status, standard output and standard error matched byte for byte within each mode.
+
+| List    | Original wall seconds, median (range) | Revised wall seconds, median (range) | Median paired saving (s) | Median CPU seconds, original / revised |
+| ------- | ------------------------------------: | -----------------------------------: | -----------------------: | -------------------------------------: |
+| Default |                19.542 (11.340–81.640) |                14.076 (9.010–36.645) |                    5.119 |                          7.683 / 5.427 |
+| Shorter |                 19.225 (9.497–94.191) |                12.298 (6.357–20.444) |                    4.387 |                          7.274 / 5.306 |
+
+Wall and CPU time fell in all ten pairs per list. Load varied on the shared Linux host.
+The paired column takes the median of the ten differences. These script timings do not predict the time saved by a whole Rust job.
+
+### Repeat the comparison
+
+Use Git, a POSIX shell and the Rust build tools. From the repository root, run the eight existing checks first.
+
+```sh
+cargo test --manifest-path rust/Cargo.toml --locked -p agentforge-auth --test scope_construction_allowlist_test
+```
+
+For timings, use a clean checkout of `c317811e` as the working directory for both scripts.
+Run `sh scripts/check-scope-construction.sh` and `sh /absolute/path/to/revised/scripts/check-scope-construction.sh` with the default list.
+Repeat with `SCOPE_CONSTRUCTION_ALLOWLIST` set to the absolute path of a file containing the two lines from the shorter list test.
+For each list, warm up both scripts and run five pairs, alternating which script runs first.
+Repeat the warmup and five pairs with the starting order reversed.
+Time each process through exit and add its user and system time for CPU seconds.
+Check the exit status and compare both output streams before including a pair.
+
 ## Known-Agent CI fixture build, December 26, 2026
 
 Keep the package-scoped Cargo invocation for the known-Agent NATS fixture.

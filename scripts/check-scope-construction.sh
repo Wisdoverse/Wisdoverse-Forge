@@ -32,15 +32,20 @@ if [ ! -f "$allowlist_file" ]; then
   exit 2
 fi
 
-allowed="$(mktemp)"
 violations="$(mktemp)"
-trap 'rm -f "$allowed" "$violations"' EXIT
+trap 'rm -f "$violations"' EXIT
 
-sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d' "$allowlist_file" > "$allowed"
+newline='
+'
+allowed="$(sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d' "$allowlist_file")"
+allowed=${allowed:+"$newline$allowed$newline"}
 
 # An entry is either a whole file (`path`) or one function (`path::fn_name`).
 is_allowed() {
-  grep -Fxq "$1" "$allowed"
+  case "$allowed" in
+    *"$newline$1$newline"*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # Restricted constructions, matched on one production STATEMENT at a time
@@ -125,6 +130,7 @@ production_lines() {
   ' "$1"
 }
 
+tab="$(printf '\t')"
 find "$scan_root" -type f -name '*.rs' | while IFS= read -r file; do
   rel_path="${file#"$repo_root"/}"
 
@@ -137,7 +143,7 @@ find "$scan_root" -type f -name '*.rs' | while IFS= read -r file; do
     continue
   fi
 
-  production_lines "$file" | grep -E "$pattern" | while IFS="$(printf '\t')" read -r line_no fn_name text; do
+  production_lines "$file" | grep -E "$pattern" | while IFS="$tab" read -r line_no fn_name text; do
     if is_allowed "$rel_path::$fn_name"; then
       continue
     fi
