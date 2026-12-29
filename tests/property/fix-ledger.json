@@ -377,7 +377,7 @@
     },
     "0460e37ef83a254d03766822e25f6cd3cf95d2dc": {
       "class": "other-behavioural",
-      "property": null
+      "property": "prop_concurrency_timing_prompt_interrupt_recovers_after_poison"
     },
     "f8ca78438acebf2760b01f8b786f8b2d56094ef5": {
       "class": "parsing-bounds",
