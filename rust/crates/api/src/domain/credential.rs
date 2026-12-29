@@ -1374,6 +1374,47 @@ mod tests {
     }
 
     #[test]
+    fn prop_parsing_bounds_provider_draft_port_range() {
+        for port in 65520..=65551 {
+            let url = format!("https://example.com:{port}/v1");
+            let base_url = Some(format!(" {url} "));
+            let create = LlmProviderPolicy::create_draft(
+                "openai".to_string(),
+                "gpt-4o".to_string(),
+                None,
+                Some("sk".to_string()),
+                base_url.clone(),
+            )
+            .map(|draft| draft.base_url);
+            let update = LlmProviderPolicy::update_draft(
+                "openai",
+                Some("gpt-4o".to_string()),
+                None,
+                None,
+                Some(true),
+                None,
+                None,
+                None,
+                base_url,
+                None,
+            )
+            .map(|draft| draft.base_url);
+
+            for (operation, result) in [("create_draft", create), ("update_draft", update)] {
+                if port <= u32::from(u16::MAX) {
+                    let actual = result.unwrap_or_else(|err| panic!("{operation} rejected port {port}: {err}"));
+                    assert_eq!(actual.as_deref(), Some(url.as_str()), "{operation} with port {port}");
+                } else {
+                    assert!(
+                        matches!(&result, Err(err) if matches!(err.kind, ErrorKind::Validation(_))),
+                        "{operation} should reject port {port} with a validation error, got {result:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn llm_provider_create_draft_preserves_keyless_provider_contract() {
         let draft = LlmProviderPolicy::create_draft(
             "ollama".to_string(),
