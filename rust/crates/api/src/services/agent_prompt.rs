@@ -259,3 +259,40 @@ impl Drop for InflightPromptGuard {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use sqlx::PgPool;
+    use tokio::sync::oneshot;
+
+    use crate::test_support::{app_state_with_mock_provider, seed_provider_agent};
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn prop_concurrency_timing_prompt_interrupt_recovers_after_poison(pool: PgPool) {
+        let seed = seed_provider_agent(&pool, "mock", "claude-sonnet-4-6").await;
+        let state = app_state_with_mock_provider(pool, "mock", "unused reply").await;
+        let service = state.agent_prompt_service();
+
+        for poison_after_registration in [true, false] {
+            let (cancel_tx, mut cancel_rx) = oneshot::channel();
+            let _frames = service
+                .register_inflight_stream(seed.agent_id, cancel_tx, Box::pin(futures::stream::pending()))
+                .expect("register prompt stream");
+
+            if poison_after_registration {
+                let inflight_prompts = state.inflight_prompts.clone();
+                let panicked = std::thread::spawn(move || {
+                    let _guard = inflight_prompts.lock().expect("lock prompt map before panic");
+                    panic!("poison prompt map");
+                })
+                .join();
+                assert!(panicked.is_err());
+                assert!(state.inflight_prompts.is_poisoned());
+            }
+
+            assert_eq!(cancel_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+            service.interrupt_provider_stream(&seed.scope, seed.agent_id).await.expect("interrupt prompt stream");
+            assert_eq!(cancel_rx.try_recv(), Ok(()));
+        }
+    }
+}

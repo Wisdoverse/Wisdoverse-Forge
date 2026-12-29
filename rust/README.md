@@ -258,6 +258,33 @@ The startup case checks ordered local delivery throughout an outage and one
 new NATS publication after recovery. The monitor case checks both connection
 directions and records one transition after at most four live-state samples.
 
+### Provider prompt interruption after a panic
+
+Install the repository Rust toolchain.
+Set `DATABASE_URL` to a disposable PostgreSQL 18 instance.
+Use a role that can create and drop SQLx test databases.
+Run this command from `rust/`.
+
+```sh
+cargo test --locked -p agentforge-api --lib services::agent_prompt::tests::prop_concurrency_timing_prompt_interrupt_recovers_after_poison -- --exact
+```
+
+Expect one passing test. A thread panics while it holds the prompt mutex.
+The test registers one stream before the panic and one after the panic.
+The test observes a cancellation signal for each stream.
+Both streams use the same Agent and prompt mutex.
+The test uses pending streams and makes no provider requests.
+
+For the replay of the prompt mutex change from #941, use clean worktrees at `f8ca7843` and `0460e37e`.
+
+1. From `rust/` in each worktree, append the same test module to `crates/api/src/services/agent_prompt.rs`.
+2. Use a separate Cargo target directory for each worktree.
+3. From `rust/` in each worktree, run the command above.
+
+On the parent revision, the first interrupt caused a panic.
+On the fixed revision, both streams received cancellation signals.
+When we restored only the old lock handling in `register_inflight_stream`, the second registration panicked.
+
 ### Clone image integration tests
 
 With Docker running and access to the public Git fixture, run `make build-clone` at the repository root.
