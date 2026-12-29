@@ -358,6 +358,10 @@ it to 15,070 lines by using `findingsAt` for 108 single-diagnostic arrays and
 81 consecutive groups within mixed arrays. List line numbers in expected
 order. Keep the fixture and the `exact` or `contains` comparison in each case.
 
+The suite uses `findingsWithSamples` to list sample substrings for one
+diagnostic type per array. Applying the helper to 37 arrays reduced the suite
+from 15,070 to 14,500 lines.
+
 With Node.js 24.15.0 or later, install dependencies with `npm ci`. Then run
 this command from the repository root. The suite should report 633 passing cases.
 
