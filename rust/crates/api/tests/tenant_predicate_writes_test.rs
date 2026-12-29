@@ -11,6 +11,8 @@
 //! The license case also covers the by-key lookup behind
 //! `POST /licenses/validate` (#1430).
 
+use std::collections::BTreeMap;
+
 use agentforge_api::repositories::agent::AgentRepository;
 use agentforge_api::repositories::context_candidate::{
     ContextCandidateRepository, ContextFeedbackRepository, CreateContextFeedbackRecord,
@@ -29,6 +31,7 @@ use agentforge_core::{
 };
 use agentforge_db::entities::{OrchestrationTask, Skill};
 use chrono::{Duration, Utc};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -520,7 +523,7 @@ async fn seed_feedback(pool: &PgPool, owner_org: Uuid, t: Tenant, run: Uuid, ite
     .expect("seed feedback")
 }
 
-async fn upsert_feedback(pool: &PgPool, proof: ScopedRead, run: Uuid, item: Uuid) -> AppResult<Uuid> {
+async fn upsert_feedback(pool: &PgPool, proof: ScopedRead, run: Uuid, item: Uuid, item_kind: &str) -> AppResult<Uuid> {
     let mut tx = pool.begin().await.expect("begin");
     let result = ContextFeedbackRepository::upsert_in_tx(
         &mut tx,
@@ -529,7 +532,7 @@ async fn upsert_feedback(pool: &PgPool, proof: ScopedRead, run: Uuid, item: Uuid
             workspace_id: proof.workspace_ids()[0],
             run_id: run,
             item_id: item,
-            item_kind: "memory",
+            item_kind,
             label: "stale",
             note: Some("changed"),
         },
@@ -541,6 +544,69 @@ async fn upsert_feedback(pool: &PgPool, proof: ScopedRead, run: Uuid, item: Uuid
 
 async fn feedback_count(pool: &PgPool) -> i64 {
     sqlx::query_scalar("SELECT COUNT(*) FROM context_feedback").fetch_one(pool).await.unwrap()
+}
+
+async fn feedback_state(pool: &PgPool) -> BTreeMap<Uuid, Value> {
+    sqlx::query_as("SELECT id, to_jsonb(f) FROM context_feedback f")
+        .fetch_all(pool)
+        .await
+        .expect("read feedback state")
+        .into_iter()
+        .collect()
+}
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn prop_error_classification_feedback_requires_existing_run_and_item(pool: PgPool) {
+    let tenant = seed_tenant(&pool).await;
+    let (_, _, run) = seed_run(&pool, tenant, "feedback-matrix").await;
+    let items = [("memory", seed_memory(&pool, tenant).await), ("skill", seed_skill(&pool, tenant, "active").await)];
+    let missing_run = Uuid::new_v4();
+    let missing_item = Uuid::new_v4();
+
+    for (kind, item) in items {
+        for (run_exists, item_exists) in [(true, false), (false, true), (false, false), (true, true)] {
+            let case = format!("{kind}, run exists: {run_exists}, item exists: {item_exists}");
+            let run = if run_exists { run } else { missing_run };
+            let item = if item_exists { item } else { missing_item };
+            let mut expected = feedback_state(&pool).await;
+            let result = upsert_feedback(&pool, tenant.proof(), run, item, kind).await;
+            let stored = feedback_state(&pool).await;
+
+            if !run_exists || !item_exists {
+                assert_eq!(stored, expected, "{case}: absent target changed feedback state");
+                let error = result.expect_err(&case);
+                assert!(matches!(error.kind, ErrorKind::Forbidden(_)), "{case}: unexpected error: {error}");
+                continue;
+            }
+
+            let id = result.unwrap_or_else(|error| panic!("{case}: {error}"));
+            let row = stored.get(&id).expect("new feedback row must exist");
+            let previous = expected.insert(
+                id,
+                json!({
+                    "id": id,
+                    "organization_id": tenant.org,
+                    "workspace_id": tenant.ws(),
+                    "run_id": run,
+                    "item_id": item,
+                    "item_kind": kind,
+                    "label": "stale",
+                    "note": "changed",
+                    "user_id": tenant.user,
+                    "created_at": row["created_at"],
+                    "updated_at": row["updated_at"],
+                }),
+            );
+            assert!(previous.is_none(), "{case}: first write must create feedback");
+            assert_eq!(stored, expected, "{case}: first write must store exactly one new row");
+
+            let repeat_id = upsert_feedback(&pool, tenant.proof(), run, item, kind).await.expect("repeat feedback");
+            assert_eq!(repeat_id, id, "{case}: repeat write changed feedback identity");
+            let repeated = feedback_state(&pool).await;
+            expected.get_mut(&id).unwrap()["updated_at"] = repeated[&id]["updated_at"].clone();
+            assert_eq!(repeated, expected, "{case}: repeat write changed saved feedback");
+        }
+    }
 }
 
 /// The upsert's source must be the caller's own run and item: an unknown and a
@@ -556,10 +622,10 @@ async fn context_feedback_upsert_source_is_constrained_by_organization(pool: PgP
     let count = feedback_count(&pool).await;
     let unknown = Uuid::new_v4();
 
-    let unknown_run = upsert_feedback(&pool, b.proof(), unknown, b_item).await;
-    let unknown_item = upsert_feedback(&pool, b.proof(), b_run, unknown).await;
-    let foreign_run = upsert_feedback(&pool, b.proof(), a_run, b_item).await;
-    let foreign_item = upsert_feedback(&pool, b.proof(), b_run, a_item).await;
+    let unknown_run = upsert_feedback(&pool, b.proof(), unknown, b_item, "memory").await;
+    let unknown_item = upsert_feedback(&pool, b.proof(), b_run, unknown, "memory").await;
+    let foreign_run = upsert_feedback(&pool, b.proof(), a_run, b_item, "memory").await;
+    let foreign_item = upsert_feedback(&pool, b.proof(), b_run, a_item, "memory").await;
     for (label, result, id) in [
         ("unknown run", &unknown_run, unknown),
         ("unknown item", &unknown_item, unknown),
@@ -572,7 +638,7 @@ async fn context_feedback_upsert_source_is_constrained_by_organization(pool: PgP
     }
     assert_eq!(feedback_count(&pool).await, count, "a refused upsert must not insert");
 
-    upsert_feedback(&pool, b.proof(), b_run, b_item).await.expect("own insert");
+    upsert_feedback(&pool, b.proof(), b_run, b_item, "memory").await.expect("own insert");
     assert_eq!(feedback_count(&pool).await, count + 1);
 }
 
@@ -591,9 +657,9 @@ async fn context_feedback_upsert_conflict_is_constrained_by_organization(pool: P
     let before =
         (row(&pool, "context_feedback", "id", a_fb).await, row(&pool, "context_feedback", "id", mismatched).await);
 
-    let conflict = upsert_feedback(&pool, a.proof(), a_run, a_other_item).await;
+    let conflict = upsert_feedback(&pool, a.proof(), a_run, a_other_item, "memory").await;
     let unknown = Uuid::new_v4();
-    let missing = upsert_feedback(&pool, a.proof(), unknown, a_other_item).await;
+    let missing = upsert_feedback(&pool, a.proof(), unknown, a_other_item, "memory").await;
     let err = conflict.as_ref().expect_err("a conflicting row of another organization must not be updated");
     assert!(matches!(err.kind, agentforge_core::ErrorKind::Forbidden(_)), "unexpected error: {err}");
     assert_foreign_is_unknown(
@@ -605,7 +671,7 @@ async fn context_feedback_upsert_conflict_is_constrained_by_organization(pool: P
     )
     .await;
 
-    let own = upsert_feedback(&pool, a.proof(), a_run, a_item).await.expect("own conflict update");
+    let own = upsert_feedback(&pool, a.proof(), a_run, a_item, "memory").await.expect("own conflict update");
     assert_eq!(own, a_fb, "own upsert must update the existing row");
     let label: String = sqlx::query_scalar("SELECT label FROM context_feedback WHERE id = $1")
         .bind(a_fb)
