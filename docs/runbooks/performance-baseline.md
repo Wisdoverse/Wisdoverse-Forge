@@ -303,16 +303,20 @@ Five separate changes to a temporary copy each made this case fail.
 They removed the timeout, skipped either announcement, or changed the timeout to one or six seconds.
 All seven worker tests passed on the candidate.
 
-The local pairs ran on Linux with Rust 1.99.0 and PostgreSQL 18.7 backed by tmpfs. The effect on the hosted job remains unmeasured.
+The local pairs ran on Linux with Rust 1.99.0 and PostgreSQL 18.7 backed by tmpfs. We did not measure the effect on the hosted job.
 
 The worker has three seconds to announce a result.
 The test pauses Tokio only inside the stalled broadcast future and restores the clock when the worker drops that future.
-The test requires each worker call with a stalled announcement to take at least three seconds and less than five on the test clock. It checks both an opened pull request and a delivery failure.
+The test requires each worker call with a stalled announcement to take at least three seconds on the test clock.
+Each call must take less than five seconds on that clock.
+The test covers both an opened pull request and a delivery failure.
 The original five-second wall time limit and the PostgreSQL checks still apply.
 
 Install the repository Rust toolchain and jq on Linux.
 Set `DATABASE_URL` to a disposable PostgreSQL 18 instance where the test role can create and drop databases.
-In separate clean worktrees at `c317811e` and this revision, start in `rust/` and use separate target directories.
+Use separate clean worktrees for `c317811e` and this revision.
+Use a separate target directory for each worktree.
+In each worktree, start in `rust/`.
 
 ```sh
 export CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
@@ -322,8 +326,10 @@ cd crates/api
 time "$binary" services::self_fix_pr_worker::tests::a_stalled_announcement_does_not_block_later_jobs --exact --test-threads=1
 ```
 
-Expect one passing test. Warm both binaries once, then alternate which runs first over five pairs.
-Time each process from launch to exit, including SQLx setup and teardown. Exclude compilation.
+Expect one passing test.
+Warm both binaries once.
+Alternate which binary runs first over five pairs.
+Time each process from start to exit, including SQLx setup and teardown. Exclude compilation.
 
 ## Local PostgreSQL fixture timing (F2), December 28, 2026
 
