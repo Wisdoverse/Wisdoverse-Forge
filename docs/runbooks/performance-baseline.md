@@ -26,7 +26,7 @@ Use the job duration when evaluating the 420-second CI target. Record the runner
 
 ## Rust Tests and clone image overlap (F2), December 29, 2026
 
-**Keep the serial build.** We tested building the clone image during workspace tests with and without a warm Rust cache.
+**Keep the serial build.** We ran a trial of clone image builds during workspace tests with and without a warm Rust cache.
 The overlapping job was faster in three of five pairs in each group.
 We required four wins in each group. Every pair also ran on different CPU models.
 
@@ -48,13 +48,16 @@ Reaching the 420-second target requires savings elsewhere too.
 
 Use the start and completion times on each linked job for the job and step durations.
 Read the workspace execution time from the root `time` attribute in `rust-nextest-junit.xml` in the `rust-nextest-results` artifact.
+
 The clone step includes the image build and integration tests.
-The final column subtracts workspace execution from the JetStream step and is part of the remaining time.
-It includes Cargo builds, broker setup, doctests and other fixtures.
+The final column shows the JetStream step duration minus workspace execution time.
+This difference is part of the remaining time.
+The difference includes Cargo builds, broker setup, doctests and other fixtures.
+
 Clippy, Rust cache restore and the known-Agent test step took medians of 65, 61 and 51 seconds.
 Each column has its own median. GitHub reports timestamps to the second. The decimals in the differences come from JUnit.
 
-### How we tested overlap
+### Overlap trial method
 
 In the [screening run](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52441999425), the warm job fell from 1,203 to 780 seconds.
 The cold job fell from 1,461 to 1,216 seconds.
@@ -75,7 +78,8 @@ A comparable pair required matching tests, outcomes, runner details and service 
 ### Results
 
 The serial interval adds the elapsed times of `cargo nextest run` and `make build-clone`.
-The overlap interval starts just before the build and ends after the test report is copied and both commands have finished.
+The overlap interval starts just before the build.
+It ends after both commands finish and the test report copy completes.
 Both intervals exclude `cargo nextest list` and clone integration tests.
 Each job duration links to its run. Savings equal 100 × (serial − overlap) / serial.
 A negative value means the overlapping job took longer.
@@ -100,17 +104,20 @@ A negative value means the overlapping job took longer.
 
 The summaries include all five pairs per group. Neither group met the decision rule.
 In cold pair 3 the overlapping job took 451 seconds longer, including 212.62 seconds of extra time before either task started.
-The full difference cannot be attributed to scheduling the two tasks together.
+We cannot attribute the full difference to scheduling the two tasks together.
 
 All 20 jobs used four reported CPUs, the same runner image, Rust toolchain, nextest version and PostgreSQL, Redis and NATS image digests.
 Each workspace run passed the same 3,213 tests and ignored the same 18.
 The separate fixtures and doctests passed 15 more tests and ignored five doctests in every job.
 
 GitHub retains the trial artifacts for seven days.
-Open the paired run to check an interval.
-Download the archive for the pair, cache and variant.
-Subtract the first uptime value in `trial-window.txt` from the second, using the first column.
-For serial jobs, add the duration in `trial-clone-seconds.txt`. Compare `trial-limits.txt`, `trial-fixtures.txt` and the nextest inventories before interpreting differences.
+Follow these steps to reproduce an interval.
+
+1. Open the paired run.
+2. Download the archive for the pair, cache and variant.
+3. In the first column of `trial-window.txt`, subtract the first uptime value from the second.
+4. For serial jobs, add the duration in `trial-clone-seconds.txt`.
+5. Before you interpret differences, compare `trial-limits.txt`, `trial-fixtures.txt` and the nextest inventories.
 
 ## Rust CI timing trial (F2), December 25, 2026
 
