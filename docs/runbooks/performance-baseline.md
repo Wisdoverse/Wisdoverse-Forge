@@ -756,7 +756,7 @@ Exit status, standard output and standard error matched byte for byte within eac
 | Shorter |                 19.225 (9.497–94.191) |                12.298 (6.357–20.444) |                    4.387 |                          7.274 / 5.306 |
 
 Wall and CPU time fell in all ten pairs per list. Load varied on the shared Linux host.
-The paired column takes the median of the ten differences. These script timings do not predict the time saved by a whole Rust job.
+The paired column takes the median of the ten differences. These script timings do not predict savings for a whole Rust job.
 
 ### Repeat the comparison
 
@@ -767,12 +767,20 @@ cargo test --manifest-path rust/Cargo.toml --locked -p agentforge-auth --test sc
 ```
 
 For timings, use a clean checkout of `c317811e` as the working directory for both scripts.
-Run `sh scripts/check-scope-construction.sh` and `sh /absolute/path/to/revised/scripts/check-scope-construction.sh` with the default list.
-Repeat with `SCOPE_CONSTRUCTION_ALLOWLIST` set to the absolute path of a file containing the two lines from the shorter list test.
-For each list, warm up both scripts and run five pairs, alternating which script runs first.
-Repeat the warmup and five pairs with the starting order reversed.
-Time each process through exit and add its user and system time for CPU seconds.
-Check the exit status and compare both output streams before including a pair.
+Run `sh scripts/check-scope-construction.sh` with the default list.
+Run `sh /absolute/path/to/revised/scripts/check-scope-construction.sh` with the default list.
+Set `SCOPE_CONSTRUCTION_ALLOWLIST` to the absolute path of a file with the two lines from the shorter list test.
+Repeat both commands.
+
+For each list, warm up both scripts.
+Run five pairs, with a different script first in each successive pair.
+Repeat the warmup.
+Run five pairs in alternating order again, with the opposite script first.
+
+Time each process through exit.
+Add its user and system time for CPU seconds.
+Before you include a pair, compare the exit status with the expected status.
+Before you include the pair, compare both output streams.
 
 ## Known-Agent CI fixture build, December 26, 2026
 
