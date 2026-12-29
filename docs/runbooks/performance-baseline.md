@@ -282,6 +282,49 @@ The hosted Rust Tests job at merged `main` commit `e3544412` took 908 seconds, w
 `revoked_websocket_reconnect_is_denied_and_open_connection_closes` took 1.481 seconds. `team_removal_closes_websocket_and_refresh_reconnects_without_team` took 1.317 seconds.
 The five-job rolling median was 1,134 seconds against the 420-second target. [GitHub Actions job](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52223611830/job/161495407074)
 
+## Stalled worker announcements (F2), December 29, 2026
+
+The [worker test](../../rust/crates/api/src/services/self_fix_pr_worker.rs) waits for two broadcasts to time out.
+It took a median of 7.689 seconds across the last five successful first attempts of Rust Tests on main through `c317811e`.
+The test clock saved a median of 6.788 seconds across five local pairs.
+Each saving is the difference within one pair. PostgreSQL setup and shared host load varied across runs.
+
+| Pair   | First     | Baseline (s) | Candidate (s) |
+| ------ | --------- | -----------: | ------------: |
+| 1      | Baseline  |       18.831 |         5.632 |
+| 2      | Candidate |       13.846 |         6.767 |
+| 3      | Baseline  |       12.591 |         7.661 |
+| 4      | Candidate |       11.356 |         8.380 |
+| 5      | Baseline  |       12.918 |         6.131 |
+| Median |           |       12.918 |         6.767 |
+
+Both binaries listed the same 1,504 API library tests. The selected case passed in every measured run.
+Five separate changes to a temporary copy each made this case fail.
+They removed the timeout, skipped either announcement, or changed the timeout to one or six seconds.
+All seven worker tests passed on the candidate.
+
+The local pairs ran on Linux with Rust 1.99.0 and PostgreSQL 18.7 backed by tmpfs. The effect on the hosted job remains unmeasured.
+
+The worker has three seconds to announce a result.
+The test pauses Tokio only inside the stalled broadcast future and restores the clock when the worker drops that future.
+The test requires each worker call with a stalled announcement to take at least three seconds and less than five on the test clock. It checks both an opened pull request and a delivery failure.
+The original five-second wall time limit and the PostgreSQL checks still apply.
+
+Install the repository Rust toolchain and jq on Linux.
+Set `DATABASE_URL` to a disposable PostgreSQL 18 instance where the test role can create and drop databases.
+In separate clean worktrees at `c317811e` and this revision, start in `rust/` and use separate target directories.
+
+```sh
+export CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+binary=$(cargo test --locked -p agentforge-api --lib --no-run --message-format json |
+  jq -er 'select(.reason=="compiler-artifact" and .target.name=="agentforge_api" and .profile.test and .executable!=null) | .executable')
+cd crates/api
+time "$binary" services::self_fix_pr_worker::tests::a_stalled_announcement_does_not_block_later_jobs --exact --test-threads=1
+```
+
+Expect one passing test. Warm both binaries once, then alternate which runs first over five pairs.
+Time each process from launch to exit, including SQLx setup and teardown. Exclude compilation.
+
 ## Local PostgreSQL fixture timing (F2), December 28, 2026
 
 Keep per-test migrations as the default. A pre-migrated template reduced wall time for `project_clone_worker` and changed the initial database state.
