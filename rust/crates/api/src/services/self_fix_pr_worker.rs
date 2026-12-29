@@ -404,10 +404,26 @@ mod tests {
 
     #[sqlx::test(migrations = "../db/migrations")]
     async fn a_stalled_announcement_does_not_block_later_jobs(pool: PgPool) {
+        const EXPECTED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+        const STALL_DURATION: std::time::Duration = std::time::Duration::from_secs(5);
+
+        struct ResumeTime;
+        impl Drop for ResumeTime {
+            fn drop(&mut self) {
+                tokio::time::resume();
+            }
+        }
+
         struct Stalled;
         impl TaskUpdateBroadcast for Stalled {
             fn task_changed<'a>(&'a self, _: &'a TenantScope, _: Uuid, _: &'a str) -> BoxFuture<'a, ()> {
-                futures::future::pending().boxed()
+                async {
+                    tokio::time::pause();
+                    let _resume_time = ResumeTime;
+                    tokio::time::sleep(STALL_DURATION).await;
+                    panic!("the worker did not cancel the stalled announcement");
+                }
+                .boxed()
             }
         }
         let (payload, scope) = seed_task(&pool).await;
@@ -424,8 +440,11 @@ mod tests {
         };
 
         let started = std::time::Instant::now();
+        let virtual_started = tokio::time::Instant::now();
         assert!(worker.finish_claim(&scope, payload.task_id, &claim, &Ok(Some(outcome))).await.unwrap());
         assert!(started.elapsed() < BROADCAST_TIMEOUT + std::time::Duration::from_secs(2));
+        let elapsed = virtual_started.elapsed();
+        assert!((EXPECTED_TIMEOUT..STALL_DURATION).contains(&elapsed), "opened PR announcement took {elapsed:?}");
         let delivery = MaintenanceDeliveryRepository::new(pool.clone());
         assert!(delivery.bridge(&scope, payload.task_id).await.unwrap().is_none(), "acknowledged, not retried");
         assert!(!worker.dequeue_and_process().await.unwrap(), "no job is left to retry");
@@ -443,8 +462,11 @@ mod tests {
         enqueue(&pool, &next).await;
         // Its recorded failure is announced through the same stalled broadcast.
         let started = std::time::Instant::now();
+        let virtual_started = tokio::time::Instant::now();
         assert!(worker.dequeue_and_process().await.unwrap(), "the next job is processed");
         assert!(started.elapsed() < BROADCAST_TIMEOUT + std::time::Duration::from_secs(2));
+        let elapsed = virtual_started.elapsed();
+        assert!((EXPECTED_TIMEOUT..STALL_DURATION).contains(&elapsed), "failure announcement took {elapsed:?}");
         assert_eq!(delivery.bridge(&scope, next.task_id).await.unwrap().unwrap().status, "dead");
     }
 
