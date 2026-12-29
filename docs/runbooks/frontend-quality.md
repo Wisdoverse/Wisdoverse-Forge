@@ -239,6 +239,19 @@ dialog shim.
 npm run test:unit -- tests/unit/app/CommandPalette.test.tsx -t prop_ui_state_palette_ignores_stale_close
 ```
 
+## Focus after a maintenance revision update
+
+When another operator adopts a revision, the panel removes the revision controls.
+If either control had focus, focus moves to **Refresh evidence**.
+React can remove the controls before it moves focus.
+Resolve the simulated response inside `act` before asserting both results.
+
+From the repository root, run the focused cases after `npm ci`.
+
+```sh
+npm run test:unit -- tests/unit/app/MaintenanceDelivery.test.tsx -t 'moves focus to Refresh evidence'
+```
+
 ## Agent chat history request order
 
 Switching Agents hides the previous history and error on the first rendered
