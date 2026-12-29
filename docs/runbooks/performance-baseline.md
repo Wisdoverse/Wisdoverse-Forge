@@ -24,6 +24,101 @@ Use the job duration when evaluating the 420-second CI target. Record the runner
 | Assignment enqueue to publish                                                   | `82703868`, 100 deliveries acknowledged on both JetStream subjects       | 5.304 ms p50 and 131.407 ms p99 through commit visibility. See [the assignment cohort](#hosted-assignment-sample-december-2-2026). |
 | Ingest, JetStream consumer backlog, WebSocket shedding, database pool occupancy | Historical baseline, December 1, 2026                                    | Unmeasured in that baseline. See [current API instrumentation](observability-slo.md#event-processing-and-jetstream-backlog).       |
 
+## Rust Tests and clone image overlap (F2), December 29, 2026
+
+**Keep the serial build.** We ran a trial of clone image builds during workspace tests with and without a warm Rust cache.
+The overlapping job was faster in three of five pairs in each group.
+We required four wins in each group. Every pair also ran on different CPU models.
+
+### How much time lies outside these steps?
+
+The last five successful first attempts of Rust Tests on ordinary pushes to `main` through `c317811e` took a median of 977 seconds.
+We excluded six cancelled jobs. Job durations exclude queue time.
+Even subtracting workspace nextest execution and the entire clone step leaves more than 465 seconds in every job.
+Reaching the 420-second target requires savings elsewhere too.
+
+| Job                                                                                                    | Full job (s) | Workspace nextest (s) | Clone step (s) | Remaining (s) | JetStream step outside nextest (s) |
+| ------------------------------------------------------------------------------------------------------ | -----------: | --------------------: | -------------: | ------------: | ---------------------------------: |
+| [`e136ab08`](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52235788564/job/161534130903) |          977 |               286.786 |            200 |       490.214 |                            263.214 |
+| [`72728025`](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52244408008/job/161561388190) |          799 |               167.271 |            166 |       465.729 |                            216.729 |
+| [`74305ced`](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52249166194/job/161576589666) |         1067 |               324.996 |            214 |       528.004 |                            291.004 |
+| [`783b44d9`](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52289234113/job/161709418340) |         1471 |               386.321 |            232 |       852.679 |                            485.679 |
+| [`c317811e`](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52293866937/job/161724192927) |          809 |               165.843 |            160 |       483.157 |                            211.157 |
+| Median                                                                                                 |          977 |               286.786 |            200 |       490.214 |                            263.214 |
+
+Use the start and completion times on each linked job for the job and step durations.
+Read the workspace execution time from the root `time` attribute in `rust-nextest-junit.xml` in the `rust-nextest-results` artifact.
+
+The clone step includes the image build and integration tests.
+The final column shows the JetStream step duration minus workspace execution time.
+This difference is part of the remaining time.
+The difference includes Cargo builds, broker setup, doctests and other fixtures.
+
+Clippy, Rust cache restore and the known-Agent test step took medians of 65, 61 and 51 seconds.
+Each column has its own median. GitHub reports timestamps to the second. The decimals in the differences come from JUnit.
+
+### Overlap trial method
+
+In the [screening run](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52441999425), the warm job fell from 1,203 to 780 seconds.
+The cold job fell from 1,461 to 1,216 seconds.
+Both differences exceeded the serial image build times of 236.83 and 221.07 seconds, respectively.
+This suggested that other factors affected the results. We excluded all four screening jobs.
+
+The [paired run](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279) used [one trial workflow](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/3999fe8d78a3bd9365ec829fc37b86b884e09299/.github/workflows/f2-clone-trial.yml) on top of `c317811e`.
+Each warm job required an exact Rust cache hit. Cold jobs skipped this restore and still used the hosted runner image and installed toolchain.
+We requested two runners together and waited for both jobs to finish before starting the next pair.
+The workflow alternated which variant it listed first within each group. GitHub assigned runners and start times.
+
+We set the decision rule before the paired run.
+Each group needed five comparable pairs, at least four faster jobs and a median job saving of at least 5%.
+That median had to exceed the median absolute deviation (MAD) of the paired percentages.
+The median time saved on the two tasks also had to be positive.
+A comparable pair required matching tests, outcomes, runner details and service images, with both jobs running at the same time.
+
+### Results
+
+The serial interval adds the elapsed times of `cargo nextest run` and `make build-clone`.
+The overlap interval starts just before the build.
+It ends after both commands finish and the test report copy completes.
+Both intervals exclude `cargo nextest list` and clone integration tests.
+Each job duration links to its run. Savings equal 100 × (serial − overlap) / serial.
+A negative value means the overlapping job took longer.
+
+| Pair | Cache |                                                                                   Serial job (s) |                                                                                  Overlap job (s) | Serial interval (s) | Overlap interval (s) | Paired savings (%) | CPU models (serial / overlap) |
+| ---: | ----- | -----------------------------------------------------------------------------------------------: | -----------------------------------------------------------------------------------------------: | ------------------: | -------------------: | -----------------: | ----------------------------- |
+|    1 | warm  |  [838](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162247674428) | [1102](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162247674129) |              336.02 |               501.67 |             -31.50 | Xeon 6975P-C / EPYC 7763      |
+|    1 | cold  | [1120](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162255535619) |  [954](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162255535576) |              405.24 |               232.53 |              14.82 | EPYC 9V45 / Xeon 6975P-C      |
+|    2 | warm  | [1203](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162263410826) |  [781](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162263410868) |              628.90 |               302.00 |              35.08 | EPYC 7763 / EPYC 9V45         |
+|    2 | cold  | [1013](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162272033314) |  [930](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162272033183) |              375.25 |               233.59 |               8.19 | EPYC 9V45 / Xeon 6975P-C      |
+|    3 | warm  |  [978](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162279295624) | [1058](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162279295658) |              460.34 |               459.58 |              -8.18 | Xeon 8573C / EPYC 9V74        |
+|    3 | cold  | [1027](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162286802625) | [1478](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162286802518) |              326.05 |               527.39 |             -43.91 | Xeon 6975P-C / EPYC 7763      |
+|    4 | warm  |  [800](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162297634761) |  [755](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162297634760) |              330.16 |               310.62 |               5.62 | Xeon 6975P-C / EPYC 9V45      |
+|    4 | cold  | [1283](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162304533337) | [1312](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162304533259) |              480.30 |               390.76 |              -2.26 | EPYC 9V74 / Xeon 8573C        |
+|    5 | warm  | [1126](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162314531588) |  [837](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162314531546) |              536.37 |               315.51 |              25.67 | Xeon 8573C / EPYC 9V45        |
+|    5 | cold  | [1295](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162323333088) |  [923](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52448240279/job/162323333189) |              494.13 |               232.64 |              28.73 | EPYC 9V74 / Xeon 6975P-C      |
+
+| Cache | Wins | Comparable pairs | Savings range (%) | Median savings (%) | MAD (percentage points) | Median interval gain (s) |
+| ----- | ---: | ---------------: | ----------------: | -----------------: | ----------------------: | -----------------------: |
+| warm  |    3 |                0 |   -31.50 to 35.08 |               5.62 |                   20.04 |                    19.54 |
+| cold  |    3 |                0 |   -43.91 to 28.73 |               8.19 |                   10.45 |                   141.66 |
+
+The summaries include all five pairs per group. Neither group met the decision rule.
+In cold pair 3 the overlapping job took 451 seconds longer, including 212.62 seconds of extra time before either task started.
+We cannot attribute the full difference to scheduling the two tasks together.
+
+All 20 jobs used four reported CPUs, the same runner image, Rust toolchain, nextest version and PostgreSQL, Redis and NATS image digests.
+Each workspace run passed the same 3,213 tests and ignored the same 18.
+The separate fixtures and doctests passed 15 more tests and ignored five doctests in every job.
+
+GitHub retains the trial artifacts for seven days.
+Follow these steps to reproduce an interval.
+
+1. Open the paired run.
+2. Download the archive for the pair, cache and variant.
+3. In the first column of `trial-window.txt`, subtract the first uptime value from the second.
+4. For serial jobs, add the duration in `trial-clone-seconds.txt`.
+5. Before you interpret differences, compare `trial-limits.txt`, `trial-fixtures.txt` and the nextest inventories.
+
 ## Rust CI timing trial (F2), December 25, 2026
 
 The first five distinct successful Rust Tests jobs on `main` pushes after
