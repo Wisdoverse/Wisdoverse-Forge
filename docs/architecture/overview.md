@@ -167,6 +167,31 @@ and then refines it to `0600`. The process umask is restored after the bind,
 including on bind failure. The socket creation test checks these modes and
 restoration using private temporary directories with fresh and stale socket paths.
 
+#### Check the provider prompt cancellation guard
+
+In the [Rust service](../../rust/crates/api/src/services/agent_prompt.rs), a registered prompt keeps its cancellation sender until an interrupt or receiver closure.
+An interrupt frees the slot immediately. A replacement can register before the old receiver closes or between closure and the old guard taking the lock.
+Even if two guards run late, each removes the current sender only if its receiver is closed.
+
+The [PromptGuard model](models/PromptGuard.tla) starts at registration and checks this rule for one Agent in one process across up to three admissions.
+Earlier writes, provider startup, and eventual completion are outside its scope.
+For API coverage of the disconnect orders, see the [Rust integration tests](../../rust/README.md#provider-prompt-stream-cleanup).
+
+Use Java 21. Set `TLA2TOOLS_JAR` to the absolute path of a local `tla2tools-1.7.4.jar` (TLC 2.19).
+Run from the repository root.
+
+```sh
+cd docs/architecture/models
+run_dir=$(mktemp -d)
+java -XX:+UseParallelGC -Xmx256m -cp "$TLA2TOOLS_JAR" tlc2.TLC -workers 1 \
+  -metadir "$run_dir/current" -config PromptGuard.cfg PromptGuard.tla
+```
+
+Expect 141 distinct states, an empty queue, and no invariant violation.
+For a control, set `Legacy = TRUE` in a temporary copy of the [config](models/PromptGuard.cfg).
+Pass that copy to `-config` with a fresh `-metadir`.
+TLC reports `LiveHasSender` when cleanup for the interrupted prompt removes a live replacement's sender.
+
 ### 3. Workflow Execution Flow
 
 1. Clients call the Rust orchestrator on `:4010` for `/api/v1/workflows/**`.
