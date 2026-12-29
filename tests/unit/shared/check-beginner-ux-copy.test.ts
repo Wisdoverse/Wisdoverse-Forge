@@ -38,6 +38,10 @@ function findingsAt(type: string, file: string, lines: readonly number[]) {
   return lines.map((line) => ({ type, location: `${file}:${line}` }))
 }
 
+function findingsWithSamples(type: string, samples: readonly string[]) {
+  return samples.map((sample) => ({ type, sample: expect.stringContaining(sample) }))
+}
+
 type FlaggedCopyCase = { files: Record<string, string> } & (
   { exact: ExpectedFinding[] } | { contains: ExpectedFinding[] }
 )
@@ -1547,20 +1551,11 @@ export const zh = {
 }
 `,
     },
-    contains: [
-      {
-        type: 'locale-vague-error-label-copy',
-        sample: expect.stringContaining('Needs attention'),
-      },
-      {
-        type: 'locale-vague-error-label-copy',
-        sample: expect.stringContaining('有内容需要处理'),
-      },
-      {
-        type: 'locale-vague-error-label-copy',
-        sample: expect.stringContaining('需要处理'),
-      },
-    ],
+    contains: findingsWithSamples('locale-vague-error-label-copy', [
+      'Needs attention',
+      '有内容需要处理',
+      '需要处理',
+    ]),
   })
 
   flagsCopy(
@@ -1984,20 +1979,11 @@ function helper() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'resource-member-role-copy',
-        sample: expect.stringContaining("label: 'Maintainer'"),
-      },
-      {
-        type: 'resource-member-role-copy',
-        sample: expect.stringContaining('Maintainer access'),
-      },
-      {
-        type: 'resource-member-role-copy',
-        sample: expect.stringContaining('Choose Maintainer'),
-      },
-    ],
+    contains: findingsWithSamples('resource-member-role-copy', [
+      "label: 'Maintainer'",
+      'Maintainer access',
+      'Choose Maintainer',
+    ]),
   })
 
   acceptsCopy('accepts member access role labels that explain the ability in plain language', {
@@ -2623,12 +2609,7 @@ const EMPTY_NEEDS_REVIEW = {
 }
 `,
     },
-    contains: [
-      {
-        type: 'report-style-copy',
-        sample: expect.stringContaining('people reported they may be'),
-      },
-    ],
+    contains: findingsWithSamples('report-style-copy', ['people reported they may be']),
   })
 
   flagsCopy('flags saved item analytics task labels that expose review jargon', {
@@ -3238,32 +3219,14 @@ function applyRoleTemplate() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'agent-template-role-copy',
-        sample: expect.stringContaining('Fills in the agent name'),
-      },
-      {
-        type: 'agent-template-role-copy',
-        sample: expect.stringContaining('Frontend Agent'),
-      },
-      {
-        type: 'agent-template-role-copy',
-        sample: expect.stringContaining('Review work'),
-      },
-      {
-        type: 'agent-template-role-copy',
-        sample: expect.stringContaining('Review Helper'),
-      },
-      {
-        type: 'agent-template-role-copy',
-        sample: expect.stringContaining('AGENT_ROLE_TEMPLATES'),
-      },
-      {
-        type: 'agent-template-role-copy',
-        sample: expect.stringContaining('applyRoleTemplate'),
-      },
-    ],
+    contains: findingsWithSamples('agent-template-role-copy', [
+      'Fills in the agent name',
+      'Frontend Agent',
+      'Review work',
+      'Review Helper',
+      'AGENT_ROLE_TEMPLATES',
+      'applyRoleTemplate',
+    ]),
   })
 
   acceptsCopy(
@@ -3330,60 +3293,21 @@ function OldProviderSelect() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'create-agent-confirmation-copy',
-        sample: expect.stringContaining('Created state'),
-      },
-      {
-        type: 'create-agent-confirmation-copy',
-        sample: expect.stringContaining('Chat-only AI service'),
-      },
-      {
-        type: 'create-agent-confirmation-copy',
-        sample: expect.stringContaining('chat and review'),
-      },
-      {
-        type: 'create-agent-confirmation-copy',
-        sample: expect.stringContaining('planning, writing, and review'),
-      },
-      {
-        type: 'create-agent-confirmation-copy',
-        sample: expect.stringContaining('assign a result check'),
-      },
-      {
-        type: 'create-agent-confirmation-copy',
-        sample: expect.stringContaining('Fills in name and starter task instructions'),
-      },
-      {
-        type: 'create-agent-confirmation-copy',
-        sample: expect.stringContaining('Fills in name and instructions'),
-      },
-      {
-        type: 'create-agent-confirmation-copy',
-        sample: expect.stringContaining('questions, planning, writing, and checking results'),
-      },
-      {
-        type: 'create-agent-confirmation-copy',
-        sample: expect.stringContaining('result-check task'),
-      },
-      {
-        type: 'create-agent-confirmation-copy',
-        sample: expect.stringContaining('Choose an AI service and AI model'),
-      },
-      {
-        type: 'create-agent-confirmation-copy',
-        sample: expect.stringContaining('AI model'),
-      },
-      {
-        type: 'create-agent-confirmation-copy',
-        sample: expect.stringContaining('Model used'),
-      },
-      {
-        type: 'create-agent-confirmation-copy',
-        sample: expect.stringContaining('option.model'),
-      },
-    ],
+    contains: findingsWithSamples('create-agent-confirmation-copy', [
+      'Created state',
+      'Chat-only AI service',
+      'chat and review',
+      'planning, writing, and review',
+      'assign a result check',
+      'Fills in name and starter task instructions',
+      'Fills in name and instructions',
+      'questions, planning, writing, and checking results',
+      'result-check task',
+      'Choose an AI service and AI model',
+      'AI model',
+      'Model used',
+      'option.model',
+    ]),
   })
 
   acceptsCopy('accepts create-agent confirmation copy that explains the next state plainly', {
@@ -3420,28 +3344,13 @@ function HelpText() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'create-agent-work-area-copy',
-        sample: expect.stringContaining('Agent location'),
-      },
-      {
-        type: 'create-agent-work-area-copy',
-        sample: expect.stringContaining('Forge project area'),
-      },
-      {
-        type: 'create-agent-work-area-copy',
-        sample: expect.stringContaining('ready workspace managed by Forge'),
-      },
-      {
-        type: 'create-agent-work-area-copy',
-        sample: expect.stringContaining('Forge prepares this project area'),
-      },
-      {
-        type: 'create-agent-work-area-copy',
-        sample: expect.stringContaining('project workspace'),
-      },
-    ],
+    contains: findingsWithSamples('create-agent-work-area-copy', [
+      'Agent location',
+      'Forge project area',
+      'ready workspace managed by Forge',
+      'Forge prepares this project area',
+      'project workspace',
+    ]),
   })
 
   acceptsCopy('accepts create-agent work-area copy that explains project files plainly', {
@@ -3556,48 +3465,18 @@ function AgentOverview() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'agent-work-area-display-copy',
-        sample: expect.stringContaining('in a managed workspace'),
-      },
-      {
-        type: 'agent-work-area-display-copy',
-        sample: expect.stringContaining('Managed workspace'),
-      },
-      {
-        type: 'agent-work-area-display-copy',
-        sample: expect.stringContaining('managed workspace setup'),
-      },
-      {
-        type: 'agent-work-area-display-copy',
-        sample: expect.stringContaining('Forge-managed project workspace'),
-      },
-      {
-        type: 'agent-work-area-display-copy',
-        sample: expect.stringContaining('Ready in managed workspace'),
-      },
-      {
-        type: 'agent-work-area-display-copy',
-        sample: expect.stringContaining('托管工作区'),
-      },
-      {
-        type: 'agent-work-area-display-copy',
-        sample: expect.stringContaining('Workspace project folder'),
-      },
-      {
-        type: 'agent-work-area-display-copy',
-        sample: expect.stringContaining('Project area it can use'),
-      },
-      {
-        type: 'agent-work-area-display-copy',
-        sample: expect.stringContaining('Default project area'),
-      },
-      {
-        type: 'agent-work-area-display-copy',
-        sample: expect.stringContaining('shared project area'),
-      },
-    ],
+    contains: findingsWithSamples('agent-work-area-display-copy', [
+      'in a managed workspace',
+      'Managed workspace',
+      'managed workspace setup',
+      'Forge-managed project workspace',
+      'Ready in managed workspace',
+      '托管工作区',
+      'Workspace project folder',
+      'Project area it can use',
+      'Default project area',
+      'shared project area',
+    ]),
   })
 
   acceptsCopy('accepts agent display copy that explains project files plainly', {
@@ -5577,28 +5456,13 @@ export const zh = {
 }
 `,
     },
-    contains: [
-      {
-        type: 'agent-project-location-copy',
-        sample: expect.stringContaining('Project Path'),
-      },
-      {
-        type: 'agent-project-location-copy',
-        sample: expect.stringContaining('folder path'),
-      },
-      {
-        type: 'agent-project-location-copy',
-        sample: expect.stringContaining('Working Directory'),
-      },
-      {
-        type: 'agent-project-location-copy',
-        sample: expect.stringContaining('工作目录'),
-      },
-      {
-        type: 'agent-project-location-copy',
-        sample: expect.stringContaining('文件夹路径'),
-      },
-    ],
+    contains: findingsWithSamples('agent-project-location-copy', [
+      'Project Path',
+      'folder path',
+      'Working Directory',
+      '工作目录',
+      '文件夹路径',
+    ]),
   })
 
   acceptsCopy('accepts agent project folder copy that uses location wording', {
@@ -6151,28 +6015,13 @@ const ACTION_FALLBACKS = {
 const own = 'The review system needs someone else to review changes you opened yourself.'
 `,
       },
-      contains: [
-        {
-          type: 'review-status-copy',
-          sample: expect.stringContaining('Review status'),
-        },
-        {
-          type: 'review-status-copy',
-          sample: expect.stringContaining('Waiting for review'),
-        },
-        {
-          type: 'review-status-copy',
-          sample: expect.stringContaining('Review page #42'),
-        },
-        {
-          type: 'review-status-copy',
-          sample: expect.stringContaining('Check review again'),
-        },
-        {
-          type: 'review-status-copy',
-          sample: expect.stringContaining('review system'),
-        },
-      ],
+      contains: findingsWithSamples('review-status-copy', [
+        'Review status',
+        'Waiting for review',
+        'Review page #42',
+        'Check review again',
+        'review system',
+      ]),
     }
   )
 
@@ -7668,20 +7517,11 @@ function ActivityBarChart() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'analytics-event-label-copy',
-        sample: expect.stringContaining('Hourly event activity'),
-      },
-      {
-        type: 'analytics-event-label-copy',
-        sample: expect.stringContaining('events'),
-      },
-      {
-        type: 'analytics-event-label-copy',
-        sample: expect.stringContaining('of window'),
-      },
-    ],
+    contains: findingsWithSamples('analytics-event-label-copy', [
+      'Hourly event activity',
+      'events',
+      'of window',
+    ]),
   })
 
   acceptsCopy('accepts analytics chart labels that describe work updates', {
@@ -7752,48 +7592,18 @@ export function ResultHelp() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'saved-items-check-copy',
-        sample: expect.stringContaining('Review saved notes before sending'),
-      },
-      {
-        type: 'saved-items-check-copy',
-        sample: expect.stringContaining('Open saved notes review'),
-      },
-      {
-        type: 'saved-items-check-copy',
-        sample: expect.stringContaining('Suggested notes to review'),
-      },
-      {
-        type: 'saved-items-check-copy',
-        sample: expect.stringContaining('Suggested instructions to review'),
-      },
-      {
-        type: 'saved-items-check-copy',
-        sample: expect.stringContaining('Waiting for review'),
-      },
-      {
-        type: 'saved-items-check-copy',
-        sample: expect.stringContaining("return 'Approved'"),
-      },
-      {
-        type: 'saved-items-check-copy',
-        sample: expect.stringContaining("return 'Rejected'"),
-      },
-      {
-        type: 'saved-items-check-copy',
-        sample: expect.stringContaining('open the saved notes review again'),
-      },
-      {
-        type: 'saved-items-check-copy',
-        sample: expect.stringContaining('Saved notes review could not load'),
-      },
-      {
-        type: 'saved-items-check-copy',
-        sample: expect.stringContaining('review saved notes and instructions'),
-      },
-    ],
+    contains: findingsWithSamples('saved-items-check-copy', [
+      'Review saved notes before sending',
+      'Open saved notes review',
+      'Suggested notes to review',
+      'Suggested instructions to review',
+      'Waiting for review',
+      "return 'Approved'",
+      "return 'Rejected'",
+      'open the saved notes review again',
+      'Saved notes review could not load',
+      'review saved notes and instructions',
+    ]),
   })
 
   acceptsCopy('accepts task-send context item checks that use Context and check wording', {
@@ -7954,20 +7764,11 @@ function ToolCallDetail() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'chat-tool-step-copy',
-        sample: expect.stringContaining('Show result details'),
-      },
-      {
-        type: 'chat-tool-step-copy',
-        sample: expect.stringContaining('Hide result details'),
-      },
-      {
-        type: 'chat-tool-step-copy',
-        sample: expect.stringContaining('Show all result details'),
-      },
-    ],
+    contains: findingsWithSamples('chat-tool-step-copy', [
+      'Show result details',
+      'Hide result details',
+      'Show all result details',
+    ]),
   })
 
   flagsCopy('flags chat tool step timing copy that exposes raw duration units', {
@@ -7986,20 +7787,11 @@ function DetailRow() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'chat-tool-step-copy',
-        sample: expect.stringContaining('${duration}ms'),
-      },
-      {
-        type: 'chat-tool-step-copy',
-        sample: expect.stringContaining('Took'),
-      },
-      {
-        type: 'chat-tool-step-copy',
-        sample: expect.stringContaining('Duration: 1.2s'),
-      },
-    ],
+    contains: findingsWithSamples('chat-tool-step-copy', [
+      '${duration}ms',
+      'Took',
+      'Duration: 1.2s',
+    ]),
   })
 
   acceptsCopy('accepts chat tool step timing copy that describes elapsed time plainly', {
@@ -8585,12 +8377,7 @@ function StatusBadge() {
 const helper = 'If it still shows Check soon, ask an owner or admin.'
 `,
     },
-    contains: [
-      {
-        type: 'system-health-status-copy',
-        sample: expect.stringContaining('Check soon'),
-      },
-    ],
+    contains: findingsWithSamples('system-health-status-copy', ['Check soon']),
   })
 
   acceptsCopy('accepts app health status copy that tells users to check now', {
@@ -8620,20 +8407,11 @@ function ConfigNote() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'system-health-helper-note-copy',
-        sample: expect.stringContaining('Owner/admin note'),
-      },
-      {
-        type: 'system-health-helper-note-copy',
-        sample: expect.stringContaining('Setup helper note'),
-      },
-      {
-        type: 'system-health-helper-note-copy',
-        sample: expect.stringContaining('System health in Admin'),
-      },
-    ],
+    contains: findingsWithSamples('system-health-helper-note-copy', [
+      'Owner/admin note',
+      'Setup helper note',
+      'System health in Admin',
+    ]),
   })
 
   acceptsCopy('accepts app health issue notes that say what to check next', {
@@ -8695,24 +8473,12 @@ export function controlPlaneErrorMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'admin-nav-copy',
-        sample: expect.stringContaining('System health and user management'),
-      },
-      {
-        type: 'admin-nav-copy',
-        sample: expect.stringContaining('users, and system health'),
-      },
-      {
-        type: 'admin-nav-copy',
-        sample: expect.stringContaining('App setup'),
-      },
-      {
-        type: 'admin-nav-copy',
-        sample: expect.stringContaining('Control Plane'),
-      },
-    ],
+    contains: findingsWithSamples('admin-nav-copy', [
+      'System health and user management',
+      'users, and system health',
+      'App setup',
+      'Control Plane',
+    ]),
   })
 
   acceptsCopy('accepts Admin navigation copy that says app health and people', {
@@ -9045,20 +8811,11 @@ function SystemHealth() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'system-health-status-copy',
-        sample: expect.stringContaining('Needs attention'),
-      },
-      {
-        type: 'system-health-status-copy',
-        sample: expect.stringContaining('Some areas need attention'),
-      },
-      {
-        type: 'system-health-status-copy',
-        sample: expect.stringContaining('items marked Needs attention'),
-      },
-    ],
+    contains: findingsWithSamples('system-health-status-copy', [
+      'Needs attention',
+      'Some areas need attention',
+      'items marked Needs attention',
+    ]),
   })
 
   flagsCopy('flags saved-data health copy that exposes run and evidence jargon', {
@@ -9072,12 +8829,7 @@ const SERVICE_DEFINITIONS = [
 ]
 `,
     },
-    exact: [
-      {
-        type: 'system-health-status-copy',
-        sample: expect.stringContaining('runs, evidence'),
-      },
-    ],
+    exact: findingsWithSamples('system-health-status-copy', ['runs, evidence']),
   })
 
   flagsCopy('flags app health helper text that exposes page visibility mechanics', {
@@ -9095,24 +8847,12 @@ function SystemHealth() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'system-health-status-copy',
-        sample: expect.stringContaining('refreshes every 30 seconds'),
-      },
-      {
-        type: 'system-health-status-copy',
-        sample: expect.stringContaining('while this page is visible'),
-      },
-      {
-        type: 'system-health-status-copy',
-        sample: expect.stringContaining('Checking...'),
-      },
-      {
-        type: 'system-health-status-copy',
-        sample: expect.stringContaining('responds in 12 ms'),
-      },
-    ],
+    contains: findingsWithSamples('system-health-status-copy', [
+      'refreshes every 30 seconds',
+      'while this page is visible',
+      'Checking...',
+      'responds in 12 ms',
+    ]),
   })
 
   flagsCopy('flags app health timing copy that exposes raw milliseconds', {
@@ -9123,12 +8863,7 @@ function ServiceRow({ health }) {
 }
 `,
     },
-    exact: [
-      {
-        type: 'system-health-status-copy',
-        sample: expect.stringContaining('Last check took'),
-      },
-    ],
+    exact: findingsWithSamples('system-health-status-copy', ['Last check took']),
   })
 
   acceptsCopy('accepts app health timing copy that explains the completed check', {
@@ -9340,12 +9075,7 @@ const skillTemplates = [{
 }]
 `,
     },
-    exact: [
-      {
-        type: 'saved-instruction-template-copy',
-        sample: expect.stringContaining('link evidence'),
-      },
-    ],
+    exact: findingsWithSamples('saved-instruction-template-copy', ['link evidence']),
   })
 
   flagsCopy('flags saved instruction template cards that expose review and handoff jargon', {
@@ -9361,28 +9091,13 @@ const skillTemplates = [{
 }]
 `,
     },
-    contains: [
-      {
-        type: 'saved-instruction-template-copy',
-        sample: expect.stringContaining('Review checklist'),
-      },
-      {
-        type: 'saved-instruction-template-copy',
-        sample: expect.stringContaining('Review before handoff'),
-      },
-      {
-        type: 'saved-instruction-template-copy',
-        sample: expect.stringContaining('before handoff'),
-      },
-      {
-        type: 'saved-instruction-template-copy',
-        sample: expect.stringContaining('Summarize review'),
-      },
-      {
-        type: 'saved-instruction-template-copy',
-        sample: expect.stringContaining('review page'),
-      },
-    ],
+    contains: findingsWithSamples('saved-instruction-template-copy', [
+      'Review checklist',
+      'Review before handoff',
+      'before handoff',
+      'Summarize review',
+      'review page',
+    ]),
   })
 
   acceptsCopy('accepts saved instruction templates that use plain status result language', {
@@ -9410,20 +9125,11 @@ const PROMPT_TEMPLATES = [{
 }]
 `,
     },
-    contains: [
-      {
-        type: 'agent-instruction-template-copy',
-        sample: expect.stringContaining('gathering evidence first'),
-      },
-      {
-        type: 'agent-instruction-template-copy',
-        sample: expect.stringContaining('review work before the team uses it'),
-      },
-      {
-        type: 'agent-instruction-template-copy',
-        sample: expect.stringContaining('root cause'),
-      },
-    ],
+    contains: findingsWithSamples('agent-instruction-template-copy', [
+      'gathering evidence first',
+      'review work before the team uses it',
+      'root cause',
+    ]),
   })
 
   flagsCopy('flags access key last-used copy that does not explain tool use', {
@@ -9434,16 +9140,7 @@ function KeyRow() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'access-key-last-used-copy',
-        sample: expect.stringContaining('Not used yet'),
-      },
-      {
-        type: 'access-key-last-used-copy',
-        sample: expect.stringContaining('Use this key'),
-      },
-    ],
+    contains: findingsWithSamples('access-key-last-used-copy', ['Not used yet', 'Use this key']),
   })
 
   acceptsCopy('accepts access key last-used copy that explains trusted tool use', {
@@ -9477,48 +9174,18 @@ const ACCESS_KEY_EMPTY_STEPS = ['Copy the new key into a password manager before
 const OLD_ACCESS_KEY_EMPTY_STEPS = ['Name it after the exact tool or job that will use it.']
 `,
       },
-      contains: [
-        {
-          type: 'access-key-secret-value-copy',
-          sample: expect.stringContaining('full key'),
-        },
-        {
-          type: 'access-key-secret-value-copy',
-          sample: expect.stringContaining('Copy key'),
-        },
-        {
-          type: 'access-key-secret-value-copy',
-          sample: expect.stringContaining('Which tool will use this key'),
-        },
-        {
-          type: 'access-key-secret-value-copy',
-          sample: expect.stringContaining('Keep key'),
-        },
-        {
-          type: 'access-key-secret-value-copy',
-          sample: expect.stringContaining('Removing this key'),
-        },
-        {
-          type: 'access-key-secret-value-copy',
-          sample: expect.stringContaining('Select the key text'),
-        },
-        {
-          type: 'access-key-secret-value-copy',
-          sample: expect.stringContaining('Saved key starts with'),
-        },
-        {
-          type: 'access-key-secret-value-copy',
-          sample: expect.stringContaining('Key preview'),
-        },
-        {
-          type: 'access-key-secret-value-copy',
-          sample: expect.stringContaining('Copy the new key'),
-        },
-        {
-          type: 'access-key-secret-value-copy',
-          sample: expect.stringContaining('exact tool or job'),
-        },
-      ],
+      contains: findingsWithSamples('access-key-secret-value-copy', [
+        'full key',
+        'Copy key',
+        'Which tool will use this key',
+        'Keep key',
+        'Removing this key',
+        'Select the key text',
+        'Saved key starts with',
+        'Key preview',
+        'Copy the new key',
+        'exact tool or job',
+      ]),
     }
   )
 
@@ -9670,20 +9337,11 @@ function EmptyState() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'code-access-repository-copy',
-        sample: expect.stringContaining('owns the repository'),
-      },
-      {
-        type: 'code-access-repository-copy',
-        sample: expect.stringContaining('private repository link'),
-      },
-      {
-        type: 'code-access-repository-copy',
-        sample: expect.stringContaining('team/project.git'),
-      },
-    ],
+    contains: findingsWithSamples('code-access-repository-copy', [
+      'owns the repository',
+      'private repository link',
+      'team/project.git',
+    ]),
   })
 
   flagsCopy('flags HTTPS code access empty copy that only names the capability', {
@@ -9760,80 +9418,26 @@ export function settingsActionErrorMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('Modern key type'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('RSA key type'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('Ask an admin to check this SSH key'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('Name where it is used'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('Paste the shareable public key line'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('Keep the private key secret'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('Paste the public line'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('one-line .pub key'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('Shareable public key line'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('Paste the shareable public key line'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('Safety check'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('Key type'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('Saved key check code'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('read the repository'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('Paste the shareable public key line that starts'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('This shareable public key line'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('access name and shareable public key line'),
-      },
-      {
-        type: 'ssh-code-access-jargon-copy',
-        sample: expect.stringContaining('paste the shareable public key line'),
-      },
-    ],
+    contains: findingsWithSamples('ssh-code-access-jargon-copy', [
+      'Modern key type',
+      'RSA key type',
+      'Ask an admin to check this SSH key',
+      'Name where it is used',
+      'Paste the shareable public key line',
+      'Keep the private key secret',
+      'Paste the public line',
+      'one-line .pub key',
+      'Shareable public key line',
+      'Paste the shareable public key line',
+      'Safety check',
+      'Key type',
+      'Saved key check code',
+      'read the repository',
+      'Paste the shareable public key line that starts',
+      'This shareable public key line',
+      'access name and shareable public key line',
+      'paste the shareable public key line',
+    ]),
   })
 
   acceptsCopy('accepts SSH code access setup copy that explains the safe public key line', {
@@ -10091,24 +9695,12 @@ export const zh = {
 }
 `,
     },
-    contains: [
-      {
-        type: 'start-nav-copy',
-        sample: expect.stringContaining("start: 'Start'"),
-      },
-      {
-        type: 'start-nav-copy',
-        sample: expect.stringContaining('hides Start'),
-      },
-      {
-        type: 'start-nav-copy',
-        sample: expect.stringContaining("start: '开始'"),
-      },
-      {
-        type: 'start-nav-copy',
-        sample: expect.stringContaining('隐藏左侧菜单里的 Start'),
-      },
-    ],
+    contains: findingsWithSamples('start-nav-copy', [
+      "start: 'Start'",
+      'hides Start',
+      "start: '开始'",
+      '隐藏左侧菜单里的 Start',
+    ]),
   })
 
   acceptsCopy('accepts setup checklist navigation copy', {
@@ -10151,16 +9743,10 @@ export const zh = {
 }
 `,
     },
-    contains: [
-      {
-        type: 'start-setup-eyebrow-copy',
-        sample: expect.stringContaining("eyebrow: 'First run'"),
-      },
-      {
-        type: 'start-setup-eyebrow-copy',
-        sample: expect.stringContaining("eyebrow: '首次使用'"),
-      },
-    ],
+    contains: findingsWithSamples('start-setup-eyebrow-copy', [
+      "eyebrow: 'First run'",
+      "eyebrow: '首次使用'",
+    ]),
   })
 
   acceptsCopy('accepts setup checklist eyebrow copy that matches the restored guide behavior', {
@@ -10242,24 +9828,12 @@ export const title = 'Checking saved notes review'
 export const detail = 'We are checking whether saved notes review is available here.'
 `,
     },
-    contains: [
-      {
-        type: 'navigation-action-copy',
-        sample: expect.stringContaining('see tasks and review progress'),
-      },
-      {
-        type: 'navigation-action-copy',
-        sample: expect.stringContaining('Review history'),
-      },
-      {
-        type: 'navigation-action-copy',
-        sample: expect.stringContaining('Review setup steps again'),
-      },
-      {
-        type: 'navigation-action-copy',
-        sample: expect.stringContaining('Checking saved notes review'),
-      },
-    ],
+    contains: findingsWithSamples('navigation-action-copy', [
+      'see tasks and review progress',
+      'Review history',
+      'Review setup steps again',
+      'Checking saved notes review',
+    ]),
   })
 
   acceptsCopy('accepts navigation copy that uses check and open for ordinary actions', {
@@ -10530,16 +10104,10 @@ export const zh = {
 }
 `,
     },
-    contains: [
-      {
-        type: 'start-guide-path-copy',
-        sample: expect.stringContaining('Start with one safe path'),
-      },
-      {
-        type: 'start-guide-path-copy',
-        sample: expect.stringContaining('安全路径'),
-      },
-    ],
+    contains: findingsWithSamples('start-guide-path-copy', [
+      'Start with one safe path',
+      '安全路径',
+    ]),
   })
 
   acceptsCopy('accepts first-run guide copy that uses setup checklist wording', {
@@ -12622,32 +12190,14 @@ export const zh = {
 }
 `,
     },
-    contains: [
-      {
-        type: 'getting-started-team-project-copy',
-        sample: expect.stringContaining('Workspace'),
-      },
-      {
-        type: 'getting-started-team-project-copy',
-        sample: expect.stringContaining('Create workspace'),
-      },
-      {
-        type: 'getting-started-team-project-copy',
-        sample: expect.stringContaining('Review workspace'),
-      },
-      {
-        type: 'getting-started-team-project-copy',
-        sample: expect.stringContaining('工作区'),
-      },
-      {
-        type: 'getting-started-team-project-copy',
-        sample: expect.stringContaining('创建工作区'),
-      },
-      {
-        type: 'getting-started-team-project-copy',
-        sample: expect.stringContaining('查看工作区'),
-      },
-    ],
+    contains: findingsWithSamples('getting-started-team-project-copy', [
+      'Workspace',
+      'Create workspace',
+      'Review workspace',
+      '工作区',
+      '创建工作区',
+      '查看工作区',
+    ]),
   })
 
   flagsCopy('flags getting started action labels that use review for ordinary checks', {
@@ -12666,32 +12216,14 @@ export const en = {
 }
 `,
     },
-    contains: [
-      {
-        type: 'getting-started-action-copy',
-        sample: expect.stringContaining('Review team and project'),
-      },
-      {
-        type: 'getting-started-action-copy',
-        sample: expect.stringContaining('Review work location'),
-      },
-      {
-        type: 'getting-started-action-copy',
-        sample: expect.stringContaining('Review AI services'),
-      },
-      {
-        type: 'getting-started-action-copy',
-        sample: expect.stringContaining('Review agents'),
-      },
-      {
-        type: 'getting-started-action-copy',
-        sample: expect.stringContaining('Review waiting places'),
-      },
-      {
-        type: 'getting-started-action-copy',
-        sample: expect.stringContaining('Review progress from the board'),
-      },
-    ],
+    contains: findingsWithSamples('getting-started-action-copy', [
+      'Review team and project',
+      'Review work location',
+      'Review AI services',
+      'Review agents',
+      'Review waiting places',
+      'Review progress from the board',
+    ]),
   })
 
   acceptsCopy('accepts getting started setup labels that name team and project', {
@@ -12749,72 +12281,24 @@ function renderPrivacy() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('evidence updates'),
-      },
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('rate limiting'),
-      },
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('audit logs'),
-      },
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('event history'),
-      },
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('configuration settings'),
-      },
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('managed AI agents'),
-      },
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('managed agents'),
-      },
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('Sign-in provider identifiers'),
-      },
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('authenticate your identity'),
-      },
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('authorize access to protected resources'),
-      },
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('essential login cookies'),
-      },
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('authentication and security purposes'),
-      },
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('workspace controls'),
-      },
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('workspace functionality'),
-      },
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('workspace data'),
-      },
-      {
-        type: 'legal-privacy-copy',
-        sample: expect.stringContaining('Visual workspace preferences'),
-      },
-    ],
+    contains: findingsWithSamples('legal-privacy-copy', [
+      'evidence updates',
+      'rate limiting',
+      'audit logs',
+      'event history',
+      'configuration settings',
+      'managed AI agents',
+      'managed agents',
+      'Sign-in provider identifiers',
+      'authenticate your identity',
+      'authorize access to protected resources',
+      'essential login cookies',
+      'authentication and security purposes',
+      'workspace controls',
+      'workspace functionality',
+      'workspace data',
+      'Visual workspace preferences',
+    ]),
   })
 
   acceptsCopy('accepts legal privacy copy that explains saved work updates plainly', {
@@ -12860,44 +12344,17 @@ function groupTemplate() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'beginner-sorting-copy',
-        sample: expect.stringContaining('Inbox triage path'),
-      },
-      {
-        type: 'beginner-sorting-copy',
-        sample: expect.stringContaining('triage agent'),
-      },
-      {
-        type: 'beginner-sorting-copy',
-        sample: expect.stringContaining('reported behavior'),
-      },
-      {
-        type: 'beginner-sorting-copy',
-        sample: expect.stringContaining('code review agent'),
-      },
-      {
-        type: 'beginner-sorting-copy',
-        sample: expect.stringContaining('review work carefully'),
-      },
-      {
-        type: 'beginner-sorting-copy',
-        sample: expect.stringContaining("id: 'review'"),
-      },
-      {
-        type: 'beginner-sorting-copy',
-        sample: expect.stringContaining("label: 'Review'"),
-      },
-      {
-        type: 'beginner-sorting-copy',
-        sample: expect.stringContaining('Review Tasks'),
-      },
-      {
-        type: 'beginner-sorting-copy',
-        sample: expect.stringContaining('Review completed work'),
-      },
-    ],
+    contains: findingsWithSamples('beginner-sorting-copy', [
+      'Inbox triage path',
+      'triage agent',
+      'reported behavior',
+      'code review agent',
+      'review work carefully',
+      "id: 'review'",
+      "label: 'Review'",
+      'Review Tasks',
+      'Review completed work',
+    ]),
   })
 
   acceptsCopy('accepts inbox and agent setup copy that describes sorting work plainly', {
@@ -13927,32 +13384,14 @@ function CreateProjectForm() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'project-create-code-link-copy',
-        sample: expect.stringContaining('Choose code setup'),
-      },
-      {
-        type: 'project-create-code-link-copy',
-        sample: expect.stringContaining('Git repository URL'),
-      },
-      {
-        type: 'project-create-code-link-copy',
-        sample: expect.stringContaining('org/repo.git'),
-      },
-      {
-        type: 'project-create-code-link-copy',
-        sample: expect.stringContaining('repo'),
-      },
-      {
-        type: 'project-create-code-link-copy',
-        sample: expect.stringContaining('Links that start with git@'),
-      },
-      {
-        type: 'project-create-code-link-copy',
-        sample: expect.stringContaining('without account details'),
-      },
-    ],
+    contains: findingsWithSamples('project-create-code-link-copy', [
+      'Choose code setup',
+      'Git repository URL',
+      'org/repo.git',
+      'repo',
+      'Links that start with git@',
+      'without account details',
+    ]),
   })
 
   acceptsCopy('accepts project creation code-link copy that uses code-link wording', {
@@ -14357,20 +13796,11 @@ function timeoutFailureMessage() {
 }
 `,
     },
-    contains: [
-      {
-        type: 'clone-failure-repository-copy',
-        sample: expect.stringContaining('this repository'),
-      },
-      {
-        type: 'clone-failure-repository-copy',
-        sample: expect.stringContaining('repository host'),
-      },
-      {
-        type: 'clone-failure-repository-copy',
-        sample: expect.stringContaining('The repository'),
-      },
-    ],
+    contains: findingsWithSamples('clone-failure-repository-copy', [
+      'this repository',
+      'repository host',
+      'The repository',
+    ]),
   })
 
   acceptsCopy('accepts recovery copy that gives one clear load step', {
