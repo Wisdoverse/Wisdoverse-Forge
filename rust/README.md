@@ -91,20 +91,25 @@ rules. An omitted temperature leaves the provider default in effect.
 ### Provider base URL port range
 
 With the Rust build tools installed, run this test from `rust/`.
-It uses local configuration drafts and makes no provider requests.
+The test uses local configuration drafts and makes no provider requests.
 
 ```sh
 cargo test --locked -p agentforge-api --lib \
   domain::credential::tests::prop_parsing_bounds_provider_draft_port_range -- --exact
 ```
 
-Expect one passing test. It checks creation and update for every port from 65520 through 65551.
+Expect one passing test. The test covers creation and update for every port from 65520 through 65551.
 Both operations must trim the surrounding spaces and preserve the URL through port 65535.
 For higher ports in this range, both must return a validation error.
 
-To replay the port check from #935, copy the same test into the credential test module in separate worktrees at `a8dc3835` and `b9dea362`.
-Use a separate Cargo target directory for each worktree.
-The parent accepted port 65536 on creation. The fix passed all 32 port cases for both operations.
+For the replay of the port check from #935, use separate worktrees at `a8dc3835` and `b9dea362`.
+
+1. Copy the same test into the credential test module in each worktree.
+2. Use a separate Cargo target directory for each worktree.
+3. From `rust/` in each worktree, run the command above.
+
+On the parent revision, creation accepted port 65536.
+On the fixed revision, the test passed all 32 port cases for both operations.
 This property covers draft URL syntax only.
 
 ### Provider prompt history budget
