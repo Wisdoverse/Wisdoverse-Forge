@@ -289,7 +289,7 @@ in both. The fixed revision passes. On the parent, when only record `0` is
 recent, the first drain publishes `["0", "1", "2", "3"]`. The expected IDs are
 `["1", "2", "3"]`.
 
-#### Check feedback writes with missing targets
+#### Feedback writes with missing targets
 
 Set `DATABASE_URL` to a disposable PostgreSQL 18 instance.
 Use a role that can create and drop SQLx test databases.
@@ -301,16 +301,20 @@ cargo test --locked -p agentforge-api --test tenant_predicate_writes_test \
   prop_error_classification_feedback_requires_existing_run_and_item -- --exact
 ```
 
-Expect one passing test. It checks eight combinations of item type, run presence, and item presence in one organization.
+Expect one passing test. The test covers eight combinations of item type, run presence, and item presence in one organization.
 If a target is missing, the write must return `Forbidden` and leave every feedback row unchanged.
-Repeating a valid write must preserve the row ID and contents except for `updated_at`.
+A repeated valid write must preserve the row ID and contents except for `updated_at`.
 
 For the historical comparison, use separate worktrees at `d8549550` and `890dc3ab`.
-Copy the same property and its fixtures into `rust/crates/api/tests/feedback_matrix_replay.rs` in both worktrees.
-Include the imports, the `Tenant` type with `ws` and `proof`, and the helpers `exec`, `seed_tenant`, `seed_memory`, `seed_skill`, `seed_run`, `upsert_feedback`, and `feedback_state`.
-Run the command above with `--test feedback_matrix_replay` in each worktree.
-The parent inserts a feedback row for an existing run and a missing memory item.
-The fix passes. This comparison covers missing targets in #1368. The tenant isolation entry in the fix ledger stays open.
+
+1. Copy the same property and its fixtures into `rust/crates/api/tests/feedback_matrix_replay.rs` in both worktrees.
+2. Include the imports and the `Tenant` type with `ws` and `proof`.
+3. Include the helpers `exec`, `seed_tenant`, `seed_memory`, `seed_skill`, `seed_run`, `upsert_feedback`, and `feedback_state`.
+4. From each worktree root, run the command above with `--test feedback_matrix_replay` in place of `--test tenant_predicate_writes_test`.
+
+On the parent revision, the write inserts a feedback row for an existing run and a missing memory item.
+The test passes on the fixed revision.
+This comparison covers missing targets in #1368. The tenant isolation entry in the fix ledger stays open.
 
 ## Regenerate TypeScript Platform Bindings
 
