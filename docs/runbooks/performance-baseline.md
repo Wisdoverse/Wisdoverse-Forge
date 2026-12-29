@@ -170,7 +170,7 @@ On a later `main` push, look for `Saving cache` after a miss in each successful 
 
 The [missing acknowledgement case](../../rust/bins/sidecar/src/unix_socket_listener.rs) took a median of 5.009 seconds in the last five successful first attempts of Rust Tests on main through `c317811e`.
 In five local pairs, advancing the test clock saved a median of 5.007 seconds in this case and 4.682 seconds across the sidecar suite.
-Each saving is the median of the five differences in elapsed time. The effect on the hosted job remains unmeasured.
+Each saving is the median of the five differences in elapsed time. We did not measure the effect on the hosted job.
 
 | Pair   | First     | Baseline case (s) | Candidate case (s) | Baseline suite (s) | Candidate suite (s) |
 | ------ | --------- | ----------------: | -----------------: | -----------------: | ------------------: |
@@ -186,7 +186,8 @@ The candidate passed 30 more runs of the single case.
 In a separate control, extending the inner wait to 30 seconds made the unchanged ten-second watchdog fail.
 
 The controlled publisher waits for a signal before acknowledging an aged write-ahead log (WAL) record.
-The test reads the pending file and checks both pending counts, then advances the current Tokio clock five seconds for the missing reply.
+The test reads the pending file and verifies both pending counts.
+It then advances the current Tokio clock five seconds for the missing reply.
 A rejection must also keep the record. Only a positive reply may remove it.
 The two tests that send real socket frames still use their original clocks.
 
@@ -206,9 +207,12 @@ time "$binary" --test-threads=2 --exact unix_socket_listener::tests::prop_concur
 time "$binary" --test-threads=2
 ```
 
-Expect one passing case, then 93 passes and three broker tests marked ignored at this revision.
+At this revision, expect one passing case.
+In the suite run, expect 93 passes and three ignored broker tests.
 Run the [JetStream tests](../../rust/README.md#jetstream-integration-tests) separately with a disposable broker.
-For each measurement, warm both binaries once, then alternate which runs first over five pairs.
+
+For each measurement, warm both binaries once.
+Alternate which binary runs first over five pairs.
 Time each process from launch to exit. Exclude compilation.
 
 ## Rust Tests baseline through `1cf259b8` (F2), December 27, 2026
