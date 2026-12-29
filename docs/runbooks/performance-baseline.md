@@ -189,7 +189,7 @@ The controlled publisher waits for a signal before acknowledging an aged write-a
 The test reads the pending file and verifies both pending counts.
 It then advances the current Tokio clock five seconds for the missing reply.
 A rejection must also keep the record. Only a positive reply may remove it.
-The two tests that send real socket frames still use their original clocks.
+The two tests that send valid event frames over Unix sockets still use their original clocks.
 
 An earlier run exhausted disk space in the second suite pair. We discarded that series and repeated both measurements from warmup on tmpfs.
 
