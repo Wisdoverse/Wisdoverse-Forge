@@ -167,6 +167,16 @@ Agents section and closes again with an empty list or one Agent. The live task
 updates header stays outside the feed's scroll container. These unit checks
 cover DOM grouping and the classes that assign overflow ownership.
 
+From the repository root, run the TaskCard suite.
+
+```sh
+npm run test:unit -- tests/unit/app/TaskCard.test.tsx
+```
+
+Expect 42 passing cases. They cover task status, assignment, queue estimates,
+recovery guidance, results, and card actions. Keep task overrides shallow so
+each case controls the complete value of any nested field it changes.
+
 ## Theme, invoices, and Inbox regression checks
 
 Use Node.js 24 or later and install the locked dependencies with `npm ci`.
