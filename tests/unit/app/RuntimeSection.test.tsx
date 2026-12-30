@@ -512,11 +512,13 @@ describe('RuntimeSection', () => {
 
     render(<RuntimeSection />)
 
-    const loadGuidance = await screen.findAllByText(
+    const readiness = within(screen.getByTestId('runtime-readiness'))
+    await readiness.findAllByRole('button', { name: /Check again/i })
+
+    const loadGuidance = readiness.getAllByText(
       'Open Settings, then open Where agents work. If it still does not load, ask an owner or admin to check Where agents work in Settings.'
     )
     expect(loadGuidance.length).toBeGreaterThanOrEqual(1)
-    expect(screen.getAllByRole('button', { name: /Check again/i }).length).toBeGreaterThanOrEqual(1)
     expect(screen.queryByText(/settings have not loaded yet/i)).toBeNull()
     expect(screen.queryByText(/check setup\. if/i)).toBeNull()
     expect(screen.queryByText(/Agent work setup could not load/i)).toBeNull()
