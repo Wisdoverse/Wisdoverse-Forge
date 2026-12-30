@@ -410,18 +410,36 @@ lower the monitor cache below 1 hour in scheduled jobs.
 
 ### Merge requirements
 
-`main` is protected by a GitHub ruleset: all 15 status checks must be green, one
-approving review is required, and force-push / branch deletion / non-linear
-history are blocked. Merges go through `gh pr merge --squash --delete-branch`
-once those conditions are met.
+For a normal manual merge, get one approving review from a human.
+Use a squash merge through the PR.
+The `main` ruleset has no bypass actors.
+It enforces the PR requirement and all current required status checks.
+It blocks force pushes and deletion of `main`.
+The `main-review` ruleset requires one approval by default.
+It permits repository admins to waive that approval through a PR.
 
-The Repository Admin role holds a `pull_request`-scoped bypass actor for
-**break-glass merges only** — an admin may waive the one-approval requirement
-(never the status checks, never the PR itself) when a second reviewer is
-genuinely unavailable. This is governed by
-[docs/runbooks/break-glass-merge.md](docs/runbooks/break-glass-merge.md); every
-break-glass merge must leave the documented audit comment. Direct pushes to
-`main` are not permitted for anyone, including admins.
+A maintainer can delegate review and merge for a named PR or group of PRs.
+Eligible PRs in that scope need no further approval from the maintainer.
+Use this path for ready, open PRs from this repository to `main`.
+Exclude PRs in a merge queue or with auto-merge enabled.
+Exclude PRs with extra review requirements or outstanding review blockers.
+
+A verifier agent that did not write the patch audits it outside the writer's context.
+The verifier runs validation of the affected behavior against the target base.
+A delegated merge requires a `PASS` or `PASS+NOTES` verdict from the verifier.
+The verdict identifies the verifier, PR, full base and head SHAs, patch ID, evidence, and limits.
+The primary agent reviews the evidence and posts a countersign for that verdict before merge.
+
+The primary agent can post the verifier's attributed verdict on the PR before countersigning.
+GitHub counts only an eligible review as approval.
+Self-approval is prohibited.
+Passing CI cannot replace independent verification.
+
+If the single approval is the only blocker, a delegated repository admin may waive it.
+In an emergency with no eligible reviewer, a repository admin may use the emergency waiver.
+Follow the [merge runbook](docs/runbooks/break-glass-merge.md) for both waivers and normal merges.
+
+The independent verification step follows the [pstack shipping playbook](https://github.com/cursor/plugins/blob/aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb/pstack/skills/poteto-mode/playbooks/shipping.md).
 
 ## User Experience Standard
 
