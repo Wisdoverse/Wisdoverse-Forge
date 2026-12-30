@@ -34,6 +34,13 @@ const mockTask = makeTaskSummary({
   updatedAt: new Date().toISOString(),
 })
 
+function renderCard(
+  overrides: Partial<typeof mockTask>,
+  props: Omit<Parameters<typeof TaskCard>[0], 'task'> = {}
+) {
+  render(<TaskCard task={{ ...mockTask, ...overrides }} {...props} />)
+}
+
 describe('TaskCard', () => {
   test('renders task title', () => {
     render(<TaskCard task={mockTask} />)
@@ -54,7 +61,7 @@ describe('TaskCard', () => {
   })
 
   test('does not call a task unassigned when only the agent id is loaded', () => {
-    render(<TaskCard task={{ ...mockTask, assignedAgentName: undefined }} />)
+    renderCard({ assignedAgentName: undefined })
 
     expect(screen.getByText('Chosen agent')).toBeDefined()
     expect(screen.queryByText('Assigned agent')).toBeNull()
@@ -62,7 +69,7 @@ describe('TaskCard', () => {
   })
 
   test('labels tasks without any agent as needing an agent', () => {
-    render(<TaskCard task={{ ...mockTask, assignedTo: undefined, assignedAgentName: undefined }} />)
+    renderCard({ assignedTo: undefined, assignedAgentName: undefined })
 
     expect(screen.getByText('Needs agent')).toBeDefined()
     expect(screen.queryByText('No assignee')).toBeNull()
@@ -98,9 +105,7 @@ describe('TaskCard', () => {
   test('opens from card keyboard activation without scrolling or activating inner actions', () => {
     const onClick = vi.fn()
     const onPublish = vi.fn()
-    render(
-      <TaskCard task={{ ...mockTask, state: 'backlog' }} onClick={onClick} onPublish={onPublish} />
-    )
+    renderCard({ state: 'backlog' }, { onClick, onPublish })
     const card = screen.getByTestId('task-card-task-1')
     expect(fireEvent.keyDown(card, { key: ' ', cancelable: true })).toBe(false)
     fireEvent.keyDown(card, { key: 'Enter' })
@@ -116,16 +121,11 @@ describe('TaskCard', () => {
   })
 
   test('shows a queued wait estimate with a why hint', () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'queued',
-          progress: 0,
-          waitEstimate: { position: 2, typicalSeconds: 90, estimatedSeconds: 180 },
-        }}
-      />
-    )
+    renderCard({
+      state: 'queued',
+      progress: 0,
+      waitEstimate: { position: 2, typicalSeconds: 90, estimatedSeconds: 180 },
+    })
     const estimate = screen.getByTestId('task-wait-estimate-task-1')
     expect(estimate.textContent).toContain('Starts in ~3 min')
     expect(estimate.getAttribute('title')).toContain('Position 2 in the queue')
@@ -133,45 +133,30 @@ describe('TaskCard', () => {
   })
 
   test('labels a wait estimate without history as a rough guess', () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'queued',
-          progress: 0,
-          waitEstimate: { position: 1, typicalSeconds: 0, estimatedSeconds: 300 },
-        }}
-      />
-    )
+    renderCard({
+      state: 'queued',
+      progress: 0,
+      waitEstimate: { position: 1, typicalSeconds: 0, estimatedSeconds: 300 },
+    })
     const estimate = screen.getByTestId('task-wait-estimate-task-1')
     expect(estimate.textContent).toContain('Starts in ~5 min')
     expect(estimate.getAttribute('title')).toContain('rough guess')
   })
 
   test('does not show an estimate for terminal or working tasks', () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'working',
-          waitEstimate: { position: 1, typicalSeconds: 90, estimatedSeconds: 90 },
-        }}
-      />
-    )
+    renderCard({
+      state: 'working',
+      waitEstimate: { position: 1, typicalSeconds: 90, estimatedSeconds: 90 },
+    })
     expect(screen.queryByTestId('task-wait-estimate-task-1')).toBeNull()
   })
 
   test('explains a context overflow failure on the card and records it once', async () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'failed',
-          progress: 0,
-          error: 'invalid_request_error: prompt is too long: 201k tokens',
-        }}
-      />
-    )
+    renderCard({
+      state: 'failed',
+      progress: 0,
+      error: 'invalid_request_error: prompt is too long: 201k tokens',
+    })
     expect(screen.getByTestId('task-error-preview').textContent).toContain(
       'Ran out of context window'
     )
@@ -182,31 +167,12 @@ describe('TaskCard', () => {
 
     // Re-rendering the same card must not duplicate the best-effort event.
     cleanup()
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'failed',
-          progress: 0,
-          error: 'context length exceeded for the model',
-        }}
-      />
-    )
+    renderCard({ state: 'failed', progress: 0, error: 'context length exceeded for the model' })
     expect(trackProductEventMock).toHaveBeenCalledTimes(1)
   })
 
   test('labels a retried failure with its attempt number', () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'failed',
-          progress: 0,
-          attempt: 2,
-          error: 'timed out mid-step',
-        }}
-      />
-    )
+    renderCard({ state: 'failed', progress: 0, attempt: 2, error: 'timed out mid-step' })
     const preview = screen.getByTestId('task-error-preview')
     expect(preview.textContent).toContain('took too long')
     expect(preview.textContent).toContain('attempt 2')
@@ -217,31 +183,16 @@ describe('TaskCard', () => {
   })
 
   test('does not add an attempt note on the first try', () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'failed',
-          progress: 0,
-          attempt: 1,
-          error: 'timed out mid-step',
-        }}
-      />
-    )
+    renderCard({ state: 'failed', progress: 0, attempt: 1, error: 'timed out mid-step' })
     expect(screen.getByTestId('task-error-preview').textContent).not.toContain('attempt')
   })
 
   test('labels unknown status and priority without exposing raw codes', () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'waiting_for_agent' as never,
-          priority: 'future_priority' as never,
-          progress: 0,
-        }}
-      />
-    )
+    renderCard({
+      state: 'waiting_for_agent' as never,
+      priority: 'future_priority' as never,
+      progress: 0,
+    })
 
     expect(screen.getByText('Open task details to read this priority')).toBeDefined()
     expect(screen.getByText('Open task details to read this status')).toBeDefined()
@@ -255,14 +206,7 @@ describe('TaskCard', () => {
   })
 
   test('shows context badge when applied memory or skill counts are present', () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          contextCounts: { appliedMemories: 2, appliedSkills: 1, total: 3 },
-        }}
-      />
-    )
+    renderCard({ contextCounts: { appliedMemories: 2, appliedSkills: 1, total: 3 } })
 
     const badge = screen.getByTestId('task-context-badge')
     expect(badge).toBeDefined()
@@ -273,35 +217,20 @@ describe('TaskCard', () => {
   })
 
   test('hides context badge when no context has been applied', () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          contextCounts: { appliedMemories: 0, appliedSkills: 0, total: 0 },
-        }}
-      />
-    )
+    renderCard({ contextCounts: { appliedMemories: 0, appliedSkills: 0, total: 0 } })
     expect(screen.queryByTestId('task-context-badge')).toBeNull()
   })
 
   test('does not show progress for backlog tasks', () => {
-    render(<TaskCard task={{ ...mockTask, state: 'backlog', progress: 0 }} />)
+    renderCard({ state: 'backlog', progress: 0 })
     expect(screen.queryByTestId('progress-bar')).toBeNull()
   })
 
   test('shows a beginner next step for unassigned backlog tasks', () => {
     const onPublish = vi.fn()
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'backlog',
-          assignedTo: undefined,
-          assignedAgentName: undefined,
-          progress: 0,
-        }}
-        onPublish={onPublish}
-      />
+    renderCard(
+      { state: 'backlog', assignedTo: undefined, assignedAgentName: undefined, progress: 0 },
+      { onPublish }
     )
 
     expect(screen.getByTestId('task-next-step').textContent).toBe(
@@ -312,16 +241,7 @@ describe('TaskCard', () => {
 
   test('shows a direct send next step after an agent is selected', () => {
     const onPublish = vi.fn()
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'backlog',
-          progress: 0,
-        }}
-        onPublish={onPublish}
-      />
-    )
+    renderCard({ state: 'backlog', progress: 0 }, { onPublish })
 
     expect(screen.getByTestId('task-next-step').textContent).toBe('Check context items, then send.')
     expect(screen.getByTestId('task-next-step').textContent).not.toContain('when ready')
@@ -331,16 +251,9 @@ describe('TaskCard', () => {
 
   test('does not send title-only backlog tasks toward sending', () => {
     const onPublish = vi.fn()
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'backlog',
-          params: { ...mockTask.params, message: '' },
-          progress: 0,
-        }}
-        onPublish={onPublish}
-      />
+    renderCard(
+      { state: 'backlog', params: { ...mockTask.params, message: '' }, progress: 0 },
+      { onPublish }
     )
 
     expect(screen.getByTestId('task-next-step').textContent).toBe(
@@ -352,18 +265,15 @@ describe('TaskCard', () => {
 
   test('asks for details before agent choice on title-only backlog tasks', () => {
     const onPublish = vi.fn()
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'backlog',
-          assignedTo: undefined,
-          assignedAgentName: undefined,
-          params: { ...mockTask.params, message: '   ' },
-          progress: 0,
-        }}
-        onPublish={onPublish}
-      />
+    renderCard(
+      {
+        state: 'backlog',
+        assignedTo: undefined,
+        assignedAgentName: undefined,
+        params: { ...mockTask.params, message: '   ' },
+        progress: 0,
+      },
+      { onPublish }
     )
 
     expect(screen.getByTestId('task-next-step').textContent).toBe(
@@ -374,7 +284,7 @@ describe('TaskCard', () => {
   })
 
   test('tells operators how to finish a saved task card before sending', () => {
-    render(<TaskCard task={{ ...mockTask, state: 'backlog', progress: 0 }} />)
+    renderCard({ state: 'backlog', progress: 0 })
 
     expect(screen.getByTestId('task-next-step').textContent).toBe(
       'Open this card, add details, then send it to an agent.'
@@ -383,7 +293,7 @@ describe('TaskCard', () => {
   })
 
   test('shows what to do when an assigned task is still waiting to start', () => {
-    render(<TaskCard task={{ ...mockTask, state: 'queued', progress: 0 }} />)
+    renderCard({ state: 'queued', progress: 0 })
 
     expect(screen.getByTestId('task-next-step').textContent).toBe(
       'Waiting for the chosen agent to start. If it stays here, open task details or choose another agent.'
@@ -392,17 +302,12 @@ describe('TaskCard', () => {
   })
 
   test('shows how to recover a waiting task that has no agent yet', () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'queued',
-          assignedTo: undefined,
-          assignedAgentName: undefined,
-          progress: 0,
-        }}
-      />
-    )
+    renderCard({
+      state: 'queued',
+      assignedTo: undefined,
+      assignedAgentName: undefined,
+      progress: 0,
+    })
 
     expect(screen.getByTestId('task-next-step').textContent).toBe(
       'Waiting for an agent to start. If it stays here, choose or start an agent.'
@@ -411,11 +316,7 @@ describe('TaskCard', () => {
   })
 
   test('shows a recovery next step for failed tasks', () => {
-    render(
-      <TaskCard
-        task={{ ...mockTask, state: 'failed', error: 'Rate limit exceeded: 429 from provider' }}
-      />
-    )
+    renderCard({ state: 'failed', error: 'Rate limit exceeded: 429 from provider' })
 
     expect(screen.getByTestId('task-next-step').textContent).toBe(
       'Open task details, read the recovery note, then retry.'
@@ -425,32 +326,22 @@ describe('TaskCard', () => {
   })
 
   test('does not duplicate server-provided blocked guidance', () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'blocked',
-          blockedReason: 'waiting_agent',
-          blockedHint: 'Waiting for an available agent.',
-        }}
-      />
-    )
+    renderCard({
+      state: 'blocked',
+      blockedReason: 'waiting_agent',
+      blockedHint: 'Waiting for an available agent.',
+    })
 
     expect(screen.getByTestId('task-blocked-hint-task-1')).toBeDefined()
     expect(screen.queryByTestId('task-next-step')).toBeNull()
   })
 
   test('shows beginner-safe blocked guidance without sensitive raw hints', () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'blocked',
-          blockedReason: 'waiting_input',
-          blockedHint: 'Missing token secret for git provider.',
-        }}
-      />
-    )
+    renderCard({
+      state: 'blocked',
+      blockedReason: 'waiting_input',
+      blockedHint: 'Missing token secret for git provider.',
+    })
 
     const hint = screen.getByTestId('task-blocked-hint-task-1')
     expect(hint.textContent).toContain('Waiting for account access')
@@ -463,28 +354,16 @@ describe('TaskCard', () => {
   })
 
   test('hides beginner next steps in compact mode', () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'backlog',
-          assignedTo: undefined,
-          assignedAgentName: undefined,
-          progress: 0,
-        }}
-        displayMode="compact"
-      />
+    renderCard(
+      { state: 'backlog', assignedTo: undefined, assignedAgentName: undefined, progress: 0 },
+      { displayMode: 'compact' }
     )
 
     expect(screen.queryByTestId('task-next-step')).toBeNull()
   })
 
   test('shows error preview for failed tasks', () => {
-    render(
-      <TaskCard
-        task={{ ...mockTask, state: 'failed', error: 'Rate limit exceeded: 429 from provider' }}
-      />
-    )
+    renderCard({ state: 'failed', error: 'Rate limit exceeded: 429 from provider' })
     const preview = screen.getByTestId('task-error-preview')
     expect(preview).toBeDefined()
     expect(preview.textContent).toContain('AI service is busy')
@@ -503,28 +382,23 @@ describe('TaskCard', () => {
   })
 
   test('does not show error preview when state is not failed', () => {
-    render(<TaskCard task={{ ...mockTask, error: 'ignored' }} />)
+    renderCard({ error: 'ignored' })
     expect(screen.queryByTestId('task-error-preview')).toBeNull()
   })
 
   test('does not show error preview when failed state has no error field', () => {
-    render(<TaskCard task={{ ...mockTask, state: 'failed' }} />)
+    renderCard({ state: 'failed' })
     expect(screen.queryByTestId('task-error-preview')).toBeNull()
   })
 
   test('shows result count for completed tasks with attachments', () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'completed',
-          result: [
-            { name: 'a.txt', mimeType: 'text/plain', data: '' },
-            { name: 'b.md', mimeType: 'text/markdown', data: '' },
-          ],
-        }}
-      />
-    )
+    renderCard({
+      state: 'completed',
+      result: [
+        { name: 'a.txt', mimeType: 'text/plain', data: '' },
+        { name: 'b.md', mimeType: 'text/markdown', data: '' },
+      ],
+    })
     const count = screen.getByTestId('task-result-count')
     expect(count).toBeDefined()
     expect(count.textContent).toBe('2 files')
@@ -534,9 +408,7 @@ describe('TaskCard', () => {
   })
 
   test('shows stdout result count for real connection-tool completions', () => {
-    render(
-      <TaskCard task={{ ...mockTask, state: 'completed', result: { stdout: 'real output' } }} />
-    )
+    renderCard({ state: 'completed', result: { stdout: 'real output' } })
 
     const count = screen.getByTestId('task-result-count')
     expect(count.textContent).toBe('1 file')
@@ -544,33 +416,21 @@ describe('TaskCard', () => {
   })
 
   test('uses singular "file" for a single result', () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          state: 'completed',
-          result: [{ name: 'only.txt', mimeType: 'text/plain', data: '' }],
-        }}
-      />
-    )
+    renderCard({
+      state: 'completed',
+      result: [{ name: 'only.txt', mimeType: 'text/plain', data: '' }],
+    })
     expect(screen.getByTestId('task-result-count').textContent).toBe('1 file')
   })
 
   test('does not show result count when task is not completed', () => {
-    render(
-      <TaskCard
-        task={{
-          ...mockTask,
-          result: [{ name: 'a.txt', mimeType: 'text/plain', data: '' }],
-        }}
-      />
-    )
+    renderCard({ result: [{ name: 'a.txt', mimeType: 'text/plain', data: '' }] })
     expect(screen.queryByTestId('task-result-count')).toBeNull()
   })
 
   test('opens send preview for backlog tasks', () => {
     const onPublish = vi.fn()
-    render(<TaskCard task={{ ...mockTask, state: 'backlog' }} onPublish={onPublish} />)
+    renderCard({ state: 'backlog' }, { onPublish })
 
     fireEvent.click(
       screen.getByRole('button', { name: 'Preview and send Refactor database migration' })
@@ -580,7 +440,7 @@ describe('TaskCard', () => {
   })
 
   test('does not show result count when completed task has no results', () => {
-    render(<TaskCard task={{ ...mockTask, state: 'completed', result: [] }} />)
+    renderCard({ state: 'completed', result: [] })
     expect(screen.queryByTestId('task-result-count')).toBeNull()
     expect(screen.getByTestId('task-next-step').textContent).toBe(
       'Open task details, check the final answer, then save repeatable steps or create a follow-up task.'
