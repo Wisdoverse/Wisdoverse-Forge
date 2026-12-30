@@ -48,9 +48,13 @@ The [dependency policy](../security/dependency-policy.md) defines audit requirem
 | State    | Meaning                                                                                          | Action                                 |
 | -------- | ------------------------------------------------------------------------------------------------ | -------------------------------------- |
 | `ACTION` | Failure, cancellation, manual job, conflict, requested changes, or a blocker with a concrete fix | Fix the blocker                        |
-| `WAIT`   | CI queued or running, review pending, or server-side merge pending                               | Enable permitted auto-merge, then stop |
+| `WAIT`   | CI queued or running, review pending, or server-side merge pending                               | Follow the PR merge policy, then stop. |
 | `DONE`   | PR merged, intentionally closed, or the requested pipeline completed                             | Report the result                      |
 
+- Follow the [merge policy](../../CONTRIBUTING.md#merge-requirements).
+- For delegated merges, use the [manual merge procedure](../runbooks/break-glass-merge.md).
+- For delegated merges, ignore alerts that only report missing auto-merge.
+- For other PRs, use auto-merge only through a permitted normal merge path.
 - For `WAIT`, stop repeated status reads in the chat.
 - Distinguish pipeline completion from PR merge.
 - To display the same snapshot again, use `npm run pr:summary:local`.
