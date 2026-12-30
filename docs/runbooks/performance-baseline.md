@@ -284,13 +284,13 @@ The controlled publisher waits for a signal before acknowledging an aged write-a
 The test reads the pending file and verifies both pending counts.
 It then advances the current Tokio clock five seconds for the missing reply.
 A rejection must also keep the record. Only a positive reply may remove it.
-The two tests that send valid event frames over Unix sockets still use their original clocks.
+At `5ccc3d42`, the two tests that sent valid event frames over Unix sockets still used real time.
 
 An earlier run exhausted disk space in the second suite pair. We discarded that series and repeated both measurements from warmup on tmpfs.
 
 To reproduce the timing, use Linux with Rust 1.99.0 and jq.
 Set `TMPDIR` to a writable directory on tmpfs.
-Use separate clean worktrees and target directories for `c317811e` and this revision.
+Use separate clean worktrees and target directories for `c317811e` and `5ccc3d42`.
 In each `rust/` directory, build once with these settings.
 
 ```sh
@@ -302,13 +302,45 @@ time "$binary" --test-threads=2 --exact unix_socket_listener::tests::prop_concur
 time "$binary" --test-threads=2
 ```
 
-At this revision, expect one passing case.
+Expect one passing case.
 In the suite run, expect 93 passes and three ignored broker tests.
 Run the [JetStream tests](../../rust/README.md#jetstream-integration-tests) separately with a disposable broker.
 
 For each measurement, warm both binaries once.
 Alternate which binary runs first over five pairs.
 Time each process from launch to exit. Exclude compilation.
+
+## Relay events without a broker reply (F2), December 30, 2026
+
+Two [relay tests](../../rust/bins/sidecar/src/unix_socket_listener.rs) now advance the Tokio clock after the last frame reaches the write-ahead log.
+The socket reads and file writes still run in real time.
+Each test advances the clock by the five-second acknowledgement timeout, resumes it, and waits for the connection to close.
+
+The table shows wall time in seconds for five alternating pairs on a shared Linux host.
+The last column gives the median of the five paired differences.
+
+| Scope                   | Baseline median | Candidate median | Paired saving |
+| ----------------------- | --------------: | ---------------: | ------------: |
+| Single connection       |           5.021 |            0.011 |         5.004 |
+| Three concurrent frames |           5.040 |            0.022 |         5.009 |
+| Sidecar suite           |           6.855 |            1.779 |         4.176 |
+
+All five pairs improved in each scope. The suite savings ranged from 2.186 to 5.738 seconds.
+Every suite run passed the same 93 cases and left the same three for the separate JetStream run.
+Each revised test passed 30 more runs.
+As a control, we deleted records on a missing acknowledgement. The tests found zero files instead of one and zero payloads instead of three.
+
+The two test cases overlapped by 4.926 to 4.985 seconds in the last five successful first attempts of Rust Tests on main through `a8323396`.
+Use the timestamps and durations in each workspace JUnit report to calculate the overlap.
+Adding the two savings would overstate the effect. The local results do not establish a hosted job saving.
+
+Repeat the [sidecar timing procedure](#sidecar-wal-acknowledgement-timing-f2-december-29-2026) with `a8323396` and this revision.
+In each worktree, use the following two commands in place of the single-case command.
+
+```sh
+time "$binary" --test-threads=2 --exact unix_socket_listener::tests::handle_connection_keeps_wal_record_without_broker_ack
+time "$binary" --test-threads=2 --exact unix_socket_listener::tests::prop_contract_drift_relay_listener_persists_framed_events
+```
 
 ## Rust Tests baseline through `1cf259b8` (F2), December 27, 2026
 
