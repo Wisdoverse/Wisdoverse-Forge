@@ -258,6 +258,26 @@ across sampled provider and model names, ASCII casing, and whitespace. The #988
 property checks the Gemini Container CLI arguments for a default or selected
 model with zero, one, or two workspace images.
 
+#### Late writes after Agent deletion
+
+Set `DATABASE_URL` to a disposable PostgreSQL instance where the test user
+can create databases. From the repository root, run the property for #912.
+
+```bash
+cd rust
+cargo test --locked -p agentforge-api --test org_fk_guards_test \
+  prop_agent_retirement_rejects_late_events_and_registrations -- --exact
+```
+
+Expect one passing test. It deletes either of two Agents in one organization.
+After deletion, a late event and a Participant registration for the deleted
+Agent must both return `NotFound`. The test checks the surviving Agent's ID,
+event and registration in both orders.
+
+On `1efc5154`, both writes returned internal database errors. The same test
+passed on `ae8e474f`. This checks sequential writes in one organization.
+It leaves concurrent deletion and cross-organization behavior untested.
+
 #### WAL drain replay
 
 Start a fresh, disposable JetStream broker with no streams. Use the broker
