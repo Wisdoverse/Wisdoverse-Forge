@@ -158,7 +158,8 @@ From the repository root, run:
 node scripts/check-prometheus-rules.mjs
 ```
 
-The command evaluates both shipped rule files and the overview queries with synthetic samples.
+The command evaluates both shipped rule files, the overview queries, and the
+pending backlog query with synthetic samples.
 Successful runs report `SUCCESS`.
 These results do not prove production scrape coverage or the observed objective.
 For query behavior, see the [Prometheus function reference](https://prometheus.io/docs/prometheus/latest/querying/functions/).
@@ -424,17 +425,19 @@ idle or stalled worker cannot appear fast.
 The worker probes the durable every five seconds, independently of message
 handling, with a one-second request timeout. The three gauges are absent before
 the first success. If a probe fails, the last counts and timestamp remain
-visible. Treat a sample older than 15 seconds as stale. For example, filter
-out stale pending counts on each scrape target:
+visible. Use synchronized clocks on the API and Prometheus hosts. The query
+keeps pending counts when the last successful sample is zero to 15 seconds old
+at evaluation time.
 
 ```promql
 agentforge_event_ingest_pending
 and (time() - agentforge_event_ingest_backlog_last_success_timestamp_seconds <= 15)
+and (agentforge_event_ingest_backlog_last_success_timestamp_seconds <= time())
 ```
 
 Use the same filter for acknowledgement-pending counts. A zero from a fresh
-sample indicates zero messages in that state. Use synchronized clocks on the
-API and Prometheus hosts for the freshness check.
+sample indicates zero messages in that state. Record an absent result as a gap.
+Before you repeat a measurement with a gap, verify scrape health and clock alignment.
 
 ### API WebSocket and database pool
 
