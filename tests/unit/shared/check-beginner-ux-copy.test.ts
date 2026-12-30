@@ -1,9 +1,12 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { checkBeginnerUxCopy } from '../../../scripts/check-beginner-ux-copy.mjs'
+import {
+  checkBeginnerUxCopy,
+  runBeginnerUxCopyCheck,
+} from '../../../scripts/check-beginner-ux-copy.mjs'
 
 let tempRoots: string[] = []
 
@@ -87,6 +90,20 @@ describe('check-beginner-ux-copy.mjs', () => {
     expect(
       findings.filter(({ location }) => location === `${usage}:1`).map(({ type }) => type)
     ).toEqual(['billing-usage-audit-copy', 'billing-usage-event-copy'])
+
+    const stdout = { write: vi.fn() }
+    const stderr = { write: vi.fn() }
+    expect(runBeginnerUxCopyCheck({ cwd, stdout, stderr })).toBe(1)
+    expect(stdout.write).not.toHaveBeenCalled()
+    expect(stderr.write.mock.calls.flat().join('')).toBe(
+      '[beginner-ux-copy] Beginner UX copy guard failed.\n' +
+        findings
+          .map(
+            ({ type, location, message, sample }) =>
+              `[${type}] ${location}: ${message}\n  -> ${sample}\n`
+          )
+          .join('')
+    )
   })
 
   it('distinguishes nested path suffixes from exact paths and basename near misses', () => {
@@ -122,6 +139,15 @@ describe('check-beginner-ux-copy.mjs', () => {
         location: 'src/app/features/manage-team/ui/EditableTeamRow.tsx:1',
       }),
     ])
+
+    const guardedCwd = fixture({ 'src/app/example.tsx': "console.log('Invalid file type')" })
+    const stdout = { write: vi.fn() }
+    const stderr = { write: vi.fn() }
+    expect(runBeginnerUxCopyCheck({ cwd: guardedCwd, stdout, stderr })).toBe(0)
+    expect(stdout.write.mock.calls.flat().join('')).toBe(
+      '[beginner-ux-copy] UI copy guard passed.\n'
+    )
+    expect(stderr.write).not.toHaveBeenCalled()
   })
 
   acceptsCopy('accepts an empty state when it gives a clear next action', {

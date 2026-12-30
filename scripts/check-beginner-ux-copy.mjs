@@ -2875,16 +2875,6 @@ function hasRawUserVisibleCopy(line) {
   return RAW_USER_VISIBLE_PATTERNS.some((pattern) => pattern.test(line))
 }
 
-function hasReportStyleCopy(line) {
-  if (isLikelyGuardOrParserLine(line)) return false
-  return REPORT_STYLE_COPY_PATTERNS.some((pattern) => pattern.test(line))
-}
-
-function hasSettingsPathJargonCopy(line) {
-  if (isLikelyGuardOrParserLine(line)) return false
-  return SETTINGS_PATH_JARGON_PATTERNS.some((pattern) => pattern.test(line))
-}
-
 function hasApiFallbackUnhelpfulCopy(relFile, line) {
   if (
     relFile !== 'src/app/shared/api/legacy/AgentAPI.ts' &&
@@ -2894,11 +2884,6 @@ function hasApiFallbackUnhelpfulCopy(relFile, line) {
   }
   if (isLikelyGuardOrParserLine(line)) return false
   return API_FALLBACK_UNHELPFUL_PATTERNS.some((pattern) => pattern.test(line))
-}
-
-function hasBeginnerJargon(line) {
-  if (isLikelyGuardOrParserLine(line)) return false
-  return BEGINNER_JARGON_PATTERNS.some((pattern) => pattern.test(line))
 }
 
 function looksLikeUserVisibleCopyLine(line) {
@@ -2938,11 +2923,6 @@ function hasRecoverableErrorCopy(line) {
   return RECOVERABLE_ERROR_PATTERNS.some((pattern) => pattern.test(line))
 }
 
-function hasDeadEndValidationCopy(line) {
-  if (isLikelyGuardOrParserLine(line)) return false
-  return DEAD_END_VALIDATION_PATTERNS.some((pattern) => pattern.test(line))
-}
-
 function hasRequiredFieldDeadEndCopy(relFile, line) {
   if (
     relFile !== 'src/app/shared/i18n/locales/en.ts' &&
@@ -2954,45 +2934,10 @@ function hasRequiredFieldDeadEndCopy(relFile, line) {
   return REQUIRED_FIELD_DEAD_END_PATTERNS.some((pattern) => pattern.test(line))
 }
 
-function hasDeadEndConfirmationCopy(line) {
-  if (isLikelyGuardOrParserLine(line)) return false
-  return DEAD_END_CONFIRMATION_PATTERNS.some((pattern) => pattern.test(line))
-}
-
-function hasDeadEndLimitConflictCopy(line) {
-  if (isLikelyGuardOrParserLine(line)) return false
-  return DEAD_END_LIMIT_CONFLICT_PATTERNS.some((pattern) => pattern.test(line))
-}
-
-function hasActivityJargonCopy(line) {
-  if (isLikelyGuardOrParserLine(line)) return false
-  return ACTIVITY_JARGON_PATTERNS.some((pattern) => pattern.test(line))
-}
-
-function hasAgentStatusJargonCopy(line) {
-  if (isLikelyGuardOrParserLine(line)) return false
-  return AGENT_STATUS_JARGON_PATTERNS.some((pattern) => pattern.test(line))
-}
-
 function hasI18nActionFirstEmptyDeadEndCopy(relFile, line) {
   if (!/src\/app\/shared\/i18n\/locales\/(?:en|zh)\.ts$/.test(relFile)) return false
   if (isLikelyGuardOrParserLine(line)) return false
   return I18N_ACTION_FIRST_EMPTY_DEAD_END_PATTERNS.some((pattern) => pattern.test(line))
-}
-
-function hasReviewDecisionJargonCopy(line) {
-  if (isLikelyGuardOrParserLine(line)) return false
-  return REVIEW_DECISION_JARGON_PATTERNS.some((pattern) => pattern.test(line))
-}
-
-function hasRetiredSurfaceNameCopy(line) {
-  if (isLikelyGuardOrParserLine(line)) return false
-  return RETIRED_SURFACE_NAME_PATTERNS.some((pattern) => pattern.test(line))
-}
-
-function hasNoteSpaceJargonCopy(line) {
-  if (isLikelyGuardOrParserLine(line)) return false
-  return NOTE_SPACE_JARGON_PATTERNS.some((pattern) => pattern.test(line))
 }
 
 function hasWorkSetupLoadDeadEndCopy(lines, index, line) {
@@ -3014,11 +2959,6 @@ function hasWorkSetupLoadDeadEndCopy(lines, index, line) {
   if (!WORK_SETUP_LOAD_PATTERNS.some((pattern) => pattern.test(context))) return false
   if (!WORK_SETUP_LOAD_RECOVERY_PATTERN.test(context)) return true
   return WORK_SETUP_LOAD_PATTERNS.some((pattern) => pattern.test(context))
-}
-
-function hasProviderCheckJargonCopy(line) {
-  if (isLikelyGuardOrParserLine(line)) return false
-  return PROVIDER_CHECK_JARGON_PATTERNS.some((pattern) => pattern.test(line))
 }
 
 function hasAdminLoadErrorDeadEndCopy(relFile, line) {
@@ -3125,16 +3065,6 @@ function hasChatOnlyTaskLimitWithoutTasksCopy(relFile, line) {
   return CHAT_ONLY_TASK_LIMIT_WITHOUT_TASKS_PATTERNS.some((pattern) => pattern.test(line))
 }
 
-function hasVagueAccessRecoveryCopy(line) {
-  if (isLikelyGuardOrParserLine(line)) return false
-  return VAGUE_ACCESS_RECOVERY_PATTERNS.some((pattern) => pattern.test(line))
-}
-
-function hasTitleStyleGuidanceCopy(line) {
-  if (isLikelyGuardOrParserLine(line)) return false
-  return TITLE_STYLE_GUIDANCE_PATTERNS.some((pattern) => pattern.test(line))
-}
-
 function hasStartNavJargonCopy(relFile, lines, index, line) {
   if (
     !relFile.endsWith('src/app/shared/i18n/locales/en.ts') &&
@@ -3211,11 +3141,6 @@ function hasContextEvidenceSourceTitleJargonCopy(relFile, line) {
   return CONTEXT_EVIDENCE_SOURCE_TITLE_JARGON_PATTERNS.some((pattern) => pattern.test(line))
 }
 
-function hasVagueSetupRecoveryCopy(line) {
-  if (isLikelyGuardOrParserLine(line)) return false
-  return VAGUE_SETUP_RECOVERY_PATTERNS.some((pattern) => pattern.test(line))
-}
-
 function findTeamCreateSuccessGuidanceFindings(text, relFile) {
   if (!relFile.endsWith('src/app/pages/settings/ui/TeamsSection.tsx')) return []
   if (!/\bteamApi\.createTeam\b/.test(text)) return []
@@ -3240,16 +3165,15 @@ function findTeamCreateSuccessGuidanceFindings(text, relFile) {
   ]
 }
 
-// Rules run in declaration order. Suffix-scoped regex rules skip parser and guard lines.
 const LINE_RULES = [
   {
-    matches: ({ line }) => hasReportStyleCopy(line),
+    patterns: REPORT_STYLE_COPY_PATTERNS,
     type: 'report-style-copy',
     message:
       'User-visible copy should say who marked an item and what to do next, not use report-style wording.',
   },
   {
-    matches: ({ line }) => hasSettingsPathJargonCopy(line),
+    patterns: SETTINGS_PATH_JARGON_PATTERNS,
     type: 'settings-path-copy',
     message: 'Settings guidance must name the destination instead of using path arrows.',
   },
@@ -3259,7 +3183,7 @@ const LINE_RULES = [
     message: 'Shared API fallback errors must start with a concrete recovery action.',
   },
   {
-    matches: ({ line }) => hasBeginnerJargon(line),
+    patterns: BEGINNER_JARGON_PATTERNS,
     type: 'beginner-jargon-copy',
     message: 'User-visible copy must use beginner-facing agent location wording.',
   },
@@ -3285,7 +3209,7 @@ const LINE_RULES = [
       'User-visible copy must explain missing information instead of showing placeholder labels.',
   },
   {
-    matches: ({ line }) => hasDeadEndValidationCopy(line),
+    patterns: DEAD_END_VALIDATION_PATTERNS,
     type: 'validation-next-action',
     message: 'User-visible validation copy must explain what to change next.',
   },
@@ -3295,22 +3219,22 @@ const LINE_RULES = [
     message: 'Shared required-field copy must tell beginners to fill in the field.',
   },
   {
-    matches: ({ line }) => hasDeadEndConfirmationCopy(line),
+    patterns: DEAD_END_CONFIRMATION_PATTERNS,
     type: 'confirmation-impact',
     message: 'User-visible confirmation copy must explain the impact before users confirm.',
   },
   {
-    matches: ({ line }) => hasDeadEndLimitConflictCopy(line),
+    patterns: DEAD_END_LIMIT_CONFLICT_PATTERNS,
     type: 'limit-conflict-next-action',
     message: 'User-visible limit or conflict copy must explain what to change next.',
   },
   {
-    matches: ({ line }) => hasActivityJargonCopy(line),
+    patterns: ACTIVITY_JARGON_PATTERNS,
     type: 'activity-jargon-copy',
     message: 'Activity feed labels must describe what the agent did in beginner language.',
   },
   {
-    matches: ({ line }) => hasAgentStatusJargonCopy(line),
+    patterns: AGENT_STATUS_JARGON_PATTERNS,
     type: 'agent-status-copy',
     message: 'Agent status labels must explain whether work can be assigned.',
   },
@@ -3338,7 +3262,7 @@ const LINE_RULES = [
     message: 'Agent status bar copy must tell beginners where to start the agent.',
   },
   {
-    matches: ({ line }) => hasReviewDecisionJargonCopy(line),
+    patterns: REVIEW_DECISION_JARGON_PATTERNS,
     type: 'review-decision-copy',
     message: 'Saved-item review copy must say what will be saved instead of approval jargon.',
   },
@@ -3350,7 +3274,7 @@ const LINE_RULES = [
       'Saved-item review history empty states must tell beginners to review the first suggestion.',
   },
   {
-    matches: ({ line }) => hasRetiredSurfaceNameCopy(line),
+    patterns: RETIRED_SURFACE_NAME_PATTERNS,
     type: 'retired-surface-name-copy',
     message:
       'Use the current surface names Context and Skills instead of the retired Saved items / Saved guidance labels.',
@@ -3365,7 +3289,7 @@ const LINE_RULES = [
     message: 'Review status copy must say review status instead of fix review jargon.',
   },
   {
-    matches: ({ line }) => hasNoteSpaceJargonCopy(line),
+    patterns: NOTE_SPACE_JARGON_PATTERNS,
     type: 'note-space-copy',
     message: 'Saved-note capacity copy must use plain size language instead of unit counts.',
   },
@@ -3375,7 +3299,7 @@ const LINE_RULES = [
     message: 'Work setup load failure copy must tell first-time users how to recover.',
   },
   {
-    matches: ({ line }) => hasProviderCheckJargonCopy(line),
+    patterns: PROVIDER_CHECK_JARGON_PATTERNS,
     type: 'provider-check-copy',
     message:
       'AI service setup copy must describe the connection check instead of using button-label grammar.',
@@ -4383,7 +4307,7 @@ const LINE_RULES = [
     message: 'Project settings controls must say settings instead of configuration for beginners.',
   },
   {
-    matches: ({ line }) => hasVagueAccessRecoveryCopy(line),
+    patterns: VAGUE_ACCESS_RECOVERY_PATTERNS,
     type: 'vague-access-recovery-copy',
     message: 'Permission recovery copy must name the specific access the user needs.',
   },
@@ -4492,7 +4416,7 @@ const LINE_RULES = [
       'Chat-only agent lifecycle copy must tell beginners to send a message, wait, or close chat.',
   },
   {
-    matches: ({ line }) => hasTitleStyleGuidanceCopy(line),
+    patterns: TITLE_STYLE_GUIDANCE_PATTERNS,
     type: 'title-style-guidance-copy',
     message:
       'Beginner guidance must use action-first sentences instead of title-style menu labels.',
@@ -5585,7 +5509,7 @@ const LINE_RULES = [
     message: 'Recovery copy must avoid repeating the same refresh or retry step.',
   },
   {
-    matches: ({ line }) => hasVagueSetupRecoveryCopy(line),
+    patterns: VAGUE_SETUP_RECOVERY_PATTERNS,
     type: 'vague-setup-recovery-copy',
     message:
       'Recovery copy must name the page, access area, or object to check instead of saying setup.',
