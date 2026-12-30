@@ -1007,6 +1007,131 @@ Add its user and system time for CPU seconds.
 Before you include a pair, compare the exit status with the expected status.
 Before you include the pair, compare both output streams.
 
+## Rust Tests baseline, linker and PostgreSQL measurements (F2), December 30, 2026
+
+The five most recent successful first attempts of Rust Tests on ordinary pushes to `main` through `a8323396` took a median of **912 seconds** against the **420-second** target.
+Each job restored the same exact 2,980,074,947-byte Rust dependency cache. The jobs reported 3,215 to 3,216 passes and 18 ignored cases each.
+
+| Rust Tests job                                                                                         | Job (s) | Initial workspace inventory Cargo build (s) | Workspace nextest JUnit (s) | Remainder (s) |
+| ------------------------------------------------------------------------------------------------------ | ------: | ------------------------------------------: | --------------------------: | ------------: |
+| [`8f6dc892`](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52564920173/job/162642063588) |     812 |                                         198 |                     165.458 |       448.542 |
+| [`2be855b3`](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52570022979/job/162659995857) |   1,154 |                                         283 |                     309.796 |       561.204 |
+| [`a2fedcdf`](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52575584341/job/162679435432) |   1,016 |                                         233 |                     290.475 |       492.525 |
+| [`bf4f00ea`](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52580309950/job/162695915183) |     912 |                                         216 |                     252.107 |       443.893 |
+| [`a8323396`](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52585139530/job/162712679520) |     815 |                                         199 |                     162.150 |       453.850 |
+| Median                                                                                                 |     912 |                                         216 |                     252.107 |       453.850 |
+
+Subtract both intervals within each job before taking the median. Even eliminating both leaves **453.850 seconds** at the median and keeps every row above 420 seconds.
+This arithmetic holds all other work fixed. GitHub job timestamps have one-second resolution, and Cargo rounds the longer durations.
+
+### Reproduce the baseline
+
+With Actions read access, open attempt 1 of each linked job. Subtract the job start time from its completion time to exclude queue time.
+Find the fourth of ten Cargo `Finished` profile lines in the job log. It reports the build for `cargo nextest list`, following Clippy, the sidecar WAL test and the CLI build.
+Download `rust-nextest-results` from the linked runs. Read the root `time` attribute in `rust-nextest-junit.xml` for workspace execution.
+Use the inventory and JUnit to check selected case identities and outcomes. Use the job log for separately run fixtures.
+
+Sum Cargo lines 2, 3, 5, 6, 7, 9 and 10 for the seven shorter builds. They cover the WAL test, CLI, workspace rerun, doctests, default sidecar, clone and Redis.
+Together they occupy 16.57 to 24.84 seconds per job, or 1.95% to 2.15%. Clippy and the feature-specific known-Agent build have their own Cargo intervals.
+To isolate OpenSSH compilation, subtract the BuildKit elapsed time at `debian/rules override_dh_auto_build-arch` from the time at
+`debian/rules override_dh_auto_test-arch` within `openssh-builder 4/4` in the clone step.
+The two `make -j2` calls compile the package and regression binaries within that interval of 20.55 to 28.66 seconds, or 2.25% to 2.58% of the job.
+If the seven builds and OpenSSH compilation took zero time, the maximum time reduction would range from 4.30% to 4.64% across the five jobs.
+This calculation holds all remaining durations fixed.
+Package setup, execution of package tests and image assembly lie outside the `-j2` interval.
+
+### Hosted linker observation
+
+A single instrumented job used application revision `a8323396`, an exact cache hit and disabled cache writes.
+The baseline and the diagnostic matched on the workspace inventory of 162 binaries, JUnit outcomes with 3,216 passes, 18 ignored cases and separate fixtures.
+[Hosted job](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52671761071/job/163004476044), [workflow at the measured revision](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/80f9948efadf05bb4a4c20e31e06c25116082502/.github/workflows/workspace-link-sampling.yml)
+
+The Ubuntu 26 runner used Rust 1.101.0 and mold 2.40.4. Four CPUs were available by affinity, the visible cgroup quota was unlimited, and host tick counts implied 3.993 CPUs.
+The sampler grouped mold parents and workers into distinct links and collected 1,909 samples at a nominal 100 ms cadence over 190.851 seconds.
+The first observation followed launch by 0.000617 seconds. The final 0.050481 seconds use the last observed occupancy and fall outside the pressure calculation.
+There were zero missed samples, the largest sample gap was 0.115 seconds, and the observer used 1.323% of one CPU.
+
+Linkers were active for 107.843 seconds. The 461 competing intervals spanned 46.068 seconds, or 24.14% of the command.
+A competing sample has two or more distinct invocations with at least one runnable thread each and more than four runnable linker threads in total.
+Cgroup CPU pressure stall information (PSI) reported some waiting for CPU during 82.94% of competing time and 39.38% of other measured time.
+The competing intervals accumulated 38,209,050 µs of CPU pressure over 46.068167285 seconds.
+The other intervals accumulated 56,990,559 µs over 144.731337330 seconds.
+To recalculate from the `workspace-link-sampling` artifact, group the `linkers.csv` rows by sample ID. Sum runnable threads across distinct invocations in each sample.
+Weight each observation by the time until the next `samples.csv` timestamp. Use command exit from `summary.json` for the last observation.
+For CPU pressure, use only observations with a following sample. Assign each interval to the group of its first sample.
+In each group, sum the increases in `cgroup_cpu_pressure_us` between adjacent samples. Divide by 1,000,000 to convert the sum to seconds.
+Divide that result by the total elapsed seconds for the same intervals.
+
+The preset screen required at least 20% overlap, repeated above-capacity demand, corroborating pressure and known CPU capacity.
+It allowed at most 5% of wall time in gaps longer than 0.30 seconds and at most 3% of one CPU for observation. The run met this screen.
+CPU pressure includes other work in the same cgroup. The sample leaves the effect on build and job time unmeasured.
+
+A follow-up pair used one four-CPU runner and a Cargo target seed captured after the CLI build. Each arm started from an independently verified fresh restore at the same path.
+Arm B ran first and passed `--threads=1` to mold. Arm A ran second with the ordinary linker arguments.
+Each arm linked the same 165 outputs, including 162 workspace test binaries, and compiled the same 20 packages. [Hosted job](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52676117278/job/163018709171), [workflow at the measured revision](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/86a8e0537701ec5fd63f23ddb99124f0536122c2/.github/workflows/workspace-link-pair.yml)
+
+Cargo build time fell from 205 seconds in A to 186 seconds in B, a **9.268%** reduction.
+Inventory wall time fell from 209.387 seconds in A to 189.902 seconds in B, a **9.306%** reduction.
+A reverse-order pair required both reductions to reach **20.505%**.
+That threshold is the median of `0.05 × job time / initial build time` across the five ordinary jobs, with values from 20.39% to 21.80%.
+Both reductions fell short. The screen stopped before the reverse-order pair. Keep the ordinary linker arguments in CI.
+The timings exclude seed preparation and restore. The effects on a flag-specific cache and full job time remain unknown.
+The workspace tests and subsequent fixtures ran once, after the final A inventory. Workspace JUnit matched the baseline outcomes with 3,216 passes and 18 ignored cases.
+
+With Actions read access, download `workspace-link-pair`. Read `cargo_seconds` and `wall_seconds` for `arms.BA-A` and `arms.BA-B` in `summary.json`.
+For each timing, divide `(A - B)` by `A`. Multiply by 100 for the percentage reduction. [Paired screen artifact](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52676117278/artifacts/18211177685)
+
+### PostgreSQL transport in workspace nextest
+
+A local screen ran 30 SQLx cases from the prebuilt `project_clone_worker` test binary at `a8323396`.
+The nextest `ci` profile used four threads and zero retries. Both transports used PostgreSQL 18.7 on tmpfs with SCRAM.
+The local measurement covered nextest execution and normal SQLx migrations on one host. It excluded builds, database startup and cleanup.
+
+| Pair | First transport | TCP wall (s) | Socket wall (s) |
+| ---: | --------------- | -----------: | --------------: |
+|    1 | TCP             |    57.580931 |       43.823107 |
+|    2 | Unix socket     |    63.795375 |       34.994288 |
+|    3 | TCP             |    53.022122 |       46.203558 |
+|    4 | Unix socket     |    54.733289 |       56.622926 |
+|    5 | TCP             |    48.929293 |       33.878780 |
+
+Only the five timed pairs counted. All ten runs matched case identities and database inventories, with verified transport and no failures or retries.
+The screen required at least four socket wins and a median reduction of at least 5% that exceeded the median absolute deviation.
+The Unix socket won four of five pairs. The median wall-time reduction was 23.893%, with a median absolute deviation of 11.033 percentage points.
+
+A single four-CPU GitHub-hosted runner at application revision `a8323396` ran both transports with the same workspace binaries.
+All 12 arms passed. Each matched the baseline inventory and JUnit outcomes with 3,216 passes and 18 ignored cases.
+Binary metadata matched across the 12 arms. [Hosted job](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52664088741/job/162979292244), [workflow at the measured revision](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/8c191f44c9c62a3e09839b2b0c0e406eb2916352/.github/workflows/nextest-socket-trial.yml)
+
+| Pair | First transport | TCP wall (s) | Socket wall (s) | TCP JUnit (s) | Socket JUnit (s) |
+| ---: | --------------- | -----------: | --------------: | ------------: | ---------------: |
+|    1 | TCP             |      379.902 |         345.056 |       378.188 |          343.353 |
+|    2 | Unix socket     |      381.378 |         336.031 |       379.664 |          334.313 |
+|    3 | TCP             |      384.854 |         342.192 |       383.107 |          340.479 |
+|    4 | Unix socket     |      384.310 |         339.339 |       382.567 |          337.633 |
+|    5 | TCP             |      379.860 |         338.114 |       378.155 |          336.406 |
+
+The socket won all five timed pairs. The median paired wall-time reduction was **11.085%**, with a median absolute deviation of **0.616 percentage points**.
+The median reduction from the separate JUnit times was 11.127%. Both calculations exclude the two diagnostic warmups.
+
+The workflow starts fresh PostgreSQL, Redis and NATS services before each arm. The job log confirms tmpfs and zero public tables in `template1` for all 12 arms.
+The warmups recorded 2,396 TCP SQLx connections and 2,672 Unix socket connections, each exclusively on its assigned transport.
+Timed arm records omit container IDs and connection histograms.
+
+Wall time covers `cargo nextest run`. The workspace inventory build, service setup and separate WAL fixture fall outside that interval.
+Applying the median JUnit reduction to the ordinary workspace JUnit intervals above projects a median **2.987%** job reduction with all other time fixed.
+The five hosted pairs met the numeric workspace timing screen. The follow-up full-job comparison was inconclusive.
+Both legs restored the same exact warm Rust cache and used matching PostgreSQL and Redis images.
+The workflow rejected both legs because the runner CPU models differed. Ordinary Rust tests were `NOT_RUN`, so the effect on full job time remains unknown.
+Keep TCP for workspace nextest in ordinary CI. [Full-job trial run](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52678426646), [workflow at the measured revision](https://github.com/Wisdoverse/Wisdoverse-Forge/blob/3d50c0a05a1a2c63a3d8743ccd2bb8fb970bdc83/.github/workflows/workspace-transport-pair.yml)
+
+With Actions read access, download `nextest-socket-trial-1`. Use the `pair-*` rows in `timings.tsv` for the five pairs.
+For each pair, divide the TCP minus socket `wall_ns` by TCP `wall_ns`. Take the median of those five reductions.
+Take the median of the five absolute deviations from that reduction. Read the root `time` attribute in each `junit.xml` separately. [Timing artifact](https://github.com/Wisdoverse/Wisdoverse-Forge/actions/runs/52664088741/artifacts/18210250072)
+
+For the full-job trial, compare `environment.cpu_model` in the `metadata.json` files from the two `workspace-transport-environment-1-*` artifacts.
+Read `rust_tests` in each `outcome.json` from the two `workspace-transport-evidence-1-*` artifacts. Both report `not-run`.
+
 ## Known-Agent CI fixture build, December 26, 2026
 
 Keep the package-scoped Cargo invocation for the known-Agent NATS fixture.
