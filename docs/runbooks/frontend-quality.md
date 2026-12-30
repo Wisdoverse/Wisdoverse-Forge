@@ -228,6 +228,18 @@ save fails, the controls re-enable and show the previously saved choice.
 npm run test:unit -- tests/unit/components/FeedbackControls.test.tsx -t prop_ui_state_feedback_choice_pending
 ```
 
+## Where agents work regression check
+
+With Node.js 24.15.0 or later, install the locked dependencies with `npm ci`.
+Run the suite from the repository root.
+
+```sh
+npm run test:unit -- tests/unit/app/RuntimeSection.test.tsx
+```
+
+Expect 16 passing tests. The missing setup test verifies that the guidance
+remains visible in the readiness section after **Check again** appears there.
+
 ## Reopening the command palette
 
 A close event queued before reopening leaves the open palette and its focused
