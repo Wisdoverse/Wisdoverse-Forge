@@ -165,3 +165,72 @@ async fn add_collaborator_accepts_org_member(pool: PgPool) {
     let collab = repo.add_collaborator(&scope_a, agent_a, local_member, "view").await.expect("org member add ok");
     assert_eq!(collab.user_id.as_uuid(), local_member);
 }
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn prop_agent_retirement_rejects_late_events_and_registrations(pool: PgPool) {
+    let org = seed_org(&pool).await;
+    let scope = scope(org, seed_member(&pool, org).await);
+    let agents = AgentRepository::new(pool.clone());
+    let events = EventRepository::new(pool.clone());
+    let participants = ParticipantRepository::new(pool);
+
+    for (retired_index, survivor_index) in [(0, 1), (1, 0)] {
+        let mut registrations = Vec::new();
+        for (name, capability) in [("agent-a", "chat"), ("agent-b", "review")] {
+            let agent = seed_agent(&agents, &scope, org, name).await;
+            let event = events
+                .insert(&scope, agent, "session_start", serde_json::json!({}), Some(name))
+                .await
+                .expect("record initial event");
+            let participant = participants
+                .register(&scope, agent, name, &[capability.to_string()])
+                .await
+                .expect("register initial participant");
+            registrations.push((agent, event, participant));
+        }
+
+        let (retired, retired_event, _) = &registrations[retired_index];
+        let (survivor, original_event, original_participant) = &registrations[survivor_index];
+        agents.delete(&scope, *retired).await.expect("retire agent");
+
+        let event_error = events
+            .insert(&scope, *retired, "session_end", serde_json::json!({}), retired_event.session_id.as_deref())
+            .await
+            .err()
+            .map(|error| error.kind);
+        let participant_error = participants
+            .register(&scope, *retired, "late-participant", &["chat".to_string()])
+            .await
+            .err()
+            .map(|error| error.kind);
+        assert!(
+            matches!((&event_error, &participant_error), (Some(ErrorKind::NotFound(_)), Some(ErrorKind::NotFound(_)))),
+            "retiring agent at index {retired_index}: expected NotFound for both writes, got event {event_error:?} and participant {participant_error:?}"
+        );
+
+        let surviving_agents = agents.list(&scope, 2, 0).await.expect("list surviving agents");
+        let surviving_ids: Vec<_> = surviving_agents.iter().map(|agent| agent.id).collect();
+        assert_eq!(surviving_ids, [*survivor]);
+
+        let surviving_events = events.list_by_org(&scope, 2, 0).await.expect("list surviving events");
+        assert_eq!(surviving_events.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&surviving_events[0]).expect("serialize surviving event"),
+            serde_json::to_value(original_event).expect("serialize initial event")
+        );
+
+        let surviving_participants = participants.list(&scope, None).await.expect("list surviving participants");
+        assert_eq!(surviving_participants.len(), 1);
+        let participant = &surviving_participants[0];
+        assert_eq!(participant.id, original_participant.id);
+        assert_eq!(participant.organization_id.as_uuid(), org);
+        assert_eq!(participant.agent_id, *survivor);
+        assert_eq!(participant.name, original_participant.name);
+        assert_eq!(participant.capabilities, original_participant.capabilities);
+        assert_eq!(participant.status, "available");
+        assert_eq!(participant.registered_at, original_participant.registered_at);
+        assert_eq!(participant.last_heartbeat_at, original_participant.last_heartbeat_at);
+
+        agents.delete(&scope, *survivor).await.expect("clear survivor before next deletion order");
+    }
+}
