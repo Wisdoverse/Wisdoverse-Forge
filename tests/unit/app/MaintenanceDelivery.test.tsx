@@ -98,6 +98,14 @@ function announce(id: string, rowVersion: number) {
     })
   })
 }
+async function expectRefreshFocusAfterHeadAdoption() {
+  const pending = Promise.withResolvers<MaintenanceDelivery>()
+  mocks.get.mockReturnValueOnce(pending.promise)
+  announce(maintenanceTaskId, 4)
+  await act(async () => pending.resolve(maintenanceDelivery()))
+  expect(screen.queryByTestId('maintenance-reconcile-head')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Refresh evidence' })).toHaveFocus()
+}
 function failed(data = maintenanceDelivery()): MaintenanceDelivery {
   return {
     ...data,
@@ -513,10 +521,7 @@ describe('maintenance evidence refreshed by realtime task updates', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Use the new revision' }))
     const confirm = screen.getByRole('button', { name: /Confirm: use revision ddddddd/ })
     await waitFor(() => expect(confirm).toHaveFocus())
-    mocks.get.mockResolvedValue(maintenanceDelivery())
-    announce(maintenanceTaskId, 4)
-    await waitFor(() => expect(screen.queryByTestId('maintenance-reconcile-head')).toBeNull())
-    expect(screen.getByRole('button', { name: 'Refresh evidence' })).toHaveFocus()
+    await expectRefreshFocusAfterHeadAdoption()
   })
   it('moves focus to Refresh evidence when the focused revision action disappears', async () => {
     openTaskFromDeepLink()
@@ -527,10 +532,8 @@ describe('maintenance evidence refreshed by realtime task updates', () => {
     render(<MaintenanceDeliveryPanel taskId={maintenanceTaskId} />)
     const open = await screen.findByRole('button', { name: 'Use the new revision' })
     act(() => open.focus())
-    mocks.get.mockResolvedValue(maintenanceDelivery())
-    announce(maintenanceTaskId, 4)
-    await waitFor(() => expect(screen.queryByTestId('maintenance-reconcile-head')).toBeNull())
-    expect(screen.getByRole('button', { name: 'Refresh evidence' })).toHaveFocus()
+    expect(open).toHaveFocus()
+    await expectRefreshFocusAfterHeadAdoption()
   })
   it.each([
     ['the revision action', () => screen.getByRole('button', { name: 'Use the new revision' })],
