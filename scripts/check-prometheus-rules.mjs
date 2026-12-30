@@ -16,23 +16,36 @@ const panels = {
   __API_REQUEST_RATE__: ['Request rate (req/s)', 0],
   __API_LATENCY_P95__: ['Latency p50 / p95 / p99', 1],
 }
-const fixtureFiles = ['api-availability.test.yml', 'api-overview.test.yml', 'self-fix.test.yml']
+const queries = Object.entries(panels).map(([marker, [title, index]]) => {
+  const expression = dashboard.panels.find((panel) => panel.title === title)?.targets[index]?.expr
+  assert.equal(typeof expression, 'string', `Missing query: ${title}`)
+  return [marker, title, expression.replaceAll('$path', '.*')]
+})
+const runbook = fs.readFileSync(path.join(root, 'docs/runbooks/observability-slo.md'), 'utf8')
+const backlogQuery = [...runbook.matchAll(/^```promql\r?\n([\s\S]*?)^```$/gm)]
+  .map(([, query]) => query.trim())
+  .find((query) => /^agentforge_event_ingest_pending\b/.test(query))
+assert.ok(backlogQuery, 'Missing pending backlog query in the observability runbook')
+queries.push(['__EVENT_BACKLOG_PENDING__', 'Event processing and JetStream backlog', backlogQuery])
+
+const fixtureFiles = [
+  'api-availability.test.yml',
+  'api-overview.test.yml',
+  'event-backlog.test.yml',
+  'self-fix.test.yml',
+]
 let fixtures = fixtureFiles.map((file) =>
   fs.readFileSync(path.join(root, 'ops/prometheus/tests', file), 'utf8')
 )
-for (const [marker, [title, index]] of Object.entries(panels)) {
-  const expression = dashboard.panels.find((panel) => panel.title === title)?.targets[index]?.expr
-  assert.equal(typeof expression, 'string', `Missing query: ${title}`)
+for (const [marker, title, expression] of queries) {
   assert.ok(
     fixtures.some((fixture) => fixture.includes(marker)),
     `Missing fixture: ${title}`
   )
-  fixtures = fixtures.map((fixture) =>
-    fixture.replaceAll(marker, JSON.stringify(expression.replaceAll('$path', '.*')))
-  )
+  fixtures = fixtures.map((fixture) => fixture.replaceAll(marker, JSON.stringify(expression)))
 }
 assert.ok(
-  fixtures.every((fixture) => !/__API_[A-Z0-9_]+__/.test(fixture)),
+  fixtures.every((fixture) => !/__(?:API|EVENT_BACKLOG)_[A-Z0-9_]+__/.test(fixture)),
   'Unresolved query fixture'
 )
 

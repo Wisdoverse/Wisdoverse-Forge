@@ -1,0 +1,40 @@
+evaluation_interval: 1m
+
+tests:
+  - name: Runbook backlog query retains counts with sample ages from zero to 15 seconds
+    interval: 1m
+    input_series:
+      - series: 'agentforge_event_ingest_pending{instance="fresh:4003",job="forge-api"}'
+        values: '_ 7'
+      - series: 'agentforge_event_ingest_backlog_last_success_timestamp_seconds{instance="fresh:4003",job="forge-api"}'
+        values: '_ 55'
+      - series: 'agentforge_event_ingest_pending{instance="age-15s:4003",job="forge-api"}'
+        values: '_ 3'
+      - series: 'agentforge_event_ingest_backlog_last_success_timestamp_seconds{instance="age-15s:4003",job="forge-api"}'
+        values: '_ 45'
+      - series: 'agentforge_event_ingest_pending{instance="idle:4003",job="forge-api"}'
+        values: '_ 0'
+      - series: 'agentforge_event_ingest_backlog_last_success_timestamp_seconds{instance="idle:4003",job="forge-api"}'
+        values: '_ 60'
+      - series: 'agentforge_event_ingest_pending{instance="stale:4003",job="forge-api"}'
+        values: '_ 8'
+      - series: 'agentforge_event_ingest_backlog_last_success_timestamp_seconds{instance="stale:4003",job="forge-api"}'
+        values: '_ 44.999'
+      - series: 'agentforge_event_ingest_pending{instance="future:4003",job="forge-api"}'
+        values: '_ 9'
+      - series: 'agentforge_event_ingest_backlog_last_success_timestamp_seconds{instance="future:4003",job="forge-api"}'
+        values: '_ 90'
+      - series: 'agentforge_event_ingest_pending{instance="unmatched:4003",job="forge-api"}'
+        values: '_ 10'
+      - series: 'agentforge_event_ingest_backlog_last_success_timestamp_seconds{instance="unmatched:4003",job="forge-api-other"}'
+        values: '_ 55'
+    promql_expr_test:
+      - expr: __EVENT_BACKLOG_PENDING__
+        eval_time: 1m
+        exp_samples:
+          - labels: 'agentforge_event_ingest_pending{instance="age-15s:4003",job="forge-api"}'
+            value: 3
+          - labels: 'agentforge_event_ingest_pending{instance="fresh:4003",job="forge-api"}'
+            value: 7
+          - labels: 'agentforge_event_ingest_pending{instance="idle:4003",job="forge-api"}'
+            value: 0
