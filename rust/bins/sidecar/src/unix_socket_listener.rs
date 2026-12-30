@@ -515,7 +515,19 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    async fn expire_relay_ack_timeouts(wal: &Wal, records: usize) {
+        while wal.pending_cached() < records {
+            tokio::task::yield_now().await;
+        }
+
+        // On the current-thread runtime, each handler starts its publish timeout in the poll that increments the count.
+        tokio::time::pause();
+        tokio::time::advance(WAL_ACK_TIMEOUT).await;
+        tokio::time::resume();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
     async fn handle_connection_keeps_wal_record_without_broker_ack() {
         use tokio::io::AsyncWriteExt;
 
@@ -553,7 +565,12 @@ mod tests {
         client_stream.flush().await.unwrap();
         drop(client_stream);
 
-        assert!(server.await.unwrap().is_ok());
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            expire_relay_ack_timeouts(&wal, 1).await;
+            assert!(server.await.unwrap().is_ok());
+        })
+        .await
+        .expect("relay connection did not finish");
         assert_eq!(wal.pending_count().await.unwrap(), 1);
     }
 
@@ -729,7 +746,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn prop_contract_drift_relay_listener_persists_framed_events() -> anyhow::Result<()> {
         use tokio::io::AsyncWriteExt;
 
@@ -787,6 +804,7 @@ mod tests {
             });
         }
         tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            expire_relay_ack_timeouts(&wal, expected.len()).await;
             while let Some(peer) = peers.join_next().await {
                 peer??;
             }
