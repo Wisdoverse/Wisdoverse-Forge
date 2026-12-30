@@ -362,6 +362,10 @@ The suite uses `findingsWithSamples` to list sample substrings for one
 diagnostic type per array. Applying the helper to 37 arrays reduced the suite
 from 15,070 to 14,500 lines.
 
+Use `findingsWithLocations` when one rule reports findings across files.
+Keep each expected path and line number explicit. Grouping 117 locations in
+39 `contains` assertions reduced the suite from 14,500 to 14,153 lines.
+
 With Node.js 24.15.0 or later, install dependencies with `npm ci`. Then run
 this command from the repository root. The suite should report 633 passing cases.
 
