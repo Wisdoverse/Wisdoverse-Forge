@@ -350,6 +350,24 @@ Expect four passing cases. With mocked registration and resend, the pending view
 displays the exact submitted address as one text node and uses the same address
 when the user asks to send the verification email again.
 
+## Browser copy guard timing
+
+Use `patterns` for line rules that skip parser and guard lines. Add
+`fileSuffixes` to limit a rule to particular files. Keep the rules in the
+order in which readers should see the diagnostics.
+
+Moving 15 rules to `patterns` cut calls to `isLikelyGuardOrParserLine` from
+1,482,225 to 525,090 across 63,809 lines in 263 files. The checker shrank
+from 5,701 to 5,625 lines. All 633 original cases kept the same ordered findings.
+
+To repeat the measurement on Linux, use Node.js 24.23.0 and clean worktrees
+for `a8323396` and this change. From each root, run
+`time node scripts/check-beginner-ux-copy.mjs` once to warm up. Run 12 pairs
+and alternate which revision goes first. Expect the success message and exit
+code 0 every time. On a shared host, median wall time went from 3.837 seconds
+(range 3.426–5.150) to 3.283 seconds (2.632–4.349). The change was faster in
+11 pairs. The median reduction within pairs was 16.6%.
+
 ## Browser copy guard expectations
 
 The copy guard suite went from 17,647 to 16,257 lines by collecting 412
